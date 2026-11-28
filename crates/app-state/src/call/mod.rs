@@ -27,13 +27,13 @@ pub mod week;
 pub use app_call_model::{
     agenda, background, bubbles, calendar_list, calendar_now, calendar_prefs, caption_style, demo,
     end_screen, fullscreen, health, meeting_info_dialog, mic, model, options_dialog, people,
-    preview, record_rights, recording_menu, report, ring, share_view, stage_layout, stage_split,
-    transcript, view_settings, week_grid,
+    preview, record_rights, recording_menu, report, ring, share_view, slot_select, stage_layout,
+    stage_split, transcript, view_settings, week_grid,
 };
 
 pub use actions::{
     apply_sound_output, load_camera, load_camera_effects, load_input, load_output,
-    load_share_sound, load_video_quality,
+    load_share_sound, load_video_quality, save_camera_effects,
 };
 pub use agenda::{AgendaRow, fetch_window, join_available, response_label};
 pub use background::{

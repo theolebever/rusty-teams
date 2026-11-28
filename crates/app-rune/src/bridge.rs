@@ -180,7 +180,7 @@ impl Shared {
                     let group = if one_on_one { vec![] } else {
                         chat.members.iter().filter(|m| !m.is_bot() && m.user_id.as_deref() != Some(&me)).take(2).cloned().collect()
                     };
-                    (chat.id.clone(), crate::types::ChatDetails { importance: engine.unread_importance(&chat.id), desktop_notifications: engine.chat_desktop_notifications(&chat.id), avatar_id, group, members: chat.members.clone(), group_chat: chat.kind == "group", muted: chat.muted, presence })
+                    (chat.id.clone(), crate::types::ChatDetails { importance: engine.unread_importance(&chat.id), desktop_notifications: engine.chat_desktop_notifications(&chat.id), avatar_id, group, members: chat.members.clone(), kind: chat.kind.clone(), muted: chat.muted, presence })
                 }).collect();
                 self.publish(Update::Details(details));
                 self.publish(Update::Chats(chat_rows(sidebar.chats, Local::now())));
@@ -684,6 +684,9 @@ impl Actions for Bridge {
     }
     fn set_work_location(&self, location: Option<(teams_core::WorkLocationKind, DateTime<Utc>)>) {
         self.chat_task("", "set work location", move |engine, _| async move { engine.set_own_work_location(location).await });
+    }
+    fn start_test_call(&self) {
+        self.shared.call_control.start(calling::CallSpec::Echo);
     }
     fn search_switcher(&self, session: teams_core::substrate_search::SearchSession, query: String) {
         let Some(engine) = self.shared.engine() else { return };
@@ -1271,24 +1274,6 @@ impl Actions for Bridge {
         });
     }
 
-    fn load_agenda(&self) {
-        if let Some(nudge) = &*self.shared.calendar_nudge.lock().unwrap_or_else(PoisonError::into_inner)
-            && nudge.send(()).is_ok()
-        { return; }
-        let calls = self.shared.calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let Some(calls) = calls else {
-            self.shared.publish(Update::Status("Calendar is not connected yet".into()));
-            return;
-        };
-        let (start, end) = crate::agenda::window(Utc::now());
-        let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
-            match calls.calendar_view(start, end).await {
-                Ok(events) => shared.publish(Update::Agenda(events)),
-                Err(error) => shared.publish(Update::Status(format!("Agenda unavailable: {error}"))),
-            }
-        });
-    }
 
     fn mark_activity_read(&self, id: &str) {
         if self.shared.read_only { return; }

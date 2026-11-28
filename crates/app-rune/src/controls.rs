@@ -38,9 +38,7 @@ impl Size {
     }
 }
 
-fn tone(value: u32) -> Color {
-    rune::color::hex(&format!("#{value:06X}")).expect("palette colour")
-}
+use crate::avatar::rgb as tone;
 
 /// A text button with a role, accessible name, keyboard focus and a palette fill.
 ///
@@ -125,22 +123,6 @@ pub(crate) fn icon_button_with_ink<A: Actions + 'static>(
     icon_button_base(
         key, glyph, label, active, ink,
         (tone(palette.accent_soft), tone(palette.row_hover), tone(palette.accent)), action,
-    )
-}
-
-/// An icon button on a surface whose colour is fixed by the scene rather than the theme — the
-/// dark stage of a call. White ink and a translucent white active/hover fill keep it readable
-/// even when the user forces the light theme, while the geometry and a11y stay shared.
-pub(crate) fn icon_button_on_dark<A: Actions + 'static>(
-    key: &str,
-    glyph: &str,
-    label: &str,
-    active: bool,
-    action: impl Fn(&mut UiState<A>, &mut Tx) + 'static,
-) -> El {
-    icon_button_base(
-        key, glyph, label, active, Color::WHITE,
-        (Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.12), Color::WHITE.alpha(0.7)), action,
     )
 }
 
@@ -363,7 +345,6 @@ mod tests {
             .child(button::<Quiet>("btn-quiet", "Cancel", Variant::Quiet, Size::Sm, |_, _| {}))
             .child(button::<Quiet>("btn-menu-icon", "i", Variant::Menu, Size::Md, |_, _| {}))
             .child(icon_button::<Quiet>("icon-settings", "settings", "Settings", true, |_, _| {}))
-            .child(icon_button_on_dark::<Quiet>("icon-dark", "call", "Call", true, |_, _| {}))
             .child(menu_item::<Quiet>("menu-item", "Rename", Some("edit"), true, |_| {}))
             .child(switch_item::<Quiet>("switch-on", "Notifications", true, true, |_| {}))
             .child(switch_item::<Quiet>("switch-off", "Do not disturb", false, false, |_| {}))
@@ -485,20 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn icon_button_can_force_ink_for_a_dark_stage() {
-        let rt = runtime();
-        let elements = rt.elements();
-        let button = elements.iter()
-            .position(|element| element.key.as_deref() == Some("icon-dark"))
-            .expect("dark-stage icon button");
-        let icon = elements.iter()
-            .find(|element| element.parent == Some(button) && element.text_color.is_some())
-            .expect("icon inside the button");
-        assert_eq!(icon.text_color, rune::color::hex("#FFFFFF"));
-        assert!(elements[button].fill.a > 0.0, "the active fill must stay visible on a dark stage");
-    }
-
-    #[test]
     fn menu_item_is_full_width_unfilled_and_selected() {
         let rt = runtime();
         let elements = rt.elements();
@@ -541,7 +508,7 @@ mod tests {
         assert_eq!(on.label.as_deref(), Some("Light"));
         assert!(on.focusable);
         assert!(
-            elements.iter().all(|e| e.text.as_deref().map_or(true, |t| !t.contains('●') && !t.contains('○'))),
+            elements.iter().all(|e| e.text.as_deref().is_none_or(|t| !t.contains('●') && !t.contains('○'))),
             "no text radio dots anywhere in the tree"
         );
         let tree = rt.accessibility_json();
