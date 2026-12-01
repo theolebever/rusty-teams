@@ -495,7 +495,7 @@ fn on_source_changed(shared: &Shared, app: App, url: String) {
                         && let Some(webview) = webview_of(shared, other)
                     {
                         let _ = KillTimer(Some(shared.windows[&other]), LOGIN_TIMER);
-                        let _ = webview.Navigate(&HSTRING::from(other.start_url()));
+                        let _ = webview.Navigate(&HSTRING::from(other.start_url(false)));
                     }
                 }
             }
@@ -660,7 +660,7 @@ fn sign_in(shared: &Shared, app: App, reply: oneshot::Sender<session::Result<()>
     let navigate = webview.clone();
     let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, _| {
         unsafe {
-            let _ = navigate.Navigate(&HSTRING::from(app.start_url()));
+            let _ = navigate.Navigate(&HSTRING::from(app.start_url(false)));
         }
         if let Some(reply) = answered.borrow_mut().take() {
             let _ = reply.send(Ok(()));
