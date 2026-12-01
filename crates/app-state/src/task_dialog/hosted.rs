@@ -20,7 +20,7 @@ pub fn install_host(transport: Arc<WebViewTransport>) {
 
 pub fn open(dialog: UrlDialog, engine: Option<Arc<Engine>>, cx: &mut App) {
     let Some(host) = HOST.get().cloned() else {
-        cx.open_url(&dialog.fallback_url);
+        app_base::open_link::open_url(cx, &dialog.fallback_url);
         return;
     };
     let state = cx.global::<AppHandle>().0.clone();
@@ -106,7 +106,7 @@ async fn apply(
     match effect {
         Effect::Resize { width, height } => handle.resize(width, height),
         Effect::OpenLink(link) => {
-            cx.update(|cx| cx.open_url(&link));
+            cx.update(|cx| app_base::open_link::open_url(cx, &link));
         }
         Effect::Submit(result) => {
             let scope = dialog.scope.clone();
@@ -115,6 +115,14 @@ async fn apply(
                 .await;
             match next {
                 UrlDialogNext::Close => handle.close(),
+                UrlDialogNext::Navigate { url, .. }
+                    if !chatsvc::cards::task_url_allowed(&dialog.valid_domains, &url) =>
+                {
+                    app_base::diagnostics::record(
+                        "task dialog: refused a url outside the app's domains",
+                    );
+                    handle.close();
+                }
                 UrlDialogNext::Navigate { url, width, height } => {
                     handle.resize(Some(width), Some(height));
                     handle.post(json!({"kind": "load", "url": url}).to_string());

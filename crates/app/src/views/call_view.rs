@@ -1356,7 +1356,7 @@ pub fn render_call_view(
     app: &Entity<AppState>,
     state: &AppState,
     panels: Option<&CallPanels>,
-    chat: Option<AnyView>,
+    chat: Option<AnyElement>,
     people_scroll: &ScrollHandle,
     fullscreen: bool,
     island_width: f32,
@@ -1577,7 +1577,7 @@ fn fullscreen_chrome(id: &'static str, app: &Entity<AppState>, content: Div) -> 
         .child(content)
 }
 
-fn chat_panel(app: &Entity<AppState>, chat: AnyView) -> AnyElement {
+fn chat_panel(app: &Entity<AppState>, chat: impl IntoElement) -> AnyElement {
     let app = app.clone();
     side_panel(
         "call-chat-panel",

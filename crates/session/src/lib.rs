@@ -2,14 +2,17 @@ mod app;
 mod error;
 mod events;
 mod http;
+pub mod msal_key;
 mod native;
 mod page_script;
+pub mod personal_account;
 mod request;
 mod scope;
 mod session;
 mod transport;
+pub mod trusted_url;
 
-pub use app::{App, Target, find_app_tab, has_login_tab, is_login_url};
+pub use app::{App, MCAS_SUFFIX, Target, find_app_tab, has_login_tab, is_login_url, is_mcas_url};
 pub use error::{Error, Result};
 pub use events::{
     TabChannel, TabCommand, TabControl, TabEvent, TabEvents, USER_AGENT_OVERRIDE_METHOD,
@@ -17,6 +20,7 @@ pub use events::{
 };
 pub use native::ensure_crypto_provider;
 pub use page_script::token_acquirer_script;
+pub use personal_account::is_consumer_token_refused;
 pub use request::{
     ApiResponse, AugloopExchange, AugloopStage, BodyToken, Method, Request, SignalrExchange,
 };

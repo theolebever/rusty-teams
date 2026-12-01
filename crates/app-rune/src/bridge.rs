@@ -358,7 +358,7 @@ impl Bridge {
             }
         });
         let (activity_sender, activity) = watch::channel(false);
-        let events = app_backend::backend::start(store, transport, !read_only, activity, None);
+        let events = app_backend::backend::start(store, transport, !read_only, activity, None, None);
         app_backend::runtime::handle().spawn(forward(shared.clone(), events));
         Bridge {
             shared,
@@ -1725,6 +1725,7 @@ fn status_text(state: &ConnectionState) -> String {
         ConnectionState::NoAppTab => "Open Teams in a browser tab".into(),
         ConnectionState::LoginRequired => "Sign in in the browser window".into(),
         ConnectionState::SessionExpired => "Session expired".into(),
+        ConnectionState::UnsupportedAccount => app_base::ui_locale::tr("auth.banner.personal_account_unsupported").into(),
         ConnectionState::Failed(error) => format!("Failed: {error}"),
     }
 }

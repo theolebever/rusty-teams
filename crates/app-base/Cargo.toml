@@ -32,6 +32,9 @@ session.workspace = true
 store.workspace = true
 teams-core.workspace = true
 tokio.workspace = true
+url.workspace = true
+base64.workspace = true
+ring = "0.17"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
@@ -50,6 +53,7 @@ core-foundation-sys = "0.8"
 zed-font-kit = { version = "0.14.1-zed", features = ["source-fontconfig-dlopen"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wl-clipboard-rs = "0.9"
 x11rb = { version = "0.13", features = ["shape"] }
 ksni = { version = "0.3", features = ["blocking"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

@@ -141,7 +141,8 @@ impl Inline {
     pub fn with_trailing_room(&self, width_in_spaces: usize) -> Inline {
         let mut padded = self.clone();
         padded.push(
-            &"\u{2007}".repeat(width_in_spaces),
+            // No-break space, as TIME_ROOM in app-ui-kit's selectable.
+            &"\u{00A0}".repeat(width_in_spaces),
             StyleFlags::default(),
             None,
         );

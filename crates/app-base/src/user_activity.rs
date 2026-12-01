@@ -172,6 +172,21 @@ mod tests {
     }
 
     #[test]
+    fn idle_seconds_convert_only_when_valid() {
+        assert_eq!(idle_from_seconds(42.5), Some(Duration::from_millis(42_500)));
+        assert_eq!(idle_from_seconds(0.0), Some(Duration::ZERO));
+        assert_eq!(idle_from_seconds(-1.0), None);
+        assert_eq!(idle_from_seconds(f64::NAN), None);
+        assert_eq!(idle_from_seconds(f64::INFINITY), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reports_a_system_idle_time() {
+        assert!(system_idle().is_some());
+    }
+
+    #[test]
     fn touch_sets_and_moves_the_last_input_forward() {
         let input = UserInput::new();
         assert_eq!(input.last_input(), None);

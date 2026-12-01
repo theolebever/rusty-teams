@@ -6,6 +6,7 @@ pub mod crash_log;
 pub mod diagnostics;
 pub mod format;
 pub mod google_calendar_sync;
+pub mod google_oauth_client;
 pub mod launcher;
 pub mod notify;
 pub mod org_watch;

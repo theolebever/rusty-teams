@@ -28,6 +28,7 @@ pub struct UrlDialog {
     pub bot_id: String,
     pub scope: CardScope,
     pub web_application_resource: Option<String>,
+    pub valid_domains: Vec<String>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -48,5 +49,5 @@ pub fn open_url_dialog(dialog: UrlDialog, engine: Option<Arc<Engine>>, cx: &mut 
 
 #[cfg(all(not(windows), feature = "gpui"))]
 pub fn open_url_dialog(dialog: UrlDialog, _engine: Option<Arc<Engine>>, cx: &mut App) {
-    cx.open_url(&dialog.fallback_url);
+    app_base::open_link::open_url(cx, &dialog.fallback_url);
 }

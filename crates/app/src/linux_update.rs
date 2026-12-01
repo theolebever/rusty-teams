@@ -163,6 +163,9 @@ pub fn start(cx: &mut App) {
 /// Looks for a newer release. `manual` (Settings > Check now) also offers a version
 /// declined with "Not now" in this run and reports "up to date" and errors.
 pub fn check(manual: bool, cx: &mut App) {
+    if app_base::updater::updates_disabled() {
+        return;
+    }
     let Some(running_tag) = crate::linux_install::updatable_release() else {
         if manual {
             notice(tr("install.updates_need_install"), cx);

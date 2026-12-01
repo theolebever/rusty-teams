@@ -137,7 +137,7 @@ impl AppState {
             }
         };
         self.request_avatars(user_ids, cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn close_manage_team(&mut self, cx: &mut dyn Host) {
