@@ -144,8 +144,7 @@ fn photo_texture(photo: &ImageData, side: u32, cx: &mut App) -> Option<Arc<Rende
                     }
                 }
                 cx.refresh_windows();
-            })
-            .ok();
+            });
         })
         .detach();
     }
