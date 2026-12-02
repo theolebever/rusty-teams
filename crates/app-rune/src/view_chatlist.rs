@@ -1,5 +1,5 @@
-//! The chat list pane: header, search, filter chips, and the collapsible Quick views, Teams and
-//! Chats sections. Sizes and colours follow the GPUI sidebar (`crates/app/src/views/sidebar.rs`
+//! The chat list pane: header, search, filter chips, and the collapsible Quick views and Chats
+//! sections. Teams live on their own rail screen (`screens::view`), which also calls `teams`. Sizes and colours follow the GPUI sidebar (`crates/app/src/views/sidebar.rs`
 //! and `sidebar/chat_filter_bar.rs`), read from the same palette the rest of the theme uses.
 
 use std::borrow::Cow;
@@ -155,10 +155,7 @@ fn is_meeting(id: &str) -> bool {
     id.starts_with(MEETING_PREFIX)
 }
 
-/// Colour from the active palette, as an rune colour.
-pub(crate) fn tone(value: u32) -> Color {
-    crate::avatar::rgb(value)
-}
+pub(crate) use crate::avatar::rgb as tone;
 
 fn flip<T: PartialEq + Clone>(items: &mut Vec<T>, item: &T) {
     match items.iter().position(|existing| existing == item) {
@@ -188,7 +185,6 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
         // Rune: a virtual/growth stack must be the last child of its scroll viewport.
         list = list
             .child(quick_views(s))
-            .child(teams(s))
             .child(folder_rows(s))
             .child(col().w_full().px(6.0).child(section_header(s, CHATS, "Chats", unread)))
             .child(chat_rows(s));
@@ -199,7 +195,7 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
         .h_full()
         .min_h(0.0)
         .fill(tone(active_palette().surface))
-        .child(header::<A>())
+        .child(header::<A>(s))
         .child(status(s))
         .child(crate::search::search_box(s))
         .children(filter_field(s))
@@ -211,8 +207,9 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
             })))
 }
 
-fn header<A: Actions + 'static>() -> El {
+fn header<A: Actions + 'static>(s: &UiState<A>) -> El {
     let p = active_palette();
+    let filtering = s.chatlist.filter_open || !s.chatlist.filters.is_empty() || !s.chatlist.filter.text.trim().is_empty();
     let mut bar = row()
         .key("chat-header")
         .w_full()
@@ -223,7 +220,7 @@ fn header<A: Actions + 'static>() -> El {
         .center_y()
         .child(
             text("Chat")
-                .font(ts(16.0, 600.0))
+                .font(ts(16.0, 700.0))
                 .color(tone(p.foreground))
                 .grow(1.0)
                 .min_w(0.0),
@@ -233,13 +230,22 @@ fn header<A: Actions + 'static>() -> El {
         ("chat-filter", "filter_alt"),
         ("chat-new", "edit"),
     ] {
+        // New chat sits on a permanent raised fill; the filter button only lights up while in use.
+        let active = match key {
+            "chat-new" => s.chatlist.manage.new_chat_open,
+            "chat-filter" => filtering,
+            _ => false,
+        };
+        let rest = if key == "chat-new" { tone(p.surface_raised) } else { Color::TRANSPARENT };
+        let icon_color = if key == "chat-filter" && active { p.accent_text } else { p.text_soft };
         let mut button = row()
             .key(key)
             .size(ICON_BUTTON, ICON_BUTTON)
             .center()
             .radius(8.0)
+            .fill(if active { tone(p.popup_hover) } else { rest })
             .hover(tone(p.popup_hover))
-            .child(sym(glyph, 16.0).color(tone(p.text_soft)));
+            .child(sym(glyph, 16.0).color(tone(icon_color)));
         button = match key {
             "chat-new" => button.label("New chat").help("New chat (Ctrl+N)").on_press(|s: &mut UiState<A>| crate::new_chat::open(s)),
             "chat-more" => button.label("More options").help("More options").on_press(|s: &mut UiState<A>| s.chatlist.more = !s.chatlist.more),
@@ -269,8 +275,10 @@ fn status<A: Actions>(s: &UiState<A>) -> El {
     )
 }
 
+/// The overflow pills (Mentions, Muted) show only while active, as in GPUI; the shortcut can turn them on.
 fn filter_chips<A: Actions + 'static>(s: &UiState<A>) -> El {
-    col().w_full().child(chips(s, &Pill::ALL)).children(s.chatlist.filter_open.then(|| chips(s, &[Pill::Mentions, Pill::Muted])))
+    let overflow: Vec<Pill> = [Pill::Mentions, Pill::Muted].into_iter().filter(|pill| s.chatlist.filters.contains(pill)).collect();
+    col().w_full().child(chips(s, &Pill::ALL)).children((!overflow.is_empty()).then(|| chips(s, &overflow)))
 }
 
 fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
@@ -285,8 +293,9 @@ fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
                 .px(12.0)
                 .center_y()
                 .radius(999.0)
-                .fill(tone(if on { p.accent } else { p.surface_raised }))
-                .hover(tone(if on { p.accent } else { p.border_strong }))
+                .fill(if on { tone(p.accent) } else { Color::TRANSPARENT })
+                .border(1.0, tone(if on { p.accent } else { p.border_strong }))
+                .hover(tone(if on { p.accent } else { p.row_hover }))
                 .label(pill.label())
                 .on_press(move |s: &mut UiState<A>| toggle_filter(s, pill))
                 .child(
@@ -427,16 +436,26 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         .anchored("chat-more", Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut UiState<A>| s.chatlist.more = false);
     if !s.read_only {
-        menu = menu.child(crate::screens::button("Mark all as read", "chats-read-all", |s: &mut UiState<A>, _| {
+        menu = menu.child(crate::controls::menu_item::<A>("chats-read-all", "Mark all as read", None, false, |s: &mut UiState<A>| {
             s.chatlist.more = false;
             for chat in s.chats.iter().filter(|chat| chat.unread) { s.actions.set_chat_read(&chat.id, true); }
         }));
-        menu = menu.child(crate::screens::button("New section", "chats-new-section", |s: &mut UiState<A>, _| s.chatlist.new_section = true));
+    }
+    menu = menu.child(crate::controls::menu_item::<A>("chats-collapse-all", "Collapse all sections", None, false, |s: &mut UiState<A>| {
+        s.chatlist.more = false;
+        s.chatlist.collapsed = [QUICK_VIEWS, TEAMS, CHATS].map(str::to_owned).to_vec();
+        s.expanded_teams.clear();
+        for folder in s.chatlist.folders.iter().filter(|folder| folder.expanded) { s.actions.set_folder_expanded(&folder.id, false); }
+    }));
+    if !s.read_only {
+        // GPUI: a rule separates the bulk actions from New section.
+        menu = menu.child(el().key("chats-more-rule").w_full().h(1.0).fill(tone(p.border)));
+        menu = menu.child(crate::controls::menu_item::<A>("chats-new-section", "New section", None, false, |s: &mut UiState<A>| s.chatlist.new_section = true));
         if s.chatlist.new_section {
             menu = menu.child(text_input(&s.chatlist.section_name, ts(13.0, 400.0)).key("section-name").label("Section name")
                 .placeholder("Section name", tone(p.text_muted)).color(tone(p.foreground)).w_full()
                 .on_edit(|s: &mut UiState<A>| &mut s.chatlist.section_name))
-                .child(crate::screens::button("Create", "section-create", |s: &mut UiState<A>, _| {
+                .child(crate::controls::menu_item::<A>("section-create", "Create", None, false, |s: &mut UiState<A>| {
                     let name = s.chatlist.section_name.text.trim().to_owned();
                     if !name.is_empty() {
                         s.actions.change_folders(teams_core::FolderChange::Create { name });
@@ -447,12 +466,7 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 }));
         }
     }
-    Some(menu.child(crate::screens::button("Collapse all", "chats-collapse-all", |s: &mut UiState<A>, _| {
-        s.chatlist.more = false;
-        s.chatlist.collapsed = [QUICK_VIEWS, TEAMS, CHATS].map(str::to_owned).to_vec();
-        s.expanded_teams.clear();
-        for folder in s.chatlist.folders.iter().filter(|folder| folder.expanded) { s.actions.set_folder_expanded(&folder.id, false); }
-    })))
+    Some(menu)
 }
 
 fn folder_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
@@ -764,6 +778,48 @@ mod tests {
     }
 
     #[test]
+    fn chat_more_menu_rows_are_menu_items() {
+        let mut rt = rt();
+        rt.update(|s, _| s.chatlist.more = true);
+        rt.frame(1.0 / 60.0);
+        let elements = rt.elements();
+        for key in ["chats-read-all", "chats-new-section", "chats-collapse-all"] {
+            let e = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"));
+            assert_eq!(e.role, "menuitem", "{key}");
+            assert!(e.label.is_some(), "{key} has no accessible name");
+            assert!(e.focusable, "{key} is not keyboard reachable");
+            assert_eq!(e.fill.a, 0.0, "{key} is filled at rest");
+            assert!((e.rect[3] - 32.0).abs() < 0.5, "{key} height {}", e.rect[3]);
+            assert!((e.radius - 6.0).abs() < 0.5, "{key} radius {}", e.radius);
+        }
+    }
+
+    fn more_menu_keys(rt: &Runtime<UiState<Quiet>>) -> Vec<String> {
+        rt.elements().iter().filter(|e| e.role == "menuitem" && e.key.as_deref().is_some_and(|k| k.starts_with("chats-") || k.starts_with("section-")))
+            .filter_map(|e| e.key.clone()).collect()
+    }
+
+    #[test]
+    fn chat_more_menu_follows_gpui_order_with_new_section_after_a_rule() {
+        let mut rt = rt();
+        rt.update(|s, _| s.chatlist.more = true);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(more_menu_keys(&rt), ["chats-read-all", "chats-collapse-all", "chats-new-section"]);
+        assert!(rt.find("chats-more-rule").is_some());
+        let collapse = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("chats-collapse-all")).and_then(|e| e.label);
+        assert_eq!(collapse.as_deref(), Some("Collapse all sections"));
+    }
+
+    #[test]
+    fn read_only_chat_more_menu_only_offers_collapse() {
+        let mut rt = rt();
+        rt.update(|s, _| { s.read_only = true; s.chatlist.more = true; });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(more_menu_keys(&rt), ["chats-collapse-all"]);
+        assert!(rt.find("chats-more-rule").is_none());
+    }
+
+    #[test]
     fn hidden_channels_remain_discoverable_without_changing_account_settings() {
         let mut rt = rt();
         rt.update(|s, _| {
@@ -815,6 +871,29 @@ mod tests {
         assert!(rt.find("chat-a").is_none());
         click(&mut rt, "chat-b");
         assert_eq!(rt.state.selected.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn chat_list_has_no_teams_section() {
+        let mut rt = rt();
+        rt.update(|s, _| {
+            s.screens.screen = crate::screens::Screen::Chat;
+            s.teams = vec![crate::types::TeamRow { id: "t".into(), name: "Team".into(), channels: vec![] }];
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("section-teams").is_none());
+        assert!(rt.find("team-t").is_none());
+        assert!(rt.find("chat-a").is_some());
+    }
+
+    #[test]
+    fn overflow_pills_show_only_while_active() {
+        let mut rt = rt();
+        assert!(rt.find("filter-mentions").is_none());
+        rt.update(|s, _| s.chatlist.filters.push(Pill::Mentions));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("filter-mentions").is_some());
+        assert!(rt.find("filter-muted").is_none());
     }
 
     #[test]

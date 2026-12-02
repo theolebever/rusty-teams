@@ -19,21 +19,12 @@ async fn first_chat_page_is_announced_even_when_the_next_page_fails() {
         chat("19:second@thread.v2", Some("Second"), 20, 10, "user-ada", false),
     ];
     *fake.chats_fail.lock().unwrap() = true;
-    let engine = engine_with(
-        &fake,
-        SyncConfig {
-            chat_page_size: 1,
-            ..SyncConfig::default()
-        },
-    );
+    let engine = engine_with(&fake, SyncConfig { chat_page_size: 1, ..SyncConfig::default() });
     let mut events = engine.subscribe();
     assert!(engine.refresh_sidebar().await.is_err());
     assert_eq!(engine.sidebar().unwrap().chats.len(), 1);
     let sent: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-    assert!(
-        sent.contains(&CoreEvent::SidebarChanged),
-        "the saved first page must reach the UI: {sent:?}"
-    );
+    assert!(sent.contains(&CoreEvent::SidebarChanged), "the saved first page must reach the UI: {sent:?}");
 }
 
 #[tokio::test]
@@ -116,11 +107,7 @@ async fn channel_unread_comes_from_the_read_horizon_and_opening_marks_it_read() 
     assert!(call.ends_with(";0"), "{call}");
     let before = fake.calls().len();
     engine.mark_read(CHANNEL).await.unwrap();
-    assert_eq!(
-        fake.calls().len(),
-        before,
-        "reopening a read channel must not write its horizon again"
-    );
+    assert_eq!(fake.calls().len(), before, "reopening a read channel must not write its horizon again");
 }
 #[tokio::test]
 async fn refresh_sidebar_marks_muted_chats_and_keeps_flags_when_the_lookup_fails() {

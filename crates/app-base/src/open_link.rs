@@ -1,3 +1,5 @@
+#[cfg(feature = "gpui")]
+use gpui_kit::App;
 use url::Url;
 
 const WEB_SCHEMES: [&str; 2] = ["https", "http"];
@@ -13,6 +15,7 @@ const OFFICE_SCHEMES: [&str; 8] = [
     "ms-infopath",
 ];
 
+/// The URL to hand to the OS, or `None` when it must not be opened.
 pub fn openable_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
     let scheme = url.scheme();
@@ -43,32 +46,16 @@ pub fn is_openable_url(raw: &str) -> bool {
     openable_url(raw).is_some()
 }
 
-/// Something that can hand a URL to the system: GPUI's `App` and `Context`, or a state host.
-pub trait UrlOpener {
-    fn open(&mut self, url: &str);
-}
-
+/// Opens `raw` in the default browser, or records a refusal. GPUI windows only.
 #[cfg(feature = "gpui")]
-impl UrlOpener for gpui_kit::App {
-    fn open(&mut self, url: &str) {
-        gpui_kit::App::open_url(self, url);
-    }
-}
-
-#[cfg(feature = "gpui")]
-impl<T: 'static> UrlOpener for gpui_kit::Context<'_, T> {
-    fn open(&mut self, url: &str) {
-        gpui_kit::App::open_url(self, url);
-    }
-}
-
-pub fn open_url<C: UrlOpener + ?Sized>(cx: &mut C, raw: &str) {
+pub fn open_url(cx: &mut App, raw: &str) {
     match openable_url(raw) {
-        Some(url) => cx.open(&url),
+        Some(url) => cx.open_url(&url),
         None => crate::diagnostics::record(format!("refused to open a link: {}", scheme_of(raw))),
     }
 }
 
+#[cfg(feature = "gpui")]
 fn scheme_of(raw: &str) -> &str {
     raw.trim()
         .split_once(':')
@@ -142,6 +129,8 @@ mod tests {
             }
             if path.extension().is_none_or(|extension| extension != "rs")
                 || path.ends_with("app-base/src/open_link.rs")
+                // The Host path (Rune, and GPUI through app-state) checks there.
+                || path.ends_with("app-state/src/external_browser.rs")
             {
                 continue;
             }

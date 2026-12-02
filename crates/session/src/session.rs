@@ -419,19 +419,12 @@ impl Session {
         method: &str,
         params: Value,
     ) -> Result<Option<Value>> {
-        let control = {
-            let mut slot = self.tabs[&app].lock().await;
-            if slot.is_none() {
-                let Some((control, _)) = self.transport.open(app, false).await? else {
-                    return Ok(None);
-                };
-                *slot = Some(control);
-            }
-            slot.clone().expect("connection set above")
+        let Some(control) = self.tab_control(app).await? else {
+            return Ok(None);
         };
         let outcome = control.call(method, params).await;
         if outcome.is_err() {
-            *self.tabs[&app].lock().await = None;
+            self.drop_connection(app).await;
         }
         outcome.map(Some)
     }
@@ -470,19 +463,23 @@ impl Session {
 
     /// The lock only guards connecting: calls share the connection and run side by side,
     /// so opening a chat does not queue behind avatar or sidebar fetches in the same tab.
+    async fn tab_control(&self, app: App) -> Result<Option<TabControl>> {
+        let mut slot = self.tabs[&app].lock().await;
+        if slot.is_none() {
+            let Some((control, _)) = self.transport.open(app, false).await? else {
+                return Ok(None);
+            };
+            // The WebView2 host sets the UA before its first navigation; a debug-port Chrome
+            // only gets it here, so set it again before any fetch runs in this tab.
+            control.set_user_agent().await?;
+            *slot = Some(control);
+        }
+        Ok(slot.clone())
+    }
+
     pub(crate) async fn evaluate_in(&self, app: App, expression: &str) -> Result<Option<Value>> {
-        let control = {
-            let mut slot = self.tabs[&app].lock().await;
-            if slot.is_none() {
-                let Some((control, _)) = self.transport.open(app, false).await? else {
-                    return Ok(None);
-                };
-                // The WebView2 host sets the UA before its first navigation; a debug-port Chrome
-                // only gets it here, so set it again before any fetch runs in this tab.
-                control.set_user_agent().await?;
-                *slot = Some(control);
-            }
-            slot.clone().expect("connection set above")
+        let Some(control) = self.tab_control(app).await? else {
+            return Ok(None);
         };
         let outcome = control.evaluate_within(expression, self.config.evaluate_timeout).await;
         if outcome.is_err() {

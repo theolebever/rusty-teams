@@ -55,7 +55,7 @@ impl AppState {
         cx: &mut dyn Host,
     ) {
         match &action.kind {
-            CardActionKind::OpenUrl(url) => app_base::open_link::open_url(cx, url),
+            CardActionKind::OpenUrl(url) => crate::external_browser::open_system(cx, url),
             _ => self.run_card_action(
                 scope.clone(),
                 action_key,
@@ -109,6 +109,8 @@ impl AppState {
                     self.cards.clear_input_errors(&[key.to_owned()]);
                     self.announce_cards(scope, cx);
                 }
+                // The view puts the choices into its select after this returns.
+                self.changed(cx);
                 Some(choices)
             }
             Err(_) => {

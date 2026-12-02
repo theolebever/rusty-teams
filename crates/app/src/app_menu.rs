@@ -81,6 +81,7 @@ pub fn install(state: Entity<AppState>, cx: &mut App) {
     cx.on_action(|_: &OpenHelp, cx| open_help(cx));
     cx.on_action(|_: &CollectSupportFiles, cx| collect_support_files(cx));
     // The update notices show in the main window, so bring it up first.
+    #[cfg(target_os = "linux")]
     cx.on_action(|_: &CheckForUpdates, cx| {
         crate::main_window::show(cx);
         cx.defer(|cx| crate::linux_update::check(true, cx));
@@ -103,7 +104,8 @@ fn register_window_actions(cx: &mut App) {
 }
 
 fn set_menus(cx: &mut App) {
-    cx.set_menus(menus(crate::linux_update::checks_releases()));
+    // Only Linux offers a release check (Settings > Install), so only it gets the menu item.
+    cx.set_menus(menus(cfg!(target_os = "linux")));
 }
 
 struct MenuState(Entity<AppState>);
@@ -130,7 +132,10 @@ fn open_help(cx: &mut App) {
         return;
     };
     let store = state.read(cx).store.clone();
-    crate::external_browser::open_url(cx, &store, HELP_URL);
+    // external_browser takes the fork's `dyn Host`; only a state-scoped Context implements it.
+    state.update(cx, |_, cx| {
+        crate::external_browser::open_url(cx, &store, HELP_URL)
+    });
 }
 
 /// Same as "Create support bundle" in Settings > Help: write it and show it in Finder.

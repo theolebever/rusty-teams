@@ -12,6 +12,15 @@
     if (key.endsWith('active-account-filters') && entry.homeAccountId) activeHome = entry.homeAccountId;
     if (typeof entry.secret === 'string') entries.push(entry);
   };
+  // Newer MSAL.js seals its localStorage cache; the shared helper (unseal.js) opens what it can.
+  const unseal = async () => {
+    const unsealEntries = __UNSEAL__;
+    const memo = (window.__rustyTeamsUnsealed = window.__rustyTeamsUnsealed || new Map());
+    for (const [key, entry] of await unsealEntries(sealed, memo)) {
+      take(key, entry);
+      opened++;
+    }
+  };
   // Teams keeps megabytes in localStorage: parse it only when the in-page token memo misses.
   const load = async () => {
     if (loaded) return;
@@ -30,14 +39,7 @@
       else take(key, entry);
     }
     plain = entries.length;
-    if (sealed.length) {
-      const unsealEntries = __UNSEAL__;
-      const unsealed = (window.__rustyTeamsUnsealed = window.__rustyTeamsUnsealed || new Map());
-      for (const [key, entry] of await unsealEntries(sealed, unsealed)) {
-        take(key, entry);
-        opened++;
-      }
-    }
+    if (sealed.length) await unseal();
   };
   const ownAccount = (entry) => !activeHome || entry.homeAccountId === activeHome;
   const homeTenant = (entry) => (entry.homeAccountId || '').split('.')[1];

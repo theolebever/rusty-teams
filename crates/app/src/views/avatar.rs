@@ -3,7 +3,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,23 +79,30 @@ fn face_circle(directory: &Directory, face: &Face, size: f32, text_ratio: f32) -
 /// Avatar textures kept across photos and sizes; the least recently drawn goes first.
 const MAX_TEXTURES: usize = 256;
 
+/// (photo content id, side in device pixels)
+type TextureKey = (u64, u32);
+
 thread_local! {
-    static TEXTURES: RefCell<(HashMap<(u64, u32), (Arc<RenderImage>, u64)>, u64)> = RefCell::default();
+    static TEXTURES: RefCell<(HashMap<TextureKey, (Arc<RenderImage>, u64)>, u64)> = RefCell::default();
+    /// Decodes in flight, and sizes that failed to decode: a paint never queues them twice.
+    static QUEUED: RefCell<HashSet<TextureKey>> = RefCell::default();
 }
 
-/// The texture of `photo` at `side` device pixels, and the one it pushed out of the cache.
-fn photo_texture(
-    photo: &ImageData,
-    side: u32,
-) -> Option<(Arc<RenderImage>, Option<Arc<RenderImage>>)> {
+/// The cached texture for `key`, marked as just drawn.
+fn cached_texture(key: TextureKey) -> Option<Arc<RenderImage>> {
     TEXTURES.with_borrow_mut(|(textures, clock)| {
         *clock += 1;
-        if let Some((image, used)) = textures.get_mut(&(photo.id, side)) {
-            *used = *clock;
-            return Some((image.clone(), None));
-        }
-        let pixels = with_edge_margin(&square_texture(&photo.bytes, side)?, TEXTURE_MARGIN);
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
+        let (image, used) = textures.get_mut(&key)?;
+        *used = *clock;
+        Some(image.clone())
+    })
+}
+
+/// Stores a decoded texture and returns the one it pushed out, if the cache was full.
+fn insert_texture(key: TextureKey, pixels: image::RgbaImage) -> Option<Arc<RenderImage>> {
+    let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
+    TEXTURES.with_borrow_mut(|(textures, clock)| {
+        *clock += 1;
         // ponytail: O(n) scan for the oldest on overflow; fine at this size.
         let evicted = (textures.len() >= MAX_TEXTURES)
             .then(|| {
@@ -107,9 +114,41 @@ fn photo_texture(
             .flatten()
             .and_then(|key| textures.remove(&key))
             .map(|(image, _)| image);
-        textures.insert((photo.id, side), (image.clone(), *clock));
-        Some((image, evicted))
+        textures.insert(key, (image, *clock));
+        evicted
     })
+}
+
+/// The texture of `photo` at `side` device pixels. A miss returns None and decodes on the
+/// background executor; the window redraws when the texture is stored.
+fn photo_texture(photo: &ImageData, side: u32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let key = (photo.id, side);
+    if let Some(image) = cached_texture(key) {
+        return Some(image);
+    }
+    if QUEUED.with_borrow_mut(|queued| queued.insert(key)) {
+        let bytes = photo.bytes.clone();
+        cx.spawn(async move |cx| {
+            let pixels = cx
+                .background_executor()
+                .spawn(async move {
+                    square_texture(&bytes, side)
+                        .map(|pixels| with_edge_margin(&pixels, TEXTURE_MARGIN))
+                })
+                .await;
+            cx.update(|cx| {
+                if let Some(pixels) = pixels {
+                    QUEUED.with_borrow_mut(|queued| queued.remove(&key));
+                    if let Some(evicted) = insert_texture(key, pixels) {
+                        cx.drop_image(evicted, None);
+                    }
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+    None
 }
 
 fn photo_disc(photo: &ImageData, size: f32, radius: f32) -> AnyElement {
@@ -123,12 +162,9 @@ fn photo_disc(photo: &ImageData, size: f32, radius: f32) -> AnyElement {
                 f32::from(bounds.right()),
                 scale_factor,
             );
-            let Some((texture, evicted)) = photo_texture(&photo, side) else {
+            let Some(texture) = photo_texture(&photo, side, cx) else {
                 return;
             };
-            if let Some(evicted) = evicted {
-                cx.drop_image(evicted, Some(window));
-            }
             let margin = px(TEXTURE_MARGIN as f32 / scale_factor);
             let _ = window.paint_image(
                 bounds,
@@ -451,25 +487,17 @@ pub fn member_stack(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_TEXTURES, photo_texture, presence_size};
-    use crate::inline_image::{ImageData, ImageFormat};
+    use super::{MAX_TEXTURES, cached_texture, insert_texture, presence_size};
 
     #[test]
-    fn photo_textures_are_cached_per_side_and_evict_the_least_recent() {
-        let mut png = Vec::new();
-        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let photo = ImageData::from_bytes(ImageFormat::Png, png);
-        let (first, evicted) = photo_texture(&photo, 1).unwrap();
-        assert!(evicted.is_none());
-        for side in 2..=MAX_TEXTURES as u32 {
-            assert!(photo_texture(&photo, side).unwrap().1.is_none());
+    fn a_full_texture_cache_evicts_the_least_recently_drawn() {
+        let blank = || image::RgbaImage::new(1, 1);
+        for side in 1..=MAX_TEXTURES as u32 {
+            assert!(insert_texture((9, side), blank()).is_none());
         }
-        let (again, _) = photo_texture(&photo, 1).unwrap();
-        assert_eq!(first.id, again.id);
-        let (_, evicted) = photo_texture(&photo, 1000).unwrap();
-        assert_ne!(evicted.expect("a full cache evicts").id, first.id);
+        let first = cached_texture((9, 1)).expect("cached");
+        let evicted = insert_texture((9, 1000), blank()).expect("a full cache evicts");
+        assert_ne!(evicted.id, first.id);
     }
 
     #[test]

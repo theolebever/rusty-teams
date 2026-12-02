@@ -14,9 +14,7 @@ pub(crate) const MUTED: &str = "#616161";
 pub(crate) const WHITE: &str = "#FFFFFF";
 
 
-pub(crate) fn c(s: &str) -> Color {
-    crate::settings::color(s)
-}
+pub(crate) use crate::settings::color as c;
 
 pub(crate) fn ts(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).family(Family::Named("Segoe UI"))
@@ -84,6 +82,8 @@ pub struct UiState<A: Actions> {
     pub pin_index: usize,
     /// Member counts by conversation id; the header shows the count when one is known.
     pub member_counts: HashMap<String, usize>,
+    /// Allowed until the account's messaging policy says otherwise, as in GPUI.
+    pub allow_priority_messages: bool,
     pub details: HashMap<String, crate::types::ChatDetails>,
     pub typing: HashMap<(String, String), chatsvc::TypingEvent>,
     pub shared_open: bool,
@@ -201,6 +201,7 @@ impl<A: Actions> UiState<A> {
             pinned: Vec::new(),
             pin_index: 0,
             member_counts: HashMap::new(),
+            allow_priority_messages: true,
             global_search: Default::default(),
             thread_root_id: None,
             expanded_posts: Default::default(),
@@ -356,6 +357,7 @@ impl<A: Actions> UiState<A> {
                 } else if let Err(error) = result { self.toast.show(format!("Could not edit message: {error}")); }
             }
             Update::Live(state) => self.toast.live(state),
+            Update::PriorityPolicy(allowed) => self.allow_priority_messages = allowed,
             Update::LiveRetryReady => self.toast.retry_ready = true,
             Update::Synced(at) => self.toast.last_sync = Some(at),
             Update::Deleted { conversation_id, message_id } => { self.deleted_here.insert((conversation_id, message_id)); }
@@ -465,6 +467,7 @@ impl<A: Actions> UiState<A> {
                 self.calls.selected_camera = prefs.camera.clone();
                 self.calls.selected_input = prefs.microphone.clone();
                 self.calls.selected_output = prefs.speaker.clone();
+                self.calls.effects = prefs.effects;
                 self.settings.prefs = *prefs;
             }
             Update::Activity(snapshot) => self.screens.activity = snapshot,
@@ -479,6 +482,12 @@ impl<A: Actions> UiState<A> {
                     }
                 }
                 if self.call_window.is_none() && matches!(&update, calling::CallUpdate::State(calling::CallState::Connecting)) { self.screens.screen = crate::screens::Screen::Calls; }
+                if let calling::CallUpdate::Roster(roster) = &update {
+                    let ids = roster.iter()
+                        .map(|person| person.mri.strip_prefix("8:orgid:").unwrap_or(&person.mri).to_owned())
+                        .collect();
+                    self.actions.warm_avatars(ids);
+                }
                 self.calls.apply(update);
             }
             Update::CallIntro(intro) => self.calls.start(intro),
@@ -490,7 +499,7 @@ impl<A: Actions> UiState<A> {
             Update::VideoReady => self.calls.apply_video(self.actions.take_video()),
             Update::Image { key, bytes } => self.media.loaded(key, bytes),
             Update::ImagePreview { key, bytes, preview } => self.media.loaded_preview(key, bytes, preview),
-            Update::ImageFailed { key, error } => { self.media.errors.insert(key, error); }
+            Update::ImageFailed { key, error } => { self.media.failed(key, error); }
             Update::Attachment { target, path, result } => {
                 if let Some(orphan) = self.media.uploaded(target, path, result) { self.actions.discard_attachment(orphan); }
             }
@@ -526,11 +535,7 @@ impl<A: Actions> UiState<A> {
                 rows,
             } => {
                 if self.selected.as_deref() == Some(conversation_id.as_str()) {
-                    for image in rows.iter().flat_map(|row| row.media.images.iter().cloned().chain(row.media.rich.images())) {
-                        if !self.media.images.contains_key(image.key()) && !self.media.errors.contains_key(image.key()) {
-                            self.actions.load_image(image.clone());
-                        }
-                    }
+                    // Images load as their message scrolls into view (`media::watch`), not all at once.
                     let rows = crate::teams::group_replies(rows);
                     self.appearing = arrived(&self.messages, &rows);
                     self.messages = rows;
@@ -708,7 +713,9 @@ pub(crate) fn send<A: Actions>(s: &mut UiState<A>) {
     s.send_error = None;
     crate::view_composer::stop_typing(s);
     s.media.clear(&target);
-    let composed = s.compose.take(text);
+    let importance = crate::view_composer::sendable_importance(s, Some(&target));
+    let mut composed = s.compose.take(text);
+    composed.importance = importance;
     s.actions.send_composed(target, composed, files);
     s.composer.clear();
 }
@@ -749,6 +756,9 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
             .child(crate::view_chrome::title_bar(s, cx.chrome_insets().trailing / zoom))
             .child(crate::toast::reconnect(s)));
     }
+    // The pre-join screen owns the whole window: a leftover reminder or banner from the main
+    // window would otherwise be painted over it at the top edge.
+    let prejoin = s.calls.prejoin_open && s.screens.screen == crate::screens::Screen::Calls;
     let root = col().key("root");
     // The window's content fades up once, as it replaces the splash.
     let root = if s.from_splash { root.sequence(Sequence::new(crate::splash::REVEAL)) } else { root };
@@ -758,8 +768,8 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
         .motion(Spring::NONE)
         .fill(c(WHITE))
         .child(crate::view_chrome::title_bar(s, cx.chrome_insets().trailing / zoom))
-        .children(crate::toast::banner(s))
-        .children(crate::toast::session_expired(s))
+        .children(if prejoin { None } else { crate::toast::banner(s) })
+        .children(if prejoin { None } else { crate::toast::session_expired(s) })
         .child(
             row()
                 .grow(1.0)
@@ -781,7 +791,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
         .children(crate::view_chrome::more_menu(s))
         .children(crate::view_chatlist::more_menu(s))
         .children(crate::team_menu::layer(s))
-        .children(crate::screens::overlays(s))
+        .children(if prejoin { Vec::new() } else { crate::screens::overlays(s) })
         .children(crate::view_header::meet_options(s))
         .children(crate::image_viewer::overlay(s))
         .child(crate::chat_menu::overlay(s))
@@ -1066,6 +1076,7 @@ mod tests {
             avatar_id: None, group: vec![],
             members: vec![store::MemberRecord { user_id: Some("ada".into()), display_name: "Ada".into() }],
             muted: true, presence: None, importance: Default::default(), desktop_notifications: Default::default(),
+            kind: String::new(),
         })])));
         assert_eq!(state.member_counts["b"], 1);
         assert!(state.details["b"].muted);
@@ -1106,6 +1117,8 @@ mod tests {
             }]),
         );
         assert!(rt.find("channel-channel").is_none());
+        // Teams live on their own rail screen, not in the chat list.
+        click(&mut rt, "nav-Teams");
         click(&mut rt, "team-team");
         click(&mut rt, "channel-channel");
         assert_eq!(rt.state.selected.as_deref(), Some("channel"));
@@ -1343,6 +1356,7 @@ mod tests {
     fn failed_thread_reply_does_not_replace_channel_post_draft() {
         let mut rt = rt();
         apply(&mut rt, Update::Teams(vec![TeamRow { id: "team".into(), name: "Team".into(), channels: vec![ChannelRow { hidden: false, id: "channel".into(), name: "General".into(), unread: false }] }]));
+        click(&mut rt, "nav-Teams");
         click(&mut rt, "team-team");
         click(&mut rt, "channel-channel");
         apply(&mut rt, Update::Messages { conversation_id: "channel".into(), rows: vec![msg("root", "Ada", "post", false)] });

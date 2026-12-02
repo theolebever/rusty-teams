@@ -20,7 +20,6 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const RELEASES_URL: &str =
     "https://api.github.com/repos/danieldaeschle/rusty-teams/releases?per_page=10";
 /// The release asset this platform installs, and the magic bytes it must start with.
-#[cfg(test)]
 fn asset_suffix_for(os: &str, arch: &str) -> &'static str {
     match (os, arch) {
         ("windows", "aarch64") => "-windows-arm64.exe",
@@ -131,34 +130,6 @@ pub fn is_newer(tag: &str, running_tag: &str) -> bool {
         (parse_version(tag), parse_version(running_tag)),
         (Some(tag), Some(running)) if tag > running
     )
-}
-
-const RELEASE_PAGE: &str = "https://github.com/danieldaeschle/rusty-teams/releases/tag/";
-
-/// The GitHub page for one tag. Installs that must not replace themselves open this.
-pub fn release_page_url(tag: &str) -> String {
-    format!("{RELEASE_PAGE}{tag}")
-}
-
-/// A newer tag, even when this platform has no installable asset.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaggedRelease {
-    pub tag: String,
-}
-
-/// The newest release newer than `running_tag`, ignoring whether an asset exists.
-pub fn newest_release<'a>(running_tag: &str, releases: &'a [Release]) -> Option<&'a Release> {
-    let running = parse_version(running_tag)?;
-    let follows_pre_releases = !running.pre_release.is_empty();
-    releases
-        .iter()
-        .filter(|release| !release.draft && (follows_pre_releases || !release.prerelease))
-        .filter_map(|release| {
-            let version = parse_version(&release.tag_name).filter(|version| *version > running)?;
-            Some((version, release))
-        })
-        .max_by(|left, right| left.0.cmp(&right.0))
-        .map(|(_, release)| release)
 }
 
 /// Pre-releases are offered only to a build that runs a pre-release itself.
@@ -346,21 +317,6 @@ async fn find_update_in(
     }))
 }
 
-/// Looks for a newer tag, without requiring an asset and without downloading.
-pub async fn find_release(running_tag: &'static str) -> Result<Option<TaggedRelease>, String> {
-    on_runtime(async move {
-        let releases: Vec<Release> =
-            serde_json::from_slice(&get(&http_client()?, RELEASES_URL, None).await?)
-                .map_err(|error| error.to_string())?;
-        Ok(
-            newest_release(running_tag, &releases).map(|release| TaggedRelease {
-                tag: release.tag_name.clone(),
-            }),
-        )
-    })
-    .await
-}
-
 pub async fn find_update(running_tag: &'static str) -> Result<Option<AvailableUpdate>, String> {
     on_runtime(find_update_in(running_tag, RELEASES_URL, ASSET_SUFFIX)).await
 }
@@ -375,8 +331,8 @@ pub async fn download_update(
             progress.store(update.asset.size, AtomicOrdering::Relaxed);
             return Ok(());
         }
-        let (bytes, signature) =
-            download_verified(&http_client()?, &update, Some(&progress)).await?;
+        let client = http_client()?;
+        let (bytes, signature) = download_verified(&client, &update, Some(&progress)).await?;
         stage(&paths, &update.tag, &bytes, signature.as_deref())
     })
     .await
@@ -402,7 +358,8 @@ pub async fn fetch_update_from(
         if already_staged(&paths, &update.tag) {
             return Ok(None);
         }
-        let (bytes, signature) = download_verified(&http_client()?, &update, None).await?;
+        let client = http_client()?;
+        let (bytes, signature) = download_verified(&client, &update, None).await?;
         stage(&paths, &update.tag, &bytes, signature.as_deref())?;
         Ok(Some(update.tag))
     })
@@ -494,20 +451,8 @@ mod tests {
     fn a_release_without_a_windows_exe_or_a_dev_build_gets_nothing() {
         let mut bare = release("v0.2.0", false);
         bare.assets.clear();
-        assert!(newest_update("v0.1.0", &[bare.clone()]).is_none());
-        assert_eq!(
-            newest_release("v0.1.0", &[bare]).map(|release| release.tag_name.as_str()),
-            Some("v0.2.0")
-        );
+        assert!(newest_update("v0.1.0", &[bare]).is_none());
         assert!(newest_update("0356d1d-20261107T101752Z", &[release("v0.2.0", false)]).is_none());
-    }
-
-    #[test]
-    fn the_release_page_is_the_tag_url() {
-        assert_eq!(
-            release_page_url("v0.5.0"),
-            "https://github.com/danieldaeschle/rusty-teams/releases/tag/v0.5.0"
-        );
     }
 
     #[test]

@@ -617,15 +617,11 @@ impl Remote for Handle {
                 }),
         );
         let pictures = self.chat_pictures.lock().unwrap().clone();
-        states.extend(
-            pictures
-                .into_iter()
-                .map(|(id, url)| chatsvc::ConversationState {
-                    id,
-                    picture: Some(url),
-                    ..chatsvc::ConversationState::default()
-                }),
-        );
+        states.extend(pictures.into_iter().map(|(id, url)| chatsvc::ConversationState {
+            id,
+            picture: Some(url),
+            ..chatsvc::ConversationState::default()
+        }));
         let read = self.read_states.lock().unwrap().clone();
         states.extend(
             read.into_iter()

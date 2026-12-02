@@ -160,20 +160,11 @@ fn watch_releases(running_tag: &'static str, cx: &mut App) {
             .timer(release_feed::FIRST_CHECK_DELAY)
             .await;
         loop {
-            let allowed = cx.update(|cx| crate::linux_update::enabled(cx));
-            if !allowed {
-                cx.background_executor()
-                    .timer(release_feed::CHECK_INTERVAL)
-                    .await;
-                continue;
-            }
             let Some(paths) = updater::current_paths() else {
                 return;
             };
             match release_feed::fetch_update(running_tag, paths).await {
-                Ok(Some(tag)) => {
-                    log::info!("release {tag} downloaded, installs once the app is idle")
-                }
+                Ok(Some(tag)) => log::info!("release {tag} downloaded for the next restart"),
                 Ok(None) => {}
                 Err(error) => log::warn!("release check failed: {error}"),
             }

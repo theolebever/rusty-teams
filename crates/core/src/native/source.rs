@@ -21,16 +21,90 @@ use crate::remote::{ChatsPage, RemotePage};
 const THREADS_IN_FLIGHT: usize = 6;
 const OLDER_PAGE_MARKER: &str = "chatsvc:older";
 
+const MAX_PROFILES: usize = 8_000;
+const MAX_EXTERNAL: usize = 4_000;
+const MAX_TENANTS: usize = 8_000;
+const MAX_ROSTERS: usize = 1_000;
+
+/// A cache with a fixed capacity: inserting a new key drops the least recently inserted one.
+/// The lookups below only need a fast answer, so a miss costs one refetch instead of keeping every
+/// id and roster seen since the process started.
+struct RecentMap<V> {
+    values: HashMap<String, V>,
+    inserted_at: HashMap<String, u64>,
+    clock: u64,
+    capacity: usize,
+}
+
+impl<V> RecentMap<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            values: HashMap::new(),
+            inserted_at: HashMap::new(),
+            clock: 0,
+            capacity,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.values.get(key)
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
+    fn insert(&mut self, key: String, value: V) {
+        self.clock += 1;
+        self.inserted_at.insert(key.clone(), self.clock);
+        self.values.insert(key, value);
+        if self.values.len() > self.capacity {
+            let oldest = self
+                .inserted_at
+                .iter()
+                .min_by_key(|(_, sequence)| **sequence)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.values.remove(&oldest);
+                self.inserted_at.remove(&oldest);
+            }
+        }
+    }
+
+    fn insert_missing(&mut self, key: String, value: V) {
+        if !self.values.contains_key(&key) {
+            self.insert(key, value);
+        }
+    }
+
+    #[cfg(test)]
+    fn remove(&mut self, key: &str) {
+        self.values.remove(key);
+        self.inserted_at.remove(key);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.values.iter()
+    }
+
+    fn snapshot(&self) -> HashMap<String, V>
+    where
+        V: Clone,
+    {
+        self.values.clone()
+    }
+}
+
 /// Profiles looked up so far; `None` when the directory does not know the id, such as a bot.
-static PROFILES: LazyLock<Mutex<HashMap<String, Option<UserProfile>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static EXTERNAL: LazyLock<Mutex<HashMap<String, Option<String>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static TENANTS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROFILES: LazyLock<Mutex<RecentMap<Option<UserProfile>>>> =
+    LazyLock::new(|| Mutex::new(RecentMap::new(MAX_PROFILES)));
+static EXTERNAL: LazyLock<Mutex<RecentMap<Option<String>>>> =
+    LazyLock::new(|| Mutex::new(RecentMap::new(MAX_EXTERNAL)));
+static TENANTS: LazyLock<Mutex<RecentMap<String>>> =
+    LazyLock::new(|| Mutex::new(RecentMap::new(MAX_TENANTS)));
 /// Thread members by chat, kept while the thread's roster version stays the same.
-static ROSTERS: LazyLock<Mutex<HashMap<String, (String, Vec<NativeMember>)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ROSTERS: LazyLock<Mutex<RecentMap<(String, Vec<NativeMember>)>>> =
+    LazyLock::new(|| Mutex::new(RecentMap::new(MAX_ROSTERS)));
 /// Profiles that came from the store and were not fetched in this run.
 static STALE_PROFILES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -288,7 +362,7 @@ impl<'a> NativeChats<'a> {
         if federated_failed {
             // Treat them as unknown for now (hides bots, stops re-asking every lookup), ask again after the next sync.
             for user_id in &missing {
-                known.entry(user_id.clone()).or_insert(None);
+                known.insert_missing(user_id.clone(), None);
             }
             STALE_PROFILES.lock().unwrap().extend(missing);
         } else {
@@ -359,7 +433,8 @@ fn read_caches(store: &Store) {
         let json = store.meta(key).ok().flatten()?;
         serde_json::from_str(&json).ok()
     }
-    if let Some(rosters) = saved(store, META_ROSTERS) {
+    if let Some(rosters) = saved::<HashMap<String, (String, Vec<NativeMember>)>>(store, META_ROSTERS)
+    {
         merge_missing(&mut ROSTERS.lock().unwrap(), rosters);
     }
     if let Some(profiles) = saved::<HashMap<String, Option<UserProfile>>>(store, META_PROFILES) {
@@ -387,9 +462,9 @@ fn take_stale_profiles() -> Vec<String> {
     }
 }
 
-fn merge_missing<V>(known: &mut HashMap<String, V>, saved: HashMap<String, V>) {
+fn merge_missing<V>(known: &mut RecentMap<V>, saved: HashMap<String, V>) {
     for (key, value) in saved {
-        known.entry(key).or_insert(value);
+        known.insert_missing(key, value);
     }
 }
 
@@ -398,8 +473,8 @@ pub fn save_caches(store: &Store) {
     if !CACHES_DIRTY.swap(false, Ordering::Relaxed) {
         return;
     }
-    let rosters = serde_json::to_string(&*ROSTERS.lock().unwrap());
-    let profiles = serde_json::to_string(&*PROFILES.lock().unwrap());
+    let rosters = serde_json::to_string(&ROSTERS.lock().unwrap().snapshot());
+    let profiles = serde_json::to_string(&PROFILES.lock().unwrap().snapshot());
     for (key, json) in [(META_ROSTERS, rosters), (META_PROFILES, profiles)] {
         let saved = json.map_err(|error| error.to_string()).and_then(|json| {
             store
@@ -451,7 +526,7 @@ fn remember_tenants(thread: &Value) {
 /// People of other organizations the lookups met, with their organization's name when known.
 /// A chat member whose tenant is not `home_tenant` counts too.
 pub fn external_people(home_tenant: Option<&str>) -> Vec<(String, Option<String>)> {
-    let mut people: HashMap<String, Option<String>> = EXTERNAL.lock().unwrap().clone();
+    let mut people: HashMap<String, Option<String>> = EXTERNAL.lock().unwrap().snapshot();
     if let Some(home_tenant) = home_tenant {
         for (user_id, tenant) in TENANTS.lock().unwrap().iter() {
             if tenant != home_tenant {
@@ -477,6 +552,20 @@ fn profile_email(user_id: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::RecentMap;
+
+    #[test]
+    fn the_recent_map_drops_the_oldest_entry() {
+        let mut cache = RecentMap::new(2);
+        cache.insert("a".to_owned(), 1);
+        cache.insert("b".to_owned(), 2);
+        cache.insert("a".to_owned(), 3);
+        cache.insert("c".to_owned(), 4);
+        assert_eq!(cache.get("a"), Some(&3));
+        assert_eq!(cache.get("b"), None);
+        assert_eq!(cache.get("c"), Some(&4));
+    }
+
     #[test]
     fn a_chat_member_of_another_tenant_is_external() {
         super::remember_tenants(&serde_json::json!({"members": [
@@ -552,23 +641,28 @@ mod tests {
         );
         assert!(super::take_stale_profiles().is_empty());
         let rosters = super::ROSTERS.lock().unwrap();
-        let (version, members) = &rosters["19:cache-test@thread.v2"];
+        let (version, members) = rosters.get("19:cache-test@thread.v2").unwrap();
         assert_eq!(
             (version.as_str(), members[0].user_id.as_str()),
             ("7", "cache-test-user")
         );
-        assert_eq!(super::PROFILES.lock().unwrap()["cache-test-bot"], None);
+        assert_eq!(
+            super::PROFILES.lock().unwrap().get("cache-test-bot"),
+            Some(&None)
+        );
         drop(rosters);
         super::ROSTERS
             .lock()
             .unwrap()
-            .get_mut("19:cache-test@thread.v2")
-            .unwrap()
-            .0 = "8".into();
+            .insert("19:cache-test@thread.v2".into(), ("8".into(), Vec::new()));
         super::read_caches(&store);
         assert_eq!(
-            super::ROSTERS.lock().unwrap()["19:cache-test@thread.v2"].0,
-            "8"
+            super::ROSTERS
+                .lock()
+                .unwrap()
+                .get("19:cache-test@thread.v2")
+                .map(|(version, _)| version.as_str()),
+            Some("8")
         );
         store.set_meta(super::META_ROSTERS, "not json").unwrap();
         super::ROSTERS

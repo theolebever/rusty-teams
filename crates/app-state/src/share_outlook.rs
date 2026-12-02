@@ -58,10 +58,7 @@ impl AppState {
             if self.mode.demo {
                 let link = teams_core::chat_message_link(conversation_id, message_id, None);
                 let body = share_body(&record, Some(&link));
-                app_base::open_link::open_url(
-                    cx,
-                    &teams_core::outlook_compose_link(&subject, &body),
-                );
+                crate::external_browser::open_system(cx, &teams_core::outlook_compose_link(&subject, &body));
             }
             return;
         };
@@ -80,10 +77,7 @@ impl AppState {
                     state.raise_notice(format!("No link to the message: {reason}"), None, cx);
                 }
                 let body = share_body(&record, link.as_deref().ok());
-                app_base::open_link::open_url(
-                    cx,
-                    &teams_core::outlook_compose_link(&subject, &body),
-                );
+                crate::external_browser::open_system(cx, &teams_core::outlook_compose_link(&subject, &body));
             })
             .await;
         }));

@@ -6,19 +6,23 @@
 use std::time::{Duration, Instant};
 
 use app_backend::schemes::active_palette;
+use state::delivery_options::{
+    DELIVERY_BUTTON_TITLE, DeliveryContext, DeliveryOption, URGENT_TOO_MANY_MEMBERS, UrgentAvailability,
+    allowed_importance, delivery_options, urgent_availability as urgent_rule, urgent_banner,
+};
+use state::importance::importance_label;
 use rune::*;
 use crate::ui::text;
 
 use crate::avatar::rgb;
+use crate::controls::{self, Size, Variant};
 use crate::icons::sym;
 use crate::media;
-use crate::types::Actions;
+use crate::types::{Actions, Person, SendTarget};
 use crate::ui::{INK, MUTED, UiState, active_target, c, select_thread, send, ts};
 
-const ICON: f32 = 20.0;
 const BUTTON: f32 = 32.0;
 const INSET: f32 = 6.0;
-const ACCENT: &str = "#5B5FC7";
 // Same interval as app-state::typing::OutgoingTyping.
 const TYPING_INTERVAL: Duration = Duration::from_secs(20);
 
@@ -38,6 +42,10 @@ pub struct Compose {
     pub gif: crate::gif_picker::State,
     pub gifs: Vec<chatsvc::Gif>,
     pub cloud: crate::cloud_picker::State,
+    /// The "+" menu: schedule the draft, set its delivery options or schedule a meeting.
+    pub plus_menu: bool,
+    /// The delivery options, opened from the "+" menu.
+    pub delivery_menu: bool,
     /// Conversation and text last handed to `Actions::save_draft`.
     saved: Option<(String, String)>,
     save_retry: Option<Instant>,
@@ -154,11 +162,149 @@ fn format_selection(edit: &mut TextEdit, before: &str, after: &str) {
     edit.set_selection(start + before.len(), start + insertion.len() - after.len());
 }
 
+/// Emoji and GIFs share one panel; either picker flag keeps it open.
+fn fun_open<A: Actions>(s: &UiState<A>) -> bool {
+    s.emoji_open || s.compose.gif.open
+}
+
+/// The emoji/GIF panel: a tab row over whichever picker is selected.
+fn fun_panel<A: Actions + 'static>(s: &UiState<A>) -> El {
+    let gif = s.compose.gif.open;
+    let tabs = row().key("fun-tabs").gap(6.0)
+        .child(controls::button::<A>("fun-tab-emoji", "Emoji", if gif { Variant::Menu } else { Variant::Secondary }, Size::Sm, |s: &mut UiState<A>, tx: &mut Tx| {
+            s.compose.gif.open = false;
+            s.emoji_open = true;
+            tx.focus("emoji-search", false);
+        }))
+        .child(controls::button::<A>("fun-tab-gif", "GIF", if gif { Variant::Secondary } else { Variant::Menu }, Size::Sm, |s: &mut UiState<A>, tx: &mut Tx| {
+            if !s.compose.gif.open { crate::gif_picker::toggle(s); }
+            tx.focus("gif-search", false);
+        }));
+    col().key("fun-panel").w_full().gap(6.0)
+        .child(tabs)
+        .child(if gif { crate::gif_picker::picker(s) } else { crate::emoji_picker::picker(s) })
+}
+
+/// Teams' Urgent rule for the conversation, from the shared `app-state` rule.
+pub(crate) fn urgent_availability<A: Actions>(s: &UiState<A>, target: Option<&SendTarget>) -> UrgentAvailability {
+    let Some(target) = target else { return UrgentAvailability::Hidden };
+    let id = target.conversation_id.as_str();
+    let details = s.details.get(id);
+    urgent_rule(&DeliveryContext {
+        conversation_id: id,
+        chat_kind: details.map_or("", |details| details.kind.as_str()),
+        member_count: details.map_or(0, |details| details.members.len()),
+        channel: target.channel,
+        one_on_one_bot: details.is_some_and(|details| details.kind == "oneOnOne" && details.members.iter().any(store::MemberRecord::is_bot)),
+        editing: s.menu.edit_id.is_some(),
+        policy_allows_urgent: s.allow_priority_messages,
+    })
+}
+
+/// The importance that is sent: Standard while editing, and Urgent falls back to Standard where
+/// Teams no longer offers it.
+pub(crate) fn sendable_importance<A: Actions>(s: &UiState<A>, target: Option<&SendTarget>) -> store::MessageImportance {
+    if s.menu.edit_id.is_some() { return store::MessageImportance::Normal; }
+    allowed_importance(s.compose.importance, urgent_availability(s, target))
+}
+
+/// The other people of the open chat, to invite to a meeting made from it (no bots, not me).
+fn invitees<A: Actions>(s: &UiState<A>) -> Vec<Person> {
+    let me = s.own.me.as_ref().map(|me| me.user_id.as_str());
+    let Some(target) = active_target(s) else { return Vec::new() };
+    let Some(details) = s.details.get(&target.conversation_id) else { return Vec::new() };
+    details.members.iter().filter(|member| !member.is_bot()).filter_map(|member| {
+        let user_id = member.user_id.clone()?;
+        (Some(user_id.as_str()) != me).then(|| Person { user_id, name: member.display_name.clone(), mail: None })
+    }).collect()
+}
+
+/// A menu anchored above the "+" button, like GPUI's popovers.
+fn anchored_menu<A: Actions + 'static>(key: &'static str, close: fn(&mut UiState<A>)) -> El {
+    let palette = active_palette();
+    col().key(key).w(260.0).padding(6.0).gap(4.0).radius(10.0)
+        .fill(rgb(palette.popup)).border(1.0, rgb(palette.border))
+        .anchored("composer-add", Side::Top, Align::End, 4.0)
+        .modal(true, close)
+}
+
+/// The "+" menu, GPUI's "Actions and apps".
+fn plus_menu<A: Actions + 'static>() -> El {
+    anchored_menu::<A>("composer-plus-menu", |s| s.compose.plus_menu = false)
+        .child(controls::menu_item::<A>("composer-plus/schedule-message", "Schedule message", Some("schedule"), false, |s: &mut UiState<A>| {
+            s.compose.plus_menu = false;
+            crate::schedule::open(s);
+        }))
+        .child(controls::menu_item::<A>("composer-plus/delivery-options", DELIVERY_BUTTON_TITLE, Some("priority_high"), false, |s: &mut UiState<A>| {
+            s.compose.plus_menu = false;
+            s.compose.delivery_menu = true;
+        }))
+        .child(controls::menu_item::<A>("composer-plus/schedule-meeting", "Schedule meeting", Some("calendar_month"), false, |s: &mut UiState<A>| {
+            s.compose.plus_menu = false;
+            crate::meeting_form::open(s);
+            s.meeting.people.chips = invitees(s);
+        }))
+}
+
+/// The delivery options: Urgent is listed only where Teams offers it, and disabled above 20 people.
+fn delivery_menu<A: Actions + 'static>(s: &UiState<A>) -> El {
+    let target = active_target(s);
+    let selected = sendable_importance(s, target.as_ref());
+    let urgent = urgent_availability(s, target.as_ref());
+    let mut menu = anchored_menu::<A>("delivery-menu", |s| s.compose.delivery_menu = false);
+    for (option, enabled) in delivery_options(urgent) {
+        menu = menu.child(delivery_row::<A>(option, enabled, option.importance == selected));
+    }
+    menu
+}
+
+
+fn delivery_row<A: Actions + 'static>(option: DeliveryOption, enabled: bool, selected: bool) -> El {
+    let palette = active_palette();
+    let accent = if option.importance.is_marked() { rgb(palette.red) } else { rgb(palette.foreground) };
+    let mut row_el = row().key(option.tag).w_full().min_h(32.0).px(10.0).py(8.0).gap(10.0).center_y().radius(6.0)
+        .role("menuitem")
+        .label(option.header)
+        .focus_selected(selected)
+        .child(sym(if option.symbol == "notification_important" { "notifications" } else { option.symbol }, 20.0).color(accent))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0)
+            .child(text(option.header).font(ts(13.0, 600.0)).color(rgb(palette.foreground)))
+            .child(text(option.content).font(ts(12.0, 400.0)).color(rgb(palette.text_muted)).wrap()))
+        .children(selected.then(|| sym("check", 16.0).color(rgb(palette.foreground))));
+    if enabled {
+        let importance = option.importance;
+        row_el = row_el.focusable(true).hover(rgb(palette.popup_hover)).on_press_tx(move |s: &mut UiState<A>, tx: &mut Tx| {
+            s.compose.importance = importance;
+            s.compose.delivery_menu = false;
+            tx.focus("composer", false);
+        });
+    } else {
+        row_el = row_el.opacity(0.4).disabled(true).help(URGENT_TOO_MANY_MEMBERS.to_owned());
+    }
+    row_el
+}
+
+/// Urgent's notice above the field: who is notified, and a way back to Standard.
+fn urgent_notice<A: Actions + 'static>(member_count: usize) -> El {
+    let palette = active_palette();
+    row().key("composer-urgent-banner").w_full().h(36.0).px(12.0).gap(8.0).center_y().radius(10.0)
+        .fill(rgb(palette.red).alpha(0.14))
+        .child(sym("notifications", 16.0).color(rgb(palette.red)))
+        .child(text(urgent_banner(member_count)).font(ts(12.0, 600.0)).color(rgb(palette.red)).truncate().grow(1.0).min_w(0.0))
+        .child(controls::icon_button_with_ink::<A>("composer-urgent-banner-close", "close", "Send as standard", false, rgb(palette.red), |s: &mut UiState<A>, _| {
+            s.compose.importance = store::MessageImportance::Normal;
+        }))
+}
+
 pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> El {
     let palette = active_palette();
     let target = active_target(s);
     let has_text = !s.composer.text.trim().is_empty();
-    let hover = rgb(palette.popup_hover);
+    // A GIF or an uploaded file is a message too: `ui::send` accepts those without typed text.
+    let can_send = has_text || !s.compose.gifs.is_empty() || target.as_ref().is_some_and(|target| {
+        !s.media.files(target).is_empty() && !s.media.is_uploading(target)
+    });
+    let importance = sendable_importance(s, target.as_ref());
 
     let field = text_input(&s.composer, ts(14.0, 400.0))
         .key("composer")
@@ -179,54 +325,63 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
         .center_y()
         .child(auto_grow(field, 1, 8).grow(1.0).min_w(0.0));
 
-    let tool = |name: &'static str, key: &'static str| {
-        row()
-            .key(key)
-            .size(BUTTON, BUTTON)
-            .radius(8.0)
-            .center()
-            .hover(hover)
-            .child(sym(name, ICON).color(c(MUTED)))
-    };
-    let attach = target.as_ref().map(|_| tool("attach_file", "attach-file").on_press(|s: &mut UiState<A>| s.compose.cloud.menu = !s.compose.cloud.menu));
     let toolbar = row()
         .key("composer-tools")
         .gap(INSET)
         .center_y()
-        .children((!s.settings.prefs.markdown).then(|| tool("text_format", "composer-format").on_press(|s: &mut UiState<A>| s.format_open = !s.format_open)))
-        .child(tool("mood", "composer-emoji").on_press_tx(|s: &mut UiState<A>, tx: &mut Tx| {
-            s.emoji_open = !s.emoji_open;
+        .children((!s.settings.prefs.markdown).then(|| {
+            controls::icon_button::<A>("composer-format", "text_format", "Formatting", s.format_open, |s: &mut UiState<A>, _| {
+                s.format_open = !s.format_open;
+            })
+        }))
+        .child(controls::icon_button::<A>("composer-emoji", "mood", "Emoji, GIFs and stickers", fun_open(s), |s: &mut UiState<A>, tx: &mut Tx| {
+            let open = fun_open(s);
+            s.emoji_open = !open;
             s.compose.gif.open = false;
             if s.emoji_open { tx.focus("emoji-search", false); }
-        }))
-        .child(row().key("composer-gif").size(BUTTON, BUTTON).radius(8.0).center().hover(hover)
-            .on_press_tx(|s: &mut UiState<A>, tx: &mut Tx| {
-                crate::gif_picker::toggle(s);
-                if s.compose.gif.open { tx.focus("gif-search", false); }
+        }).help("Emoji, GIFs and stickers".to_owned()))
+        .children(target.as_ref().map(|_| {
+            controls::icon_button::<A>("attach-file", "attach_file", "Attach file", s.compose.cloud.menu, |s: &mut UiState<A>, _| {
+                s.compose.cloud.menu = !s.compose.cloud.menu;
             })
-            .child(text("GIF").font(ts(12.0, 600.0)).color(c(MUTED))))
-        .children(attach)
-        .child(tool("auto_fix_high", "composer-ai").on_press(|s: &mut UiState<A>| {
+        }))
+        .child(controls::icon_button::<A>("composer-ai", "auto_fix_high", "Ask AI", false, |s: &mut UiState<A>, _| {
             s.agent.prompt = TextEdit::new(&s.composer.text);
             s.screens.screen = crate::screens::Screen::Agents;
         }))
-        .children(target.as_ref().map(|target| tool("add", "composer-add").on_press_tx(media::open_picker::<A>(target))));
+        .children(target.as_ref().filter(|_| s.menu.edit_id.is_none()).map(|_| {
+            let ink = if importance.is_marked() { rgb(palette.red) } else { rgb(palette.foreground) };
+            controls::icon_button_with_ink::<A>("composer-add", "add", "Actions and apps", s.compose.plus_menu, ink, |s: &mut UiState<A>, _| {
+                s.compose.plus_menu = !s.compose.plus_menu;
+                s.compose.delivery_menu = false;
+            })
+        }));
 
-    let send_button = row()
-        .key("send")
-        .size(BUTTON, BUTTON)
-        .radius(8.0)
-        .center()
-        .hover(hover)
-        .on_press_tx(|s: &mut UiState<A>, tx: &mut Tx| {
+    // Keep the send button in the tab order even while it is quiet: screen readers can still find
+    // it, while the dimmed, disabled look says why it cannot be pressed.
+    let mut send_button = controls::icon_button_with_ink::<A>(
+        "send",
+        "send",
+        "Send message",
+        false,
+        if can_send { rgb(palette.on_accent) } else { c(MUTED) },
+        |s: &mut UiState<A>, tx: &mut Tx| {
             send(s);
             tx.focus("composer", false);
-        })
-        .child(sym("send", ICON).color(if has_text { c(ACCENT) } else { c(MUTED) }));
-
+        },
+    )
+    .fill(if can_send { rgb(palette.accent) } else { Color::TRANSPARENT })
+    .hover(if can_send { rgb(palette.accent_strong) } else { rgb(palette.row_hover) });
+    if !can_send {
+        send_button = send_button.opacity(0.4).disabled(true).focusable(true).on_press(|_: &mut UiState<A>| {});
+    }
+    // Right-click on send schedules the draft, as in GPUI; the scheduler says why it cannot.
+    let send_button = send_button.on_secondary_press(|s: &mut UiState<A>, _, _| {
+        if !s.schedule.open { crate::schedule::open(s); }
+    });
+    let divider = el().w(1.0).h(20.0).ml(INSET).fill(rgb(palette.border));
     let actions = row().key("composer-actions").gap(INSET).center_y()
-        .child(toolbar).child(el().grow(1.0))
-        .child(crate::screens::button("Schedule", "composer-schedule", |s: &mut UiState<A>, _| crate::schedule::open(s)))
+        .child(toolbar).child(divider).child(el().grow(1.0))
         .child(send_button);
     let contents = if stacked {
         col().w_full().gap(INSET).child(field).child(actions.w_full())
@@ -241,9 +396,9 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
         .py(INSET)
         .gap(INSET)
         .center_y()
-        .radius(6.0)
-        .border(1.0, rgb(palette.border_strong))
-        .fill(rgb(palette.surface))
+        .radius(12.0)
+        .border(1.0, Color::TRANSPARENT)
+        .fill(rgb(palette.surface_raised))
         .child(contents);
     let bar = bar.on_drop_files(|s: &mut UiState<A>, paths, _| crate::inline_compose::drop_files(s, paths));
 
@@ -252,14 +407,6 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
         .px(20.0)
         .pb(16.0)
         .gap(6.0)
-        .children((s.format_open && !s.settings.prefs.markdown).then(|| {
-            let mut choices = row().key("delivery-importance").gap(6.0);
-            for (label, importance) in [("Standard", store::MessageImportance::Normal), ("Important", store::MessageImportance::High), ("Urgent", store::MessageImportance::Urgent)] {
-                choices = choices.child(crate::screens::button(label, &format!("importance-{label}"), move |s: &mut UiState<A>, _| s.compose.importance = importance)
-                    .opacity(if s.compose.importance == importance { 1.0 } else { 0.5 }));
-            }
-            choices
-        }))
         .children(target.as_ref().filter(|target| target.channel && target.thread_root_id.is_none()).map(|_| {
             col().w_full().gap(4.0)
                 .child(text_input(&s.compose.subject, ts(14.0, 600.0)).key("post-subject").label("Post subject").placeholder("Add a subject", c(MUTED)).w_full()
@@ -272,31 +419,30 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
             for (label, before, after) in [("Bold", "**", "**"), ("Italic", "*", "*"), ("Underline", "<u>", "</u>"), ("Strike", "~~", "~~"), ("Code", "`", "`"), ("List", "\n- ", ""),
                 ("Numbered list", "\n1. ", ""), ("Heading", "\n# ", ""), ("Quote", "\n> ", ""), ("Link", "[", "](https://example.com)"),
                 ("Code block", "\n```rust\n", "\n```\n"), ("Table", "\n| Column 1 | Column 2 |\n| --- | --- |\n| ", " | Value |\n")] {
-                tools = tools.child(crate::screens::button(label, &format!("format-{label}"), move |s: &mut UiState<A>, tx| {
+                tools = tools.child(controls::button::<A>(&format!("format-{label}"), label, Variant::Menu, Size::Sm, move |s: &mut UiState<A>, tx| {
                     format_selection(&mut s.composer, before, after); tx.focus("composer", false);
                 }));
             }
             for (label, before, after) in [("Superscript", "<sup>", "</sup>"), ("Subscript", "<sub>", "</sub>"), ("Small text", "<span style=\"font-size:xx-small\">", "</span>"), ("Large text", "<span style=\"font-size:x-large\">", "</span>"), ("Indent", "<div style=\"margin-left:40px\">", "</div>"), ("Horizontal rule", "\n<hr>", "\n")] {
-                tools = tools.child(crate::screens::button(label, &format!("format-{label}"), move |s: &mut UiState<A>, tx| { format_selection(&mut s.composer, before, after); tx.focus("composer", false); }));
+                tools = tools.child(controls::button::<A>(&format!("format-{label}"), label, Variant::Menu, Size::Sm, move |s: &mut UiState<A>, tx| { format_selection(&mut s.composer, before, after); tx.focus("composer", false); }));
             }
             for (name, color) in crate::formatting::COLORS {
                 for (label, property) in [("Text", "color"), ("Highlight", "background-color")] {
                     let tag = format!("<span style=\"{property}:{color}\">");
-                    tools = tools.child(crate::screens::button(&format!("{label} {name}"), &format!("format-{label}-{name}"), move |s: &mut UiState<A>, tx| { format_selection(&mut s.composer, &tag, "</span>"); tx.focus("composer", false); }));
+                    tools = tools.child(controls::button::<A>(&format!("format-{label}-{name}"), &format!("{label} {name}"), Variant::Menu, Size::Sm, move |s: &mut UiState<A>, tx| { format_selection(&mut s.composer, &tag, "</span>"); tx.focus("composer", false); }));
                 }
             }
-            tools = tools.child(crate::screens::button("Outdent", "format-outdent", |s: &mut UiState<A>, tx| { crate::formatting::outdent(&mut s.composer); tx.focus("composer", false); }))
-                .child(crate::screens::button("Clear formatting", "format-clear", |s: &mut UiState<A>, tx| { crate::formatting::clear(&mut s.composer); tx.focus("composer", false); }));
+            tools = tools.child(controls::button::<A>("format-outdent", "Outdent", Variant::Menu, Size::Sm, |s: &mut UiState<A>, tx| { crate::formatting::outdent(&mut s.composer); tx.focus("composer", false); }))
+                .child(controls::button::<A>("format-clear", "Clear formatting", Variant::Menu, Size::Sm, |s: &mut UiState<A>, tx| { crate::formatting::clear(&mut s.composer); tx.focus("composer", false); }));
             for action in teams_core::TableEdit::INSERTS.into_iter().chain(teams_core::TableEdit::DELETES) {
-                tools = tools.child(crate::screens::button(action.label(), &format!("format-table-{action:?}"), move |s: &mut UiState<A>, tx| {
+                tools = tools.child(controls::button::<A>(&format!("format-table-{action:?}"), action.label(), Variant::Menu, Size::Sm, move |s: &mut UiState<A>, tx| {
                     if !crate::formatting::table(&mut s.composer, action) { s.toast.show("Place the cursor inside a table first"); }
                     tx.focus("composer", false);
                 }));
             }
             tools
         }))
-        .children(s.emoji_open.then(|| crate::emoji_picker::picker(s)))
-        .children(s.compose.gif.open.then(|| crate::gif_picker::picker(s)))
+        .children(fun_open(s).then(|| fun_panel(s)))
         .children(target.as_ref().filter(|_| s.compose.cloud.menu).map(|target| crate::cloud_picker::menu::<A>(target)))
         .children((target.is_some() && s.compose.cloud.open == target).then(|| crate::cloud_picker::picker(s)))
         .children(crate::gif_picker::chips(s))
@@ -319,14 +465,24 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
         .children(crate::emoji_picker::popup(s))
         .children(crate::schedule::view(s))
         .children(crate::slash::view(s))
+        .children(importance_label(importance).map(|label| {
+            text(label).key("composer-importance-label").font(ts(12.0, 700.0)).color(rgb(palette.red))
+        }))
+        .children((importance == store::MessageImportance::Urgent).then(|| {
+            let member_count = target.as_ref().and_then(|target| s.details.get(&target.conversation_id)).map_or(0, |details| details.members.len());
+            urgent_notice::<A>(member_count)
+        }))
         .child(bar)
+        // Last, so they paint over the bar they anchor to.
+        .children(s.compose.plus_menu.then(|| plus_menu::<A>()))
+        .children(s.compose.delivery_menu.then(|| delivery_menu(s)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{ChatRow, SendTarget, Update};
-    use rune::{Env, Runtime};
+    use rune::{Cx, ElementInfo, Env, Runtime};
 
     /// Records what the composer asks of the bridge.
     #[derive(Default)]
@@ -344,6 +500,7 @@ mod tests {
         fn send_composed(&self, _target: SendTarget, composed: crate::types::Composed, _files: Vec<teams_core::FileReference>) {
             let ids: Vec<String> = composed.mentions.iter().map(|m| format!("{:?}", m.target)).collect();
             self.calls.borrow_mut().push(format!("send [{}] mentions {ids:?} gifs {}", composed.text, composed.gifs.len()));
+            self.calls.borrow_mut().push(format!("importance {:?}", composed.importance));
         }
         fn search_gifs(&self, query: &str) { self.calls.borrow_mut().push(format!("gifs [{query}]")); }
         fn save_draft(&self, id: &str, text: &str) { self.calls.borrow_mut().push(format!("draft {id} [{text}]")); }
@@ -695,7 +852,9 @@ mod tests {
     #[test]
     fn a_picked_gif_waits_as_a_chip_and_goes_out_with_the_message() {
         let mut rt = rt();
-        click(&mut rt, "composer-gif");
+        click(&mut rt, "composer-emoji");
+        click(&mut rt, "fun-tab-gif");
+        assert!(rt.find("gif-search").is_some(), "the GIF tab shows the GIF picker");
         assert_eq!(calls(&rt), ["gifs []"]);
         let gif = chatsvc::Gif { url: "https://g.test/a.gif".into(), preview_url: String::new(), title: "wave".into(), width: 10, height: 10, preview_width: 10, preview_height: 10 };
         rt.update(|s, _| s.apply(Update::Gifs { query: "old".into(), result: Ok(vec![]) }));
@@ -746,5 +905,207 @@ mod tests {
         assert_eq!(rt.state.compose.importance, store::MessageImportance::High);
         assert_eq!(rt.state.compose.subject.text, "Subject");
         assert_eq!(rt.state.compose.headline.text, "Headline");
+    }
+
+    /// A bare composer (no surrounding screen) so the buttons can be inspected without a chat list.
+    fn composer_view(s: &UiState<Quiet>, _cx: &mut Cx<UiState<Quiet>>) -> El {
+        composer::<Quiet>(s, false)
+    }
+
+    fn composer_fixture(text: &str, format_open: bool, importance: store::MessageImportance) -> Runtime<UiState<Quiet>> {
+        let mut state = UiState::new(Quiet::default());
+        state.selected = Some("b".into());
+        state.composer = TextEdit::new(text);
+        state.format_open = format_open;
+        state.compose.importance = importance;
+        let env = Env { system_dark: false, scale: 1.0 };
+        let mut rt = Runtime::new(
+            state,
+            composer_view as fn(&UiState<Quiet>, &mut Cx<UiState<Quiet>>) -> El,
+            (1000.0, 700.0),
+            env,
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn element<'a>(elements: &'a [ElementInfo], key: &str) -> &'a ElementInfo {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"))
+    }
+
+    #[test]
+    fn send_button_is_accessible_and_switches_from_quiet_to_accent() {
+        let empty = composer_fixture("", false, store::MessageImportance::Normal);
+        let typed = composer_fixture("hello", false, store::MessageImportance::Normal);
+        let empty_elements = empty.elements();
+        let typed_elements = typed.elements();
+        let quiet = element(&empty_elements, "send");
+        let accent = element(&typed_elements, "send");
+        for (e, state) in [(quiet, "empty"), (accent, "typed")] {
+            assert_eq!(e.role, "button", "{state}");
+            assert_eq!(e.label.as_deref(), Some("Send message"), "{state}");
+            assert!(e.focusable, "send stays in the tab order ({state})");
+        }
+        assert_eq!(accent.fill, rune::color::hex(&format!("#{:06X}", active_palette().accent)).unwrap());
+        assert_eq!(quiet.fill.a, 0.0, "no accent fill without a draft");
+        assert!(quiet.opacity < 1.0, "the empty button is dimmed");
+        assert_ne!(quiet.fill, accent.fill, "the fill changes with the draft");
+    }
+
+    #[test]
+    fn every_composer_tool_has_an_accessible_name() {
+        let rt = composer_fixture("", false, store::MessageImportance::Normal);
+        let elements = rt.elements();
+        let tools: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.contains("/composer-tools/") && e.role == "button")
+            .collect();
+        assert!(!tools.is_empty(), "the toolbar has buttons");
+        for e in &tools {
+            assert!(e.label.as_deref().is_some_and(|l| !l.is_empty()), "unnamed tool at {}", e.path);
+            assert!(e.focusable, "{} is keyboard reachable", e.path);
+        }
+        let mut names: Vec<_> = tools.iter().map(|e| e.label.as_deref().unwrap_or("")).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["Actions and apps", "Ask AI", "Attach file", "Emoji, GIFs and stickers", "Formatting"],
+            "one explicit name per icon"
+        );
+    }
+
+    fn right_click(rt: &mut Runtime<UiState<Quiet>>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn large_group(rt: &mut Runtime<UiState<Quiet>>) {
+        let members = (0..21).map(|i| member(&format!("u{i}"), "Ada")).collect();
+        let details = crate::types::ChatDetails { members, kind: "group".into(), ..Default::default() };
+        rt.update(|s, _| s.apply(Update::Details([("b".to_owned(), details)].into())));
+    }
+
+    #[test]
+    fn the_send_chevron_is_gone_and_right_click_on_send_opens_the_scheduler() {
+        let mut rt = rt();
+        assert!(rt.find("composer-send-options").is_none() && rt.find("composer-send-menu").is_none());
+        click(&mut rt, "composer");
+        press(&mut rt, Key::Text("later".into()));
+        right_click(&mut rt, "send");
+        assert!(rt.find("schedule-picker").is_some(), "right-click on send schedules");
+        assert!(calls(&rt).iter().all(|c| !c.starts_with("send")), "right-click did not send");
+    }
+
+    #[test]
+    fn the_plus_button_opens_the_actions_menu_not_the_file_picker() {
+        let mut rt = rt();
+        click(&mut rt, "composer-add");
+        assert!(rt.find("composer-plus-menu").is_some());
+        for key in ["composer-plus/schedule-message", "composer-plus/delivery-options", "composer-plus/schedule-meeting"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        click(&mut rt, "composer-plus/schedule-message");
+        assert!(rt.find("composer-plus-menu").is_none() && rt.find("schedule-picker").is_some());
+    }
+
+    #[test]
+    fn schedule_meeting_opens_the_form_with_the_chat_members() {
+        let mut rt = rt();
+        let details = crate::types::ChatDetails { members: vec![member("u1", "Ada"), member("u2", "Bo")], kind: "group".into(), ..Default::default() };
+        rt.update(|s, _| s.apply(Update::Details([("b".to_owned(), details)].into())));
+        click(&mut rt, "composer-add");
+        click(&mut rt, "composer-plus/schedule-meeting");
+        assert!(rt.state.meeting.open);
+        assert_eq!(rt.state.meeting.people.chips.len(), 2, "the chat's people are invited");
+    }
+
+    #[test]
+    fn delivery_options_set_the_importance_without_sending() {
+        let mut rt = rt();
+        click(&mut rt, "composer");
+        press(&mut rt, Key::Text("urgent?".into()));
+        click(&mut rt, "composer-add");
+        click(&mut rt, "composer-plus/delivery-options");
+        click(&mut rt, "urgent-delivery-option");
+        assert_eq!(rt.state.compose.importance, store::MessageImportance::Urgent);
+        assert!(rt.find("delivery-menu").is_none(), "choosing closes the menu");
+        assert!(calls(&rt).iter().all(|c| !c.starts_with("send")), "choosing did not send");
+    }
+
+    #[test]
+    fn urgent_is_hidden_in_channels_and_meetings_and_disabled_above_twenty_people() {
+        let target = |id: &str, channel: bool| SendTarget { conversation_id: id.into(), thread_root_id: None, channel };
+        let mut s = UiState::new(Quiet::default());
+        assert_eq!(urgent_availability(&s, Some(&target("b", true))), UrgentAvailability::Hidden);
+        s.details.insert("m".into(), crate::types::ChatDetails { kind: "meeting".into(), ..Default::default() });
+        assert_eq!(urgent_availability(&s, Some(&target("m", false))), UrgentAvailability::Hidden);
+        s.details.insert("b".into(), crate::types::ChatDetails { members: (0..21).map(|i| member(&format!("u{i}"), "A")).collect(), ..Default::default() });
+        assert_eq!(urgent_availability(&s, Some(&target("b", false))), UrgentAvailability::Disabled);
+        s.details.insert("b".into(), crate::types::ChatDetails { members: (0..20).map(|i| member(&format!("u{i}"), "A")).collect(), ..Default::default() });
+        assert_eq!(urgent_availability(&s, Some(&target("b", false))), UrgentAvailability::Available);
+        s.apply(Update::PriorityPolicy(false));
+        assert_eq!(urgent_availability(&s, Some(&target("b", false))), UrgentAvailability::Hidden, "the policy denies Urgent");
+    }
+
+    #[test]
+    fn disabled_urgent_is_shown_dimmed_with_the_limit_and_is_not_sent() {
+        let mut rt = rt();
+        large_group(&mut rt);
+        click(&mut rt, "composer");
+        press(&mut rt, Key::Text("hi".into()));
+        click(&mut rt, "composer-add");
+        click(&mut rt, "composer-plus/delivery-options");
+        let elements = rt.elements();
+        let urgent = element(&elements, "urgent-delivery-option");
+        assert!((urgent.opacity - 0.4).abs() < 0.01, "dimmed");
+        assert_eq!(urgent.help.as_deref(), Some(URGENT_TOO_MANY_MEMBERS));
+        rt.update(|s, _| { s.compose.importance = store::MessageImportance::Urgent; s.compose.delivery_menu = false; });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("composer-importance-label").is_none(), "the unavailable importance is not shown");
+        let elements = rt.elements();
+        let plus = elements.iter().position(|e| e.key.as_deref() == Some("composer-add")).expect("plus");
+        let glyph = elements.iter().find(|e| e.parent == Some(plus) && e.text_color.is_some()).expect("plus icon");
+        assert_ne!(glyph.text_color, rune::color::hex(&format!("#{:06X}", active_palette().red)), "no red plus either");
+        right_click(&mut rt, "send");
+        assert!(rt.find("schedule-picker").is_some());
+        assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Scheduled messages use standard importance")),
+            "an importance that is not shown does not block scheduling");
+        click(&mut rt, "send");
+        assert!(calls(&rt).contains(&"importance Normal".to_owned()), "{:?}", calls(&rt));
+    }
+
+    #[test]
+    fn a_chosen_importance_is_labelled_and_turns_the_plus_red() {
+        let mut rt = rt();
+        rt.update(|s, _| s.compose.importance = store::MessageImportance::High);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("composer-importance-label").is_some(), "IMPORTANT! label");
+        assert!(rt.find("delivery-importance").is_none() && rt.find("importance-Important").is_none(), "no duplicate chips");
+        let elements = rt.elements();
+        let plus = elements.iter().position(|e| e.key.as_deref() == Some("composer-add")).expect("plus");
+        let glyph = elements.iter().find(|e| e.parent == Some(plus) && e.text_color.is_some()).expect("plus icon");
+        assert_eq!(glyph.text_color, rune::color::hex(&format!("#{:06X}", active_palette().red)));
+    }
+
+    #[test]
+    fn format_tools_share_the_small_menu_button_geometry() {
+        let mut rt = composer_fixture("", true, store::MessageImportance::Normal);
+        let elements = rt.elements();
+        let bold = element(&elements, "format-Bold");
+        let clear = element(&elements, "format-clear");
+        for e in [bold, clear] {
+            assert_eq!(e.role, "button");
+            assert!(e.label.as_deref().is_some_and(|l| !l.is_empty()));
+            assert!(e.focusable);
+            assert!((e.rect[3] - 24.0).abs() < 0.5, "Sm height, got {}", e.rect[3]);
+            assert_eq!(e.fill.a, 0.0, "Menu has no fill at rest");
+        }
+        click(&mut rt, "format-Bold");
+        assert_eq!(rt.state.composer.text, "**text**", "the tools still format");
     }
 }

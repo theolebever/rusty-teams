@@ -80,6 +80,8 @@ pub struct ChatDetails {
     /// Up to two other people of a group chat, drawn as a pair when it has no picture of its own.
     pub group: Vec<store::MemberRecord>,
     pub members: Vec<store::MemberRecord>,
+    /// The kind the store records: "oneOnOne", "group" or "meeting". Empty in most tests.
+    pub kind: String,
     pub muted: bool,
     pub presence: Option<teams_core::Presence>,
 }
@@ -176,6 +178,8 @@ pub enum Update {
     AgentProgress(String),
     /// The GPUI client's stored agent runs (`agent_panel::stored_runs`).
     AgentRuns(Vec<crate::agent_panel::Run>),
+    /// Whether the organization's messaging policy allows Urgent messages.
+    PriorityPolicy(bool),
     Details(std::collections::HashMap<String, ChatDetails>),
     Pinned { conversation_id: String, pins: Vec<PinnedRow> },
     /// Ids of the edited messages of the open conversation (`message_menu.rs`).
@@ -294,6 +298,8 @@ pub trait Actions {
     fn copy_message_link(&self, _conversation: &str, _message: &str) {}
     fn set_notification_pause(&self, _until: Option<chrono::DateTime<chrono::Utc>>) {}
     fn set_work_location(&self, _location: Option<(teams_core::WorkLocationKind, chrono::DateTime<chrono::Utc>)>) {}
+    /// Places the Echo test call (the settings menu's "Make a test call").
+    fn start_test_call(&self) {}
     fn search_switcher(&self, _session: teams_core::substrate_search::SearchSession, _query: String) {}
     fn set_channel_pinned(&self, _id: &str, _pinned: bool) {}
     fn set_channel_shown(&self, _id: &str, _shown: bool) {}
@@ -332,6 +338,8 @@ pub trait Actions {
     fn save_agent_settings(&self, _settings: agents::AgentSettings) {}
     fn rename_chat(&self, _id: &str, _title: &str) {}
     fn meet_now(&self, _conversation_id: &str) {}
+    /// Rings a chat's members, with video or audio only (GPUI's `start_chat_call`).
+    fn start_chat_call(&self, _conversation_id: &str, _video: bool) {}
     /// Shows the cached messages at once, then fetches newer ones.
     fn open(&self, conversation_id: &str);
     fn send(&self, target: SendTarget, text: String, files: Vec<teams_core::FileReference>);
@@ -364,7 +372,6 @@ pub trait Actions {
     fn load_devices(&self) {}
     fn load_calendar(&self, _week: chrono::NaiveDate) {}
     fn load_calendar_range(&self, start: chrono::NaiveDate, _end: chrono::NaiveDate) { self.load_calendar(start); }
-    fn load_agenda(&self) {}
     fn respond_event(&self, _id: &str, _ical_uid: Option<&str>, _reply: chatsvc::Reply, _send_response: bool) {}
     fn mark_activity_read(&self, _id: &str) {}
     fn mark_all_activity_read(&self) {}
@@ -376,6 +383,8 @@ pub trait Actions {
     fn accept_call(&self, _ring_id: u64, _video: bool) {}
     fn decline_call(&self, _ring_id: u64) {}
     fn load_image(&self, _image: teams_core::ImageRef) {}
+    /// Fetch photos of call participants so camera-off tiles can draw them.
+    fn warm_avatars(&self, _user_ids: Vec<String>) {}
     fn download_file(&self, _url: String, _path: std::path::PathBuf) {}
     fn upload_file(&self, _target: SendTarget, _path: std::path::PathBuf) {}
     fn discard_attachment(&self, _uploaded: teams_core::UploadedFile) {}

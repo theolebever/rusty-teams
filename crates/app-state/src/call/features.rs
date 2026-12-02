@@ -165,7 +165,7 @@ impl AppState {
             return;
         };
         if let Some(url) = call.model.whiteboard_url() {
-            app_base::open_link::open_url(cx, url);
+            crate::external_browser::open_system(cx, url);
             return;
         }
         let title = call.model.title.clone();
