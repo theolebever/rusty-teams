@@ -676,6 +676,21 @@ impl Actions for Bridge {
     fn retry_outbox(&self, id: &str) {
         crate::outbox::retry(self.shared.clone(), id);
     }
+    fn check_app_update(&self) {
+        let shared = self.shared.clone();
+        let Some(running) = app_backend::version::release_tag() else {
+            shared.publish(Update::ReleaseCheck(Err("not a release build".into()))); return;
+        };
+        let paths = match std::env::current_exe() {
+            Ok(exe) => crate::updates::paths(&exe),
+            Err(error) => { shared.publish(Update::ReleaseCheck(Err(error.to_string()))); return; }
+        };
+        app_backend::runtime::handle().spawn(async move {
+            let result = app_base::release_feed::fetch_update_from(running, paths.clone(), crate::updates::RELEASES, crate::updates::ASSET_SUFFIX).await
+                .map(|fresh| fresh.or_else(|| crate::updates::staged(&paths, running)));
+            shared.publish(Update::ReleaseCheck(result));
+        });
+    }
     fn set_notification_pause(&self, until: Option<DateTime<Utc>>) {
         match self.shared.store.set_meta(app_backend::notify::pause::META_KEY, &until.map(|time| time.to_rfc3339()).unwrap_or_default()) {
             Ok(()) => self.shared.publish(Update::NotificationPause(until)),
@@ -1908,7 +1923,22 @@ fn open_store(path: &Path) -> Store {
             Err(_) => std::thread::sleep(STORE_OPEN_INTERVAL),
         }
     }
-    Store::open(path).expect("cache database")
+    let error = match Store::open(path) {
+        Ok(store) => return store,
+        Err(error) => error,
+    };
+    // Release builds have no console, so the user gets a dialog instead of a silent panic.
+    let message = format!("Rusty Teams could not open its cache database:\n{}\n\n{error}\n\nClose any other copy of Rusty Teams and start it again.", path.display());
+    app_backend::diagnostics::record(&message);
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::HSTRING;
+        // SAFETY: both strings are valid NUL-terminated wide strings that outlive the call; no owner window.
+        unsafe { MessageBoxW(None, &HSTRING::from(&message), &HSTRING::from("Rusty Teams"), MB_OK | MB_ICONERROR) };
+    }
+    std::process::exit(1)
 }
 
 #[cfg(windows)]

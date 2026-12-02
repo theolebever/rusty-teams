@@ -67,6 +67,7 @@ mod team_menu;
 mod theme;
 mod toast;
 mod types;
+mod updates;
 mod view_chatlist;
 mod ui;
 mod view_chrome;
@@ -176,6 +177,15 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
 
 fn main() {
     session::ensure_crypto_provider();
+    if let Some(tag) = option_env!("TEAMS_RELEASE_TAG") {
+        app_backend::version::set_release_tag(tag);
+    }
+    // A build that carries the release key refuses any update without a matching signature.
+    if let Some(key) = option_env!("TEAMS_RELEASE_PUBLIC_KEY").filter(|key| !key.is_empty())
+        && let Err(error) = app_base::release_signature::set_public_keys(key)
+    {
+        eprintln!("Release public key unusable, updates stay off: {error}");
+    }
     if std::env::args().any(|argument| matches!(argument.as_str(), "--help" | "-h")) {
         print!("{}", arguments::HELP);
         return;

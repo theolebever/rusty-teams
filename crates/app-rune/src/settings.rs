@@ -287,7 +287,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
         Section::Devices => devices(s),
         Section::Calls => calls(s),
         Section::Agents => crate::agent_settings::pane(s),
-        Section::About => about::<A>(),
+        Section::About => about(s),
     };
     row().key("settings").w_full().h_full().fill(color("#FFFFFF"))
         .child(nav)
@@ -531,7 +531,7 @@ fn camera_effects<A: Actions + 'static>(effects: CameraEffects) -> El {
     pane
 }
 
-fn about<A: Actions + 'static>() -> El {
+fn about<A: Actions + 'static>(s: &UiState<A>) -> El {
     col().w_full()
         .child(caption("Rusty Teams"))
         .child(text(format!("Version {}", env!("CARGO_PKG_VERSION"))).font(ts(14.0, 400.0)).color(color("#242424")).px(12.0).pt(8.0))
@@ -543,6 +543,7 @@ fn about<A: Actions + 'static>() -> El {
             Size::Md,
             |_: &mut UiState<A>, tx| tx.copy(app_backend::version::build_version()),
         ))
+        .child(crate::updates::view(s))
 }
 
 #[cfg(test)]

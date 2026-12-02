@@ -1,6 +1,7 @@
 //! Owns the call handle and forwards its updates to the Rune window.
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+// A panic while holding the lock must not take every later call action down with it.
+use std::sync::{Arc, Mutex, PoisonError};
 
 use app_backend::launcher::CallLauncher;
 use calling::{
@@ -57,7 +58,7 @@ impl Calls {
     }
 
     pub fn set_launcher(&self, launcher: Arc<CallLauncher>) {
-        self.state.lock().expect("call state lock").launcher = Some(launcher);
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).launcher = Some(launcher);
     }
 
     pub fn start(&self, spec: CallSpec) {
@@ -65,7 +66,7 @@ impl Calls {
     }
 
     pub fn retry(&self) -> Option<(CallSpec, bool)> {
-        self.state.lock().expect("call state lock").retry.clone()
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).retry.clone()
     }
 
     pub fn start_with_video(&self, spec: CallSpec, video: bool) {
@@ -73,7 +74,7 @@ impl Calls {
             return;
         }
         let handle = {
-            let mut state = self.state.lock().expect("call state lock");
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.joining || state.commands.is_some() {
                 return;
             }
@@ -105,12 +106,12 @@ impl Calls {
             return;
         }
         let Some(link) = parse_meeting_link(url) else {
-            self.state.lock().expect("call state lock").prejoin.clear();
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).prejoin.clear();
             (self.publish)(CallUpdate::Notice("Could not find that meeting".into()));
             return;
         };
         let (launcher, generation) = {
-            let mut state = self.state.lock().expect("call state lock");
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.joining || state.commands.is_some() {
                 return;
             }
@@ -139,7 +140,7 @@ impl Calls {
             let target = match target {
                 Ok(target) => target,
                 Err(error) => {
-                    let mut state = state.lock().expect("call state lock");
+                    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                     if state.generation != generation {
                         return;
                     }
@@ -151,7 +152,7 @@ impl Calls {
             };
             let spec = CallSpec::Meeting(target);
             let handle = {
-                let mut state = state.lock().expect("call state lock");
+                let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.generation != generation {
                     return;
                 }
@@ -178,7 +179,7 @@ impl Calls {
             return;
         }
         let (launcher, generation) = {
-            let mut state = self.state.lock().expect("call state lock");
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.joining || state.commands.is_some() {
                 return;
             }
@@ -203,7 +204,7 @@ impl Calls {
             match launcher.accept_ring(ring_id, mode).await {
                 Some(handle) => {
                     {
-                        let mut state = state.lock().expect("call state lock");
+                        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                         if state.generation != generation {
                             let _ = handle.commands.send(CallCommand::Hangup);
                             return;
@@ -216,7 +217,7 @@ impl Calls {
                     forward(handle, state, publish, frames).await
                 }
                 None => {
-                    let mut state = state.lock().expect("call state lock");
+                    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                     if state.generation != generation {
                         return;
                     }
@@ -231,7 +232,7 @@ impl Calls {
         if self.read_only {
             return;
         }
-        if let Some(launcher) = &self.state.lock().expect("call state lock").launcher {
+        if let Some(launcher) = &self.state.lock().unwrap_or_else(PoisonError::into_inner).launcher {
             launcher.decline_ring(ring_id);
         }
     }
@@ -244,7 +245,7 @@ impl Calls {
             self.hangup();
             return;
         }
-        let mut state = self.state.lock().expect("call state lock");
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(commands) = &state.commands {
             if commands.send(command).is_err() {
                 (self.publish)(CallUpdate::Notice("Call controls are unavailable".into()));
@@ -266,7 +267,7 @@ impl Calls {
     }
 
     pub fn hangup(&self) {
-        let mut state = self.state.lock().expect("call state lock");
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.generation = state.generation.wrapping_add(1);
         state.joining = false;
         state.prejoin.clear();
@@ -276,7 +277,7 @@ impl Calls {
     }
 
     pub fn take_video(&self) -> Vec<(VideoKey, Arc<VideoPicture>)> {
-        let mut state = self.state.lock().expect("call state lock");
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.video_pending = false;
         state.frames.drain().collect()
     }
@@ -292,7 +293,7 @@ async fn forward(
     while let Some(update) = handle.updates.recv().await {
         if matches!(update, CallUpdate::VideoReady) {
             let notify = {
-                let mut state = state.lock().expect("call state lock");
+                let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                 for (key, picture) in handle.video.drain() {
                     if state.frames.len() < 16 || state.frames.contains_key(&key) {
                         state.frames.insert(key, picture);
@@ -308,11 +309,11 @@ async fn forward(
             continue;
         }
         if let CallUpdate::VideoStopped(key) = &update {
-            state.lock().expect("call state lock").frames.remove(key);
+            state.lock().unwrap_or_else(PoisonError::into_inner).frames.remove(key);
         }
         let ended = matches!(update, CallUpdate::State(CallState::Ended { .. }));
         if ended {
-            let mut state = state.lock().expect("call state lock");
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
             state.commands = None;
             state.frames.clear();
             state.video_pending = false;
@@ -323,7 +324,7 @@ async fn forward(
         }
     }
     {
-        let mut state = state.lock().expect("call state lock");
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         state.commands = None;
         state.frames.clear();
         state.video_pending = false;
@@ -386,7 +387,7 @@ mod tests {
             received.recv().await,
             Some(CallUpdate::State(CallState::Connecting))
         ));
-        assert!(state.lock().expect("call state lock").commands.is_some());
+        assert!(state.lock().unwrap_or_else(PoisonError::into_inner).commands.is_some());
         control.send(CallUpdate::Muted(false));
         assert!(matches!(
             received.recv().await,
@@ -403,7 +404,7 @@ mod tests {
             received.recv().await,
             Some(CallUpdate::VideoStopped(key)) if key == peer
         ));
-        assert!(state.lock().expect("call state lock").frames.is_empty());
+        assert!(state.lock().unwrap_or_else(PoisonError::into_inner).frames.is_empty());
         control.send(CallUpdate::State(CallState::Ended {
             reason: calling::EndReason::LocalHangup,
         }));
@@ -412,7 +413,7 @@ mod tests {
             Some(CallUpdate::State(CallState::Ended { .. }))
         ));
         task.await.expect("forward task completes");
-        assert!(state.lock().expect("call state lock").commands.is_none());
+        assert!(state.lock().unwrap_or_else(PoisonError::into_inner).commands.is_none());
     }
 
     #[tokio::test]
@@ -450,7 +451,7 @@ mod tests {
             "a stalled UI gets only one wake"
         );
         {
-            let state = state.lock().expect("call state lock");
+            let state = state.lock().unwrap_or_else(PoisonError::into_inner);
             assert_eq!(state.frames.len(), 1);
             assert_eq!(state.frames[&key].bgra[0], 2);
         }

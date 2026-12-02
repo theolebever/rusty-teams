@@ -49,6 +49,18 @@ impl Store {
         with_images(&connection, records)
     }
 
+    /// Every queued message, whether or not its conversation is still listed.
+    pub fn all_outbox(&self) -> Result<Vec<OutboxRecord>> {
+        let connection = self.read()?;
+        let mut statement = connection.prepare_cached(&format!(
+            "SELECT {OUTBOX_COLUMNS} FROM outbox ORDER BY created_at ASC, id ASC"
+        ))?;
+        let records = statement
+            .query_map([], outbox_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        with_images(&connection, records)
+    }
+
     pub fn sending_outbox(&self) -> Result<Vec<OutboxRecord>> {
         let connection = self.read()?;
         let mut statement = connection.prepare_cached(&format!(

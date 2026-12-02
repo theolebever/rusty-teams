@@ -15,23 +15,17 @@ pub struct Row {
 }
 
 pub fn publish(shared: &Shared) {
-    let result = shared.store.sidebar().and_then(|sidebar| {
-        let mut rows = Vec::new();
-        let ids = sidebar.chats.iter().map(|chat| chat.id.as_str())
-            .chain(sidebar.teams.iter().flat_map(|team| team.channels.iter().map(|channel| channel.id.as_str())));
-        for id in ids {
-            for record in shared.store.outbox_for_conversation(id)? {
-                let text = state::outbox::outgoing_of(&record).map(|outgoing| outgoing.text()).unwrap_or_else(|| "Unreadable saved message".into());
-                rows.push(Row { id: record.id, target: SendTarget { conversation_id: record.conversation_id,
-                    thread_root_id: record.thread_root_id, channel: record.target != store::OutboxTarget::Flat }, text, error: record.last_error });
-            }
-        }
-        Ok(rows)
-    });
+    let result = shared.store.all_outbox().map(|records| records.into_iter().map(row).collect());
     match result {
         Ok(rows) => shared.publish(Update::Outbox(rows)),
         Err(error) => shared.publish(Update::Status(format!("Could not read outbox: {error}"))),
     }
+}
+
+fn row(record: store::OutboxRecord) -> Row {
+    let text = state::outbox::outgoing_of(&record).map(|outgoing| outgoing.text()).unwrap_or_else(|| "Unreadable saved message".into());
+    Row { id: record.id, target: SendTarget { conversation_id: record.conversation_id,
+        thread_root_id: record.thread_root_id, channel: record.target != store::OutboxTarget::Flat }, text, error: record.last_error }
 }
 
 pub fn resume(shared: Arc<Shared>) {
@@ -63,14 +57,12 @@ pub fn resume(shared: Arc<Shared>) {
 
 pub fn retry(shared: Arc<Shared>, id: &str) {
     if shared.read_only { return; }
-    let result = shared.store.failed_outbox_conversations().and_then(|ids| {
-        for conversation in ids {
-            for mut record in shared.store.outbox_for_conversation(&conversation)? {
-                if record.id == id && record.state == store::OutboxState::Failed {
-                    record.state = store::OutboxState::Sending;
-                    record.last_error = None;
-                    shared.store.put_outbox(&record)?;
-                }
+    let result = shared.store.all_outbox().and_then(|records| {
+        for mut record in records {
+            if record.id == id && record.state == store::OutboxState::Failed {
+                record.state = store::OutboxState::Sending;
+                record.last_error = None;
+                shared.store.put_outbox(&record)?;
             }
         }
         Ok(())

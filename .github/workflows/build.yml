@@ -45,6 +45,9 @@ jobs:
           gpui-patches: 'false'
 
       - name: Build
+        env:
+          # Builds that carry the key refuse an unsigned self-update. Empty when the variable is unset.
+          TEAMS_RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
         run: cargo build -p app-rune --profile dist --locked
 
       - name: Upload portable executable
@@ -99,9 +102,10 @@ jobs:
 
       # Signs the binaries the self-update installs. A build that carries the public key refuses an update without its .sig.
       - name: Sign update binaries
-        if: steps.package.outputs.publish == 'true' && vars.RELEASE_PUBLIC_KEY != ''
+        if: vars.RELEASE_PUBLIC_KEY != ''
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          TEAMS_RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           test -n "$RELEASE_SIGNING_KEY"

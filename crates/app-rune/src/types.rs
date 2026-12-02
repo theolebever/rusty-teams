@@ -124,6 +124,8 @@ pub struct Composed {
 /// What the bridge reports to the view. The view applies them in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
+    /// Answer to `check_app_update`: the release tag staged and ready to install, if any.
+    ReleaseCheck(Result<Option<String>, String>),
     PopOutChat(String),
     MeetingCreated { request: u64, result: Result<(), String> },
     InlineFile { target: SendTarget, marker: String, name: String, result: Result<Vec<u8>, String> },
@@ -294,6 +296,8 @@ pub trait Actions {
     fn change_channel(&self, _id: &str, _edit: Option<(String, String)>) {}
     fn change_scheduled(&self, _draft: chatsvc::ScheduledDraft, _text: Option<String>) {}
     fn retry_outbox(&self, _id: &str) {}
+    /// Looks for a newer release and stages it; answered with `Update::ReleaseCheck`.
+    fn check_app_update(&self) {}
     fn save_message(&self, _conversation: &str, _message: &str, _root: Option<String>) {}
     fn copy_message_link(&self, _conversation: &str, _message: &str) {}
     fn set_notification_pause(&self, _until: Option<chrono::DateTime<chrono::Utc>>) {}

@@ -53,6 +53,27 @@ fn outbox_rows_round_trip_with_images_oldest_first() {
 }
 
 #[test]
+fn all_outbox_lists_every_conversation_and_state_oldest_first() {
+    let store = Store::open_in_memory().unwrap();
+    store.put_outbox(&outbox("late", "chat-2", 30)).unwrap();
+    store.put_outbox(&outbox("early", "chat-1", 10)).unwrap();
+    store.mark_outbox_failed("late", "HTTP 403").unwrap();
+    let ids: Vec<_> = store
+        .all_outbox()
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.id, row.state))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("early".to_owned(), OutboxState::Sending),
+            ("late".to_owned(), OutboxState::Failed)
+        ]
+    );
+}
+
+#[test]
 fn failed_rows_leave_the_sending_list_and_keep_their_error() {
     let store = Store::open_in_memory().unwrap();
     store.put_outbox(&outbox("a", "chat-1", 10)).unwrap();

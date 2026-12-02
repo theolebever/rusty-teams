@@ -67,6 +67,7 @@ pub struct UiState<A: Actions> {
     /// Messages of `selected`, oldest first.
     pub messages: Vec<MessageRow>,
     pub(crate) outbox: Vec<crate::outbox::Row>,
+    pub(crate) updates: crate::updates::State,
     pub(crate) schedule: crate::schedule::State,
     pub(crate) receipts: HashMap<String, teams_core::ReceiptState>,
     pub(crate) first_unread: Option<String>,
@@ -189,6 +190,7 @@ impl<A: Actions> UiState<A> {
             chatlist: Default::default(),
             messages: Vec::new(),
             outbox: Vec::new(),
+            updates: Default::default(),
             schedule: Default::default(),
             receipts: HashMap::new(),
             first_unread: None,
@@ -347,6 +349,7 @@ impl<A: Actions> UiState<A> {
                 if let Some(banner) = composed.banner { compose.headline = TextEdit::new(join_draft(&banner.title, &compose.headline.text)); }
             }
             Update::Outbox(rows) => self.outbox = rows,
+            Update::ReleaseCheck(result) => self.updates.checked(result),
             Update::EditFinished { conversation_id, message_id, result } => {
                 if self.selected.as_deref() == Some(&conversation_id) && self.menu.edit_id.as_deref() == Some(&message_id) {
                     self.menu.edit_saving = false;
