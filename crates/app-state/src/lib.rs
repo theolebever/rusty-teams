@@ -36,6 +36,7 @@ pub mod find_in_chat;
 pub mod forward_selection;
 pub mod gifs;
 pub use app_backend::google_calendar_sync;
+pub use app_backend::google_oauth_client;
 pub mod host;
 pub mod ics_sync;
 pub mod image_view_gallery;

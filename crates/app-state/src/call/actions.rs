@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use app_base::ui_locale::localize_notice;
@@ -21,14 +22,13 @@ use super::mic::save_mic;
 use super::model::{ActiveCall, CallKind, CallModel, ConsultTransfer, ended_notice};
 use super::prejoin::{DemoMeeting, MeetingJoin};
 use super::report::{
-    CallRecorder, OwnIdentity, SETTING_META_KEY, SharedRecorder, report_directory, save_report,
-    shared,
+    CallRecorder, OwnIdentity, PendingReport, REPORT_FALLBACK, ReportFiles, ReportStep,
+    SETTING_META_KEY, SharedFiles, SharedRecorder, missing_diagnostics_notice, shared,
 };
 use super::ring::{MissedCall, RingOutcome};
 use super::target::{is_echo_chat, is_organizer, plan_for_chat};
 use crate::Host;
 use crate::app_state::{AgentNote, AppEvent, AppState, Selection, chat_title, selection_for};
-use crate::notice::NoticeAction;
 
 const LOBBY_TONE_THROTTLE: Duration = Duration::from_secs(30);
 const TIMER_REFRESH: Duration = Duration::from_millis(500);
@@ -50,6 +50,71 @@ pub const SHARE_SOUND_META_KEY: &str = "call_share_sound";
 const CAMERA_META_KEY: &str = "call_camera";
 const VIDEO_QUALITY_META_KEY: &str = "call_video_quality";
 const INPUT_META_KEY: &str = "call_input";
+
+/// The real report folder for the app. Tests of this crate get a temporary folder,
+/// so a test call never lands among the user's reports.
+#[cfg(not(test))]
+pub(crate) fn default_report_directory() -> PathBuf {
+    super::report::report_directory()
+}
+
+#[cfg(test)]
+pub(crate) fn default_report_directory() -> PathBuf {
+    std::env::temp_dir().join("rusty-teams-test-call-reports")
+}
+
+/// Books writes of one call report and hands them to its writer task.
+#[derive(Clone)]
+struct ReportJobs {
+    files: SharedFiles,
+    queue: tokio::sync::mpsc::UnboundedSender<u64>,
+}
+
+impl ReportJobs {
+    fn send(&self) {
+        let job = ReportFiles::lock(&self.files).book();
+        let _ = self.queue.send(job);
+    }
+}
+
+/// Writes the report for one call. Jobs run one after the other, so a rewrite always
+/// lands on the files of the write before it. A quit writes what is still owed itself
+/// ([`AppState::write_call_reports_on_quit`]); a job it covered is skipped.
+fn spawn_report_writer(report: &PendingReport, cx: &mut dyn Host) -> ReportJobs {
+    let (queue, mut jobs) = tokio::sync::mpsc::unbounded_channel::<u64>();
+    let (recorder, files) = (report.recorder.clone(), report.files.clone());
+    let writer_files = files.clone();
+    let handle = cx.handle();
+    cx.spawn(Box::pin(async move {
+        while let Some(job) = jobs.recv().await {
+            recorder.borrow_mut().end_if_open();
+            let snapshot = recorder.borrow().clone();
+            let files = writer_files.clone();
+            let outcome = handle
+                .run_blocking(move || {
+                    let document = snapshot.document();
+                    ReportFiles::lock(&files).write(job, &document)
+                })
+                .await
+                .flatten();
+            if let Some(Err(error)) = outcome {
+                report_not_saved(&error, "");
+            }
+        }
+    }));
+    ReportJobs { files, queue }
+}
+
+/// A report write failed: the diagnostics log keeps the error kind (no path, no
+/// names), the debug log the full error. `when` names the moment, e.g. " on quit".
+fn report_not_saved(error: &std::io::Error, when: &str) {
+    crate::diagnostics::record(format!(
+        "calls: report not saved{when} kind={:?}",
+        error.kind()
+    ));
+    log::warn!("call test report not saved{when}: {error}");
+}
+
 pub fn apply_sound_output(choice: &DeviceChoice) {
     let device_key = match choice {
         DeviceChoice::SystemDefault => None,
@@ -61,7 +126,6 @@ pub fn apply_sound_output(choice: &DeviceChoice) {
 const OUTPUT_META_KEY: &str = "call_output";
 const EFFECTS_META_KEY: &str = "call_camera_effects";
 const DEFAULT_DEVICE_META: &str = "default";
-const REPORT_SAVED_NOTICE: &str = "Test report saved";
 
 pub fn load_share_sound(store: &store::Store) -> bool {
     store.meta(SHARE_SOUND_META_KEY).ok().flatten().as_deref() == Some("1")
@@ -376,22 +440,22 @@ impl AppState {
         }
     }
 
-    fn report_saved(&mut self, path: std::path::PathBuf, cx: &mut dyn Host) {
-        let action = NoticeAction::new("Open folder", move |_, _| {
-            crate::downloads::reveal_in_file_manager(&path)
-        });
-        let text = match self
-            .notice
-            .as_ref()
-            .filter(|notice| notice.action.is_none())
-        {
-            Some(ended) => format!(
-                "{}. {REPORT_SAVED_NOTICE}",
-                ended.text.trim_end_matches('.')
-            ),
-            None => REPORT_SAVED_NOTICE.to_owned(),
-        };
-        self.raise_notice(text, Some(action), cx);
+    /// A call report still waits for the engine's diagnostics. "Hang up and quit"
+    /// waits for them, so the report it writes on quit carries them.
+    pub fn call_reports_awaiting_diagnostics(&self) -> bool {
+        self.call_reports
+            .iter()
+            .any(PendingReport::awaits_diagnostics)
+    }
+
+    /// The app quits: writes every call report still owed now, as the process ends
+    /// before the writer tasks and the diagnostics fallback would run.
+    pub fn write_call_reports_on_quit(&mut self) {
+        for report in std::mem::take(&mut self.call_reports) {
+            if let Some(Err(error)) = report.write_on_quit() {
+                report_not_saved(&error, " on quit");
+            }
+        }
     }
 
     pub fn set_call_report_enabled(&mut self, on: bool, cx: &mut dyn Host) {
@@ -409,41 +473,65 @@ impl AppState {
         report: Option<SharedRecorder>,
         cx: &mut dyn Host,
     ) {
+        let pending =
+            report.map(|recorder| PendingReport::new(recorder, self.call_report_dir.clone()));
+        let jobs = pending.as_ref().map(|pending| {
+            // Settled: final with its diagnostics, or its channel closed after the
+            // fallback wrote it. A later quit has nothing left to write for it.
+            self.call_reports.retain(|report| !report.settled());
+            self.call_reports.push(pending.clone());
+            spawn_report_writer(pending, cx)
+        });
+        let report = pending.as_ref().map(|pending| pending.recorder.clone());
+        let finish = pending.map(|pending| pending.finish);
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
             while let Some(update) = updates.recv().await {
-                if let Some(report) = &report {
-                    report.borrow_mut().observe(&update);
-                }
+                let step = match (&report, &finish) {
+                    (Some(report), Some(finish)) => {
+                        report.borrow_mut().observe(&update);
+                        finish.borrow_mut().observe(&update)
+                    }
+                    _ => ReportStep::Wait,
+                };
                 let alive = this
                     .update(move |state, cx| state.apply_call_update(call_id, update, cx))
                     .await;
                 if alive.is_none() {
                     return;
                 }
+                let (Some(report), Some(finish), Some(jobs)) = (&report, &finish, &jobs) else {
+                    continue;
+                };
+                match step {
+                    ReportStep::Write | ReportStep::Rewrite => jobs.send(),
+                    ReportStep::StartFallback => {
+                        let (report, finish, jobs) = (report.clone(), finish.clone(), jobs.clone());
+                        let _ = this
+                            .update(move |_, cx| {
+                                let handle = cx.handle();
+                                cx.spawn(Box::pin(async move {
+                                    handle.sleep(REPORT_FALLBACK).await;
+                                    if finish.borrow_mut().fallback_elapsed() == ReportStep::Write {
+                                        report.borrow_mut().observe(&CallUpdate::Notice(
+                                            missing_diagnostics_notice(),
+                                        ));
+                                        jobs.send();
+                                    }
+                                }));
+                            })
+                            .await;
+                    }
+                    ReportStep::Wait => {}
+                }
             }
             let _ = this
                 .update(move |state, cx| state.end_orphaned_call(call_id, cx))
                 .await;
-            let Some(report) = report else {
-                return;
-            };
-            let reason = EndReason::Failed("The call stopped unexpectedly".to_owned());
-            report
-                .borrow_mut()
-                .observe(&CallUpdate::State(CallState::Ended { reason }));
-            let recorder = report.borrow().clone();
-            let saved = this
-                .run_blocking(move || save_report(&report_directory(), &recorder.document()))
-                .await;
-            match saved {
-                Some(Ok(saved)) => {
-                    let _ = this
-                        .update(move |state, cx| state.report_saved(saved.json, cx))
-                        .await;
-                }
-                Some(Err(error)) => log::warn!("call test report not saved: {error}"),
-                None => {}
+            if let (Some(jobs), Some(finish)) = (&jobs, &finish)
+                && finish.borrow_mut().channel_closed() == ReportStep::Write
+            {
+                jobs.send();
             }
         }));
         let this = cx.handle();
@@ -549,7 +637,7 @@ impl AppState {
                 return;
             }
             CallUpdate::WhiteboardUrl(url) => {
-                cx.open_url(&url);
+                app_base::open_link::open_url(cx, &url);
                 return;
             }
             CallUpdate::BreakoutMove(moved) => {
@@ -597,7 +685,7 @@ impl AppState {
             }));
         }
         let sharer_before = call.model.screen_sharer.clone();
-        let local_share_before = call.model.local_share.is_some();
+        let local_share_before = call.model.local_share_source.is_some();
         let lobby_before = call.model.lobby_mris();
         call.model.apply(update);
         if call.model.someone_entered_the_lobby(&lobby_before)
@@ -610,12 +698,15 @@ impl AppState {
                 chatsvc::sounds::CallTone::MeetingReminder,
             ));
         }
-        if !local_share_before && call.model.local_share.is_some() && call.chat_thread().is_some() {
+        if !local_share_before
+            && call.model.local_share_source.is_some()
+            && call.chat_thread().is_some()
+        {
             call.chat_open = true;
             call.transcript_open = false;
             call.people_open = false;
         }
-        if call.model.local_share.is_none() {
+        if call.model.local_share_source.is_none() {
             call.pictures.forget(&VideoKey::LocalScreen);
         }
         if call.model.screen_sharer != sharer_before {
@@ -788,7 +879,7 @@ impl AppState {
         let idle = self
             .call
             .as_ref()
-            .is_some_and(|call| call.model.local_share.is_none());
+            .is_some_and(|call| call.model.local_share_source.is_none());
         if idle {
             self.send_call_command(CallCommand::RefreshShareSources);
         }
@@ -796,6 +887,23 @@ impl AppState {
 
     pub fn leave_call(&mut self, _cx: &mut dyn Host) {
         self.send_call_command(CallCommand::Hangup);
+    }
+
+    /// A call is running or on hold, including one still connecting or ringing out.
+    pub fn in_call(&self) -> bool {
+        self.call.is_some() || self.held_call.is_some()
+    }
+
+    /// Hangs up the call and a held one, so the server drops us before the app quits.
+    /// A pending breakout move is dropped, so the end of the call joins no room.
+    pub fn hang_up_all(&mut self, cx: &mut dyn Host) {
+        if let Some(call) = self.call.as_mut() {
+            call.pending_move = None;
+        }
+        self.leave_call(cx);
+        if let Some(held) = &self.held_call {
+            super::consult::send_to(held, CallCommand::Hangup);
+        }
     }
 
     pub fn end_meeting_for_all(&mut self, _cx: &mut dyn Host) {
@@ -1321,7 +1429,7 @@ impl AppState {
             let _ = held.commands.send(CallCommand::Hangup);
         }
         self.signal_ring(ring_id, RingSignal::Accept, cx);
-        let conversation_id = entry.ring.thread_id.clone();
+        let conversation_id = self.conversation_of_ring(&entry.ring);
         let title = conversation_id
             .as_deref()
             .and_then(|id| self.sidebar.chats.iter().find(|chat| chat.id == id))
@@ -1373,18 +1481,19 @@ impl AppState {
         {
             return Some(thread_id.clone());
         }
-        let user_id = missed.caller_mri.strip_prefix(ORGID_PREFIX)?;
-        self.sidebar
-            .chats
-            .iter()
-            .find(|chat| {
-                crate::data::is_one_on_one(chat)
-                    && chat
-                        .members
-                        .iter()
-                        .any(|member| member.user_id.as_deref() == Some(user_id))
-            })
-            .map(|chat| chat.id.clone())
+        self.one_on_one_chat_with_mri(&missed.caller_mri)
+    }
+
+    fn conversation_of_ring(&self, ring: &calling::IncomingRing) -> Option<String> {
+        ring.thread_id.clone().or_else(|| {
+            (!ring.is_group)
+                .then(|| self.one_on_one_chat_with_mri(&ring.caller.mri))
+                .flatten()
+        })
+    }
+
+    fn one_on_one_chat_with_mri(&self, mri: &str) -> Option<String> {
+        self.one_on_one_chat_with(mri.strip_prefix(ORGID_PREFIX)?)
     }
 }
 
@@ -1486,16 +1595,17 @@ mod tests {
     use std::path::PathBuf;
 
     use calling::{
-        BackgroundChoice, CallCommand, CallControl, CallState, CallUpdate, CameraEffects,
-        DeviceChoice, EndKind, EndReason, EngineEvent, HoldState, Reaction, RecordingKind,
-        StopScope, VideoQuality, call_channel,
+        BackgroundChoice, CallCommand, CallControl, CallDiagnostics, CallState, CallUpdate,
+        CameraEffects, DeviceChoice, EndKind, EndReason, EngineEvent, HoldState, Reaction,
+        RecordingKind, StopScope, VideoQuality, call_channel,
     };
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use store::{ChatRecord, MemberRecord, Store};
+    use tempfile::TempDir;
 
     use super::{
-        ActiveCall, CallModel, load_camera, load_camera_effects, load_input, load_output,
-        load_video_quality,
+        ActiveCall, CallModel, REPORT_FALLBACK, load_camera, load_camera_effects, load_input,
+        load_output, load_video_quality,
     };
     use crate::app_state::{AppEvent, AppState, Mode, Selection};
     use crate::call::TransferCandidate;
@@ -1524,6 +1634,32 @@ mod tests {
             })
         });
         app
+    }
+
+    #[gpui_kit::test]
+    fn quitting_in_a_call_hangs_it_up(cx: &mut TestAppContext) {
+        let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.in_call());
+                state.hang_up_all(cx);
+            })
+        });
+        assert_eq!(control.try_recv_command(), Some(CallCommand::Hangup));
+    }
+
+    #[gpui_kit::test]
+    fn hanging_up_to_quit_drops_a_pending_room_move(cx: &mut TestAppContext) {
+        let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call.as_mut().unwrap().meeting_target = Some(main_target());
+                state.apply_call_update(7, CallUpdate::BreakoutMove(room_move(false)), cx);
+                state.hang_up_all(cx);
+                assert!(state.call.as_ref().unwrap().pending_move.is_none());
+            })
+        });
+        assert_eq!(control.try_recv_command(), Some(CallCommand::Hangup));
     }
 
     fn app_with_commands(
@@ -1684,6 +1820,274 @@ mod tests {
             cx.update(|cx| reopened.read(cx).call_output.clone()),
             DeviceChoice::Device("headset".into())
         );
+    }
+
+    fn app_with_report(cx: &mut TestAppContext) -> (Entity<AppState>, CallControl, TempDir) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store, Mode::default())));
+        let directory = TempDir::new().unwrap();
+        let (handle, control) = call_channel();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call_report_dir = directory.path().to_path_buf();
+                state.begin_call(handle, CallModel::test(), None, cx)
+            })
+        });
+        (app, control, directory)
+    }
+
+    fn reports(directory: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory.path())
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.ends_with(".json"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn end_call(control: &CallControl) {
+        control.send(CallUpdate::State(CallState::Ended {
+            reason: EndReason::LocalHangup,
+        }));
+    }
+
+    fn send_diagnostics(control: &CallControl) {
+        control.send(CallUpdate::Diagnostics(Box::default()));
+    }
+
+    #[gpui_kit::test]
+    fn the_report_is_written_on_diagnostics_while_a_sender_is_still_alive(cx: &mut TestAppContext) {
+        let (_app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        assert!(reports(&directory).is_empty());
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        assert_eq!(reports(&directory).len(), 1);
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn a_written_report_raises_no_notice(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        let notices = cx.update(|cx| app.read(cx).notice_count);
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        assert_eq!(reports(&directory).len(), 1);
+        assert_eq!(cx.update(|cx| app.read(cx).notice_count), notices);
+        let text = cx.update(|cx| {
+            app.read(cx)
+                .notice
+                .as_ref()
+                .map(|notice| notice.text.clone())
+        });
+        assert!(
+            !text
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains("report saved")
+        );
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn the_report_is_written_ten_seconds_after_the_end_without_diagnostics(
+        cx: &mut TestAppContext,
+    ) {
+        let (_app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(REPORT_FALLBACK - Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(reports(&directory).is_empty());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let json = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(json.contains("did not arrive within 10 s"));
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn a_finished_report_is_never_written_twice(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        cx.executor().advance_clock(REPORT_FALLBACK * 2);
+        cx.run_until_parked();
+        send_diagnostics(&control);
+        drop(control);
+        cx.update(|cx| app.update(cx, |state, _| state.call = None));
+        cx.run_until_parked();
+        assert_eq!(reports(&directory).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_before_the_diagnostics_writes_the_report_at_once(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        assert!(reports(&directory).is_empty());
+        cx.update(|cx| app.update(cx, |state, _| state.write_call_reports_on_quit()));
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let json = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(json.contains("the app quit before they arrived"));
+        cx.executor().advance_clock(REPORT_FALLBACK * 2);
+        cx.run_until_parked();
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        cx.update(|cx| app.update(cx, |state, _| state.write_call_reports_on_quit()));
+        assert_eq!(reports(&directory), written);
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_during_the_call_names_the_quit_as_the_end(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        control.send(CallUpdate::State(CallState::Connecting));
+        cx.run_until_parked();
+        cx.update(|cx| app.update(cx, |state, _| state.write_call_reports_on_quit()));
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let json = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(json.contains("app quit during the call"));
+        assert!(!json.contains("The call stopped unexpectedly"));
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_after_the_report_was_written_writes_nothing(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let before = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        cx.update(|cx| app.update(cx, |state, _| state.write_call_reports_on_quit()));
+        assert_eq!(reports(&directory), written);
+        let after = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert_eq!(after, before);
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn late_diagnostics_after_the_fallback_rewrite_the_same_report(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        cx.executor().advance_clock(REPORT_FALLBACK);
+        cx.run_until_parked();
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let first = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(first.contains("without engine diagnostics"));
+        let notices = cx.update(|cx| app.read(cx).notice_count);
+        control.send(CallUpdate::Diagnostics(Box::new(CallDiagnostics {
+            tls_version: "TLS-late-diagnostics".to_owned(),
+            ..CallDiagnostics::default()
+        })));
+        cx.run_until_parked();
+        drop(control);
+        cx.update(|cx| app.update(cx, |state, _| state.call = None));
+        cx.run_until_parked();
+        assert_eq!(reports(&directory), written);
+        let rewritten = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(rewritten.contains("TLS-late-diagnostics"));
+        assert!(!rewritten.contains("without engine diagnostics"));
+        assert_eq!(cx.update(|cx| app.read(cx).notice_count), notices);
+    }
+
+    #[gpui_kit::test]
+    fn a_report_without_diagnostics_is_dropped_once_its_call_is_gone(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        cx.executor().advance_clock(REPORT_FALLBACK);
+        cx.run_until_parked();
+        assert_eq!(reports(&directory).len(), 1);
+        drop(control);
+        cx.update(|cx| app.update(cx, |state, _| state.call = None));
+        cx.run_until_parked();
+        let (handle, next) = call_channel();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.begin_call(handle, CallModel::test(), None, cx)
+            })
+        });
+        assert_eq!(cx.update(|cx| app.read(cx).call_reports.len()), 1);
+        drop(next);
+    }
+
+    #[gpui_kit::test]
+    fn a_report_waits_for_its_diagnostics_until_they_come(cx: &mut TestAppContext) {
+        let (app, control, _directory) = app_with_report(cx);
+        let waiting = |cx: &mut TestAppContext| {
+            cx.update(|cx| app.read(cx).call_reports_awaiting_diagnostics())
+        };
+        assert!(waiting(cx), "during the call");
+        end_call(&control);
+        cx.run_until_parked();
+        assert!(waiting(cx), "after the end, before the diagnostics");
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        assert!(!waiting(cx));
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn a_report_the_fallback_wrote_does_not_hold_up_a_quit(cx: &mut TestAppContext) {
+        let (app, control, _directory) = app_with_report(cx);
+        end_call(&control);
+        cx.run_until_parked();
+        cx.executor().advance_clock(REPORT_FALLBACK);
+        cx.run_until_parked();
+        assert!(!cx.update(|cx| app.read(cx).call_reports_awaiting_diagnostics()));
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn diagnostics_without_an_end_report_an_unexpected_stop(cx: &mut TestAppContext) {
+        let (_app, control, directory) = app_with_report(cx);
+        send_diagnostics(&control);
+        cx.run_until_parked();
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let json = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(json.contains("The call stopped unexpectedly"));
+        drop(control);
+    }
+
+    #[gpui_kit::test]
+    fn a_call_whose_engine_stops_without_an_end_still_gets_a_report(cx: &mut TestAppContext) {
+        let (app, control, directory) = app_with_report(cx);
+        drop(control);
+        cx.update(|cx| app.update(cx, |state, _| state.call = None));
+        cx.run_until_parked();
+        let written = reports(&directory);
+        assert_eq!(written.len(), 1);
+        let json = std::fs::read_to_string(directory.path().join(&written[0])).unwrap();
+        assert!(json.contains("The call stopped unexpectedly"));
+    }
+
+    #[test]
+    fn tests_of_this_crate_never_use_the_real_report_folder() {
+        assert_ne!(
+            super::default_report_directory(),
+            crate::call::report::report_directory()
+        );
+        assert!(super::default_report_directory().starts_with(std::env::temp_dir()));
     }
 
     #[gpui_kit::test]
@@ -2769,6 +3173,32 @@ mod tests {
                     state.conversation_of_missed_call(&direct).as_deref(),
                     Some("19:dm@unq.gbl.spaces")
                 );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_accepted_one_on_one_ring_gets_the_chat_with_the_caller(cx: &mut TestAppContext) {
+        let app = app_with_chats(cx);
+        cx.update(|cx| {
+            app.update(cx, |state, _| {
+                let ring = calling::IncomingRing {
+                    caller: calling::Caller {
+                        mri: "8:orgid:bea-id".into(),
+                        display_name: "Bea".into(),
+                    },
+                    thread_id: None,
+                    ..demo_ring()
+                };
+                assert_eq!(
+                    state.conversation_of_ring(&ring).as_deref(),
+                    Some("19:dm@unq.gbl.spaces")
+                );
+                let group = calling::IncomingRing {
+                    is_group: true,
+                    ..ring
+                };
+                assert_eq!(state.conversation_of_ring(&group), None);
             })
         });
     }

@@ -55,7 +55,7 @@ impl AppState {
         cx: &mut dyn Host,
     ) {
         match &action.kind {
-            CardActionKind::OpenUrl(url) => cx.open_url(url),
+            CardActionKind::OpenUrl(url) => app_base::open_link::open_url(cx, url),
             _ => self.run_card_action(
                 scope.clone(),
                 action_key,

@@ -4,6 +4,9 @@ use teams_core::{FontSize, PROFILE_LINK_PREFIX, Span};
 
 pub const IMAGE_PLACEHOLDER: &str = "[image]";
 pub const CODE_PADDING: &str = "\u{2004}";
+
+/// No-break space kept on the last word's line; leaves room for the message time.
+pub const TIME_ROOM: char = '\u{00A0}';
 pub const EMOJI_PLACEHOLDER: &str = "\u{25a0}\u{25a0}";
 const URL_PREFIXES: [&str; 3] = ["https://", "http://", "www."];
 const TRAILING_PUNCTUATION: &str = ".,;:!?'\"";
@@ -141,7 +144,9 @@ impl Inline {
     pub fn with_trailing_room(&self, width_in_spaces: usize) -> Inline {
         let mut padded = self.clone();
         padded.push(
-            &"\u{2007}".repeat(width_in_spaces),
+            &TIME_ROOM
+                .to_string()
+                .repeat(width_in_spaces),
             StyleFlags::default(),
             None,
         );

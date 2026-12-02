@@ -275,6 +275,7 @@ impl ProfileCard {
             user_id: user_id.clone(),
             name: name.clone(),
             mail: email,
+            organization: None,
         };
         let chat_id = user_id.clone();
         let (video_id, audio_id) = (user_id.clone(), user_id.clone());
@@ -357,7 +358,7 @@ impl ProfileCard {
                 row.child(
                     icon_action("profile-email", IconName::Mail, EMAIL.to_owned()).on_click(
                         cx.listener(move |_, _, _, cx| {
-                            cx.open_url(&mailto_url(&address));
+                            app_base::open_link::open_url(cx, &mailto_url(&address));
                             cx.emit(ProfileCardEvent::Close);
                         }),
                     ),

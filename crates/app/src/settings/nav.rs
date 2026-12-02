@@ -36,8 +36,11 @@ const CALENDAR_VIEW_TERMS: [&str; 5] = [
     "settings.calendar.weekend",
 ];
 
-const CALENDAR_ACCOUNTS_TERMS: [&str; 9] = [
+const CALENDAR_ACCOUNTS_TERMS: [&str; 12] = [
     "settings.calendar.google_title",
+    "settings.calendar.google_client_id",
+    "settings.calendar.google_client_secret",
+    "settings.calendar.google_client_guide_1",
     "settings.calendar.connect_button",
     "settings.calendar.caldav_title",
     "settings.calendar.caldav_connect",
@@ -55,6 +58,7 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.general.open_in_background"),
             tr("settings.general.show_in_tray"),
             tr("settings.general.close_to_tray"),
+            tr("settings.general.confirm_quit_in_call"),
             tr("settings.general.external_browser"),
             tr("settings.general.up_arrow"),
             tr("settings.general.translate_into"),
@@ -393,6 +397,7 @@ mod tests {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
         assert!(matches(SettingsSection::Chats, "read receipts"));
+        assert!(matches(SettingsSection::General, "quitting during a call"));
         assert!(matches(SettingsSection::Devices, "MICRO"));
         assert!(matches(SettingsSection::Calls, "calls"));
         assert!(!matches(SettingsSection::Appearance, "receipts"));
@@ -409,6 +414,7 @@ mod tests {
                 "settings.general.open_in_background",
                 "settings.general.show_in_tray",
                 "settings.general.close_to_tray",
+                "settings.general.confirm_quit_in_call",
                 "settings.general.up_arrow",
                 "settings.general.translate_into",
                 "settings.general.behavior_title",
@@ -454,6 +460,8 @@ mod tests {
             include_str!("calendar.rs"),
             "\n",
             include_str!("caldav_form.rs"),
+            "\n",
+            include_str!("google_client_form.rs"),
         );
         let pages = [
             (SettingsSection::General, include_str!("general.rs")),

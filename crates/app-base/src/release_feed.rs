@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::release_signature;
 use crate::updater::UpdatePaths;
 
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
@@ -19,7 +20,19 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const RELEASES_URL: &str =
     "https://api.github.com/repos/danieldaeschle/rusty-teams/releases?per_page=10";
 /// The release asset this platform installs, and the magic bytes it must start with.
-#[cfg(windows)]
+#[cfg(test)]
+fn asset_suffix_for(os: &str, arch: &str) -> &'static str {
+    match (os, arch) {
+        ("windows", "aarch64") => "-windows-arm64.exe",
+        ("windows", _) => "-windows-amd64.exe",
+        ("linux", _) => "-linux-amd64",
+        _ => "-unsupported",
+    }
+}
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+const ASSET_SUFFIX: &str = "-windows-arm64.exe";
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const ASSET_SUFFIX: &str = "-windows-amd64.exe";
 #[cfg(windows)]
 const EXECUTABLE_MAGIC: &[u8] = b"MZ";
@@ -120,6 +133,34 @@ pub fn is_newer(tag: &str, running_tag: &str) -> bool {
     )
 }
 
+const RELEASE_PAGE: &str = "https://github.com/danieldaeschle/rusty-teams/releases/tag/";
+
+/// The GitHub page for one tag. Installs that must not replace themselves open this.
+pub fn release_page_url(tag: &str) -> String {
+    format!("{RELEASE_PAGE}{tag}")
+}
+
+/// A newer tag, even when this platform has no installable asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaggedRelease {
+    pub tag: String,
+}
+
+/// The newest release newer than `running_tag`, ignoring whether an asset exists.
+pub fn newest_release<'a>(running_tag: &str, releases: &'a [Release]) -> Option<&'a Release> {
+    let running = parse_version(running_tag)?;
+    let follows_pre_releases = !running.pre_release.is_empty();
+    releases
+        .iter()
+        .filter(|release| !release.draft && (follows_pre_releases || !release.prerelease))
+        .filter_map(|release| {
+            let version = parse_version(&release.tag_name).filter(|version| *version > running)?;
+            Some((version, release))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, release)| release)
+}
+
 /// Pre-releases are offered only to a build that runs a pre-release itself.
 pub fn newest_update<'a>(
     running_tag: &str,
@@ -179,9 +220,44 @@ fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
 fn already_staged(paths: &UpdatePaths, tag: &str) -> bool {
     paths.update_exe.exists()
         && fs::read_to_string(&paths.version_file).is_ok_and(|staged| staged.trim() == tag)
+        && release_signature::verify_file(&paths.update_exe).is_ok()
 }
 
-fn stage(paths: &UpdatePaths, tag: &str, bytes: &[u8]) -> Result<(), String> {
+fn signature_asset(release: &Release, asset: &ReleaseAsset) -> Option<String> {
+    let name = format!("{}{}", asset.name, release_signature::SIGNATURE_SUFFIX);
+    release
+        .assets
+        .iter()
+        .find(|candidate| candidate.name == name)
+        .map(|candidate| candidate.browser_download_url.clone())
+}
+
+async fn download_verified(
+    client: &reqwest::Client,
+    update: &AvailableUpdate,
+    progress: Option<&AtomicU64>,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let bytes = get(client, &update.asset.browser_download_url, progress).await?;
+    verify_download(&update.asset, &bytes)?;
+    if !release_signature::required() {
+        return Ok((bytes, None));
+    }
+    let url = update
+        .signature_url
+        .as_deref()
+        .ok_or_else(|| "release has no signature".to_owned())?;
+    let signature = String::from_utf8(get(client, url, None).await?)
+        .map_err(|_| "release signature is not text".to_owned())?;
+    release_signature::verify(&bytes, &signature)?;
+    Ok((bytes, Some(signature)))
+}
+
+fn stage(
+    paths: &UpdatePaths,
+    tag: &str,
+    bytes: &[u8],
+    signature: Option<&str>,
+) -> Result<(), String> {
     let directory = paths
         .update_exe
         .parent()
@@ -196,7 +272,12 @@ fn stage(paths: &UpdatePaths, tag: &str, bytes: &[u8]) -> Result<(), String> {
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))
             .map_err(|error| error.to_string())?;
     }
+    let signature_file = release_signature::signature_path(&paths.update_exe);
+    let _ = fs::remove_file(&signature_file);
     fs::rename(&partial, &paths.update_exe).map_err(|error| error.to_string())?;
+    if let Some(signature) = signature {
+        fs::write(&signature_file, signature).map_err(|error| error.to_string())?;
+    }
     fs::write(&paths.version_file, tag).map_err(|error| error.to_string())
 }
 
@@ -205,6 +286,7 @@ fn stage(paths: &UpdatePaths, tag: &str, bytes: &[u8]) -> Result<(), String> {
 pub struct AvailableUpdate {
     pub tag: String,
     pub asset: ReleaseAsset,
+    pub signature_url: Option<String>,
 }
 
 // GitHub's API refuses requests without a user agent.
@@ -259,8 +341,24 @@ async fn find_update_in(
         AvailableUpdate {
             tag: release.tag_name.clone(),
             asset: asset.clone(),
+            signature_url: signature_asset(release, asset),
         }
     }))
+}
+
+/// Looks for a newer tag, without requiring an asset and without downloading.
+pub async fn find_release(running_tag: &'static str) -> Result<Option<TaggedRelease>, String> {
+    on_runtime(async move {
+        let releases: Vec<Release> =
+            serde_json::from_slice(&get(&http_client()?, RELEASES_URL, None).await?)
+                .map_err(|error| error.to_string())?;
+        Ok(
+            newest_release(running_tag, &releases).map(|release| TaggedRelease {
+                tag: release.tag_name.clone(),
+            }),
+        )
+    })
+    .await
 }
 
 pub async fn find_update(running_tag: &'static str) -> Result<Option<AvailableUpdate>, String> {
@@ -277,9 +375,9 @@ pub async fn download_update(
             progress.store(update.asset.size, AtomicOrdering::Relaxed);
             return Ok(());
         }
-        let bytes = get(&http_client()?, &update.asset.browser_download_url, Some(&progress)).await?;
-        verify_download(&update.asset, &bytes)?;
-        stage(&paths, &update.tag, &bytes)
+        let (bytes, signature) =
+            download_verified(&http_client()?, &update, Some(&progress)).await?;
+        stage(&paths, &update.tag, &bytes, signature.as_deref())
     })
     .await
 }
@@ -304,9 +402,8 @@ pub async fn fetch_update_from(
         if already_staged(&paths, &update.tag) {
             return Ok(None);
         }
-        let bytes = get(&http_client()?, &update.asset.browser_download_url, None).await?;
-        verify_download(&update.asset, &bytes)?;
-        stage(&paths, &update.tag, &bytes)?;
+        let (bytes, signature) = download_verified(&http_client()?, &update, None).await?;
+        stage(&paths, &update.tag, &bytes, signature.as_deref())?;
         Ok(Some(update.tag))
     })
     .await
@@ -317,18 +414,54 @@ mod tests {
 
     use super::*;
 
+    /// Published asset name drops the leading `v` (`rusty-teams-0.5.0-windows-amd64.exe`).
+    fn asset_name(tag: &str) -> String {
+        let version = tag.strip_prefix('v').unwrap_or(tag);
+        format!("rusty-teams-{version}{ASSET_SUFFIX}")
+    }
+
     fn release(tag: &str, prerelease: bool) -> Release {
         Release {
             tag_name: tag.to_owned(),
             draft: false,
             prerelease,
             assets: vec![ReleaseAsset {
-                name: format!("rusty-teams-{tag}{ASSET_SUFFIX}"),
+                name: asset_name(tag),
                 browser_download_url: format!("https://example.test/{tag}.exe"),
                 size: EXECUTABLE_MAGIC.len() as u64,
                 digest: None,
             }],
         }
+    }
+
+    #[test]
+    fn windows_arm_and_amd64_look_for_different_exes() {
+        assert_eq!(asset_suffix_for("windows", "aarch64"), "-windows-arm64.exe");
+        assert_eq!(asset_suffix_for("windows", "x86_64"), "-windows-amd64.exe");
+        assert!(
+            !"rusty-teams-0.5.0-windows-amd64.exe"
+                .ends_with(asset_suffix_for("windows", "aarch64"))
+        );
+        assert!(
+            "rusty-teams-0.5.0-windows-arm64.exe".ends_with(asset_suffix_for("windows", "aarch64"))
+        );
+    }
+
+    #[test]
+    fn the_installed_suffix_matches_this_target() {
+        let os = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "other"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        assert_eq!(ASSET_SUFFIX, asset_suffix_for(os, arch));
     }
 
     #[test]
@@ -361,8 +494,20 @@ mod tests {
     fn a_release_without_a_windows_exe_or_a_dev_build_gets_nothing() {
         let mut bare = release("v0.2.0", false);
         bare.assets.clear();
-        assert!(newest_update("v0.1.0", &[bare]).is_none());
+        assert!(newest_update("v0.1.0", &[bare.clone()]).is_none());
+        assert_eq!(
+            newest_release("v0.1.0", &[bare]).map(|release| release.tag_name.as_str()),
+            Some("v0.2.0")
+        );
         assert!(newest_update("0356d1d-20261107T101752Z", &[release("v0.2.0", false)]).is_none());
+    }
+
+    #[test]
+    fn the_release_page_is_the_tag_url() {
+        assert_eq!(
+            release_page_url("v0.5.0"),
+            "https://github.com/danieldaeschle/rusty-teams/releases/tag/v0.5.0"
+        );
     }
 
     #[test]
@@ -395,14 +540,14 @@ mod tests {
         let mut release = release("v0.5.0", false);
         let binary = release.assets.remove(0);
         let tarball = ReleaseAsset {
-            name: "rusty-teams-v0.5.0-linux-amd64.tar.gz".to_owned(),
+            name: "rusty-teams-0.5.0-linux-amd64.tar.gz".to_owned(),
             ..binary.clone()
         };
         release.assets = vec![tarball.clone()];
         assert!(newest_update("v0.4.0", std::slice::from_ref(&release)).is_none());
         release.assets = vec![tarball, binary];
         let (_, asset) = newest_update("v0.4.0", std::slice::from_ref(&release)).unwrap();
-        assert_eq!(asset.name, "rusty-teams-v0.5.0-linux-amd64");
+        assert_eq!(asset.name, "rusty-teams-0.5.0-linux-amd64");
     }
 
     #[test]
@@ -410,7 +555,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         assert!(!already_staged(&paths, "v0.2.0"));
-        stage(&paths, "v0.2.0", EXECUTABLE_MAGIC).unwrap();
+        stage(&paths, "v0.2.0", EXECUTABLE_MAGIC, None).unwrap();
         assert_eq!(fs::read(&paths.update_exe).unwrap(), EXECUTABLE_MAGIC);
         #[cfg(unix)]
         {

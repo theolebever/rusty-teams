@@ -23,10 +23,19 @@ serde.workspace = true
 webrtc-sys = "=0.3.48"
 serde_json.workspace = true
 session.workspace = true
+url.workspace = true
 thiserror.workspace = true
 tract-onnx = "0.23"
 tokio.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-31"] }

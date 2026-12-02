@@ -81,8 +81,8 @@ impl CameraCaptureStats {
         if label.is_empty() {
             return None;
         }
-        let frames = self.frames.load(Ordering::Relaxed);
-        let decode_ns = self.decode_ns.load(Ordering::Relaxed);
+        let frames = self.frames.swap(0, Ordering::Relaxed);
+        let decode_ns = self.decode_ns.swap(0, Ordering::Relaxed);
         let decode_ms = if frames == 0 {
             0.0
         } else {
@@ -92,7 +92,7 @@ impl CameraCaptureStats {
             .started
             .lock()
             .ok()
-            .and_then(|started| *started)
+            .and_then(|mut started| started.replace(Instant::now()))
             .map(|started| {
                 let seconds = started.elapsed().as_secs_f64().max(0.001);
                 frames as f64 / seconds
@@ -105,31 +105,121 @@ impl CameraCaptureStats {
 }
 
 pub fn list_cameras() -> Vec<CameraDevice> {
-    query(ApiBackend::Auto)
-        .unwrap_or_default()
+    query_camera_infos()
         .into_iter()
-        .map(|info| {
-            let fallback_key = match info.index() {
-                CameraIndex::Index(number) => number.to_string(),
-                CameraIndex::String(text) => text.clone(),
-            };
-            #[cfg(windows)]
-            let key = {
-                let misc = info.misc();
-                if misc.trim().is_empty() {
-                    fallback_key
-                } else {
-                    misc
-                }
-            };
-            #[cfg(not(windows))]
-            let key = fallback_key;
-            CameraDevice {
-                key,
-                name: info.human_name(),
-            }
-        })
+        .map(camera_device)
         .collect()
+}
+
+fn camera_device(info: nokhwa::utils::CameraInfo) -> CameraDevice {
+    let fallback_key = match info.index() {
+        CameraIndex::Index(number) => number.to_string(),
+        CameraIndex::String(text) => text.clone(),
+    };
+    #[cfg(windows)]
+    let key = {
+        let misc = info.misc();
+        if misc.trim().is_empty() {
+            fallback_key
+        } else {
+            misc
+        }
+    };
+    #[cfg(not(windows))]
+    let key = fallback_key;
+    CameraDevice {
+        key,
+        name: info.human_name(),
+    }
+}
+
+fn query_camera_infos() -> Vec<nokhwa::utils::CameraInfo> {
+    let queried = query(ApiBackend::Auto).unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    {
+        return queried.into_iter().filter(linux_keeps_camera).collect();
+    }
+    #[cfg(not(target_os = "linux"))]
+    queried
+}
+
+/// Keep a node unless we know it cannot capture video. Unknown stays listed.
+#[cfg(any(target_os = "linux", test))]
+fn keeps_when_capture_known(captures: Option<bool>) -> bool {
+    captures.unwrap_or(true)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn captures_from_querycap(capabilities: u32, device_caps: u32) -> bool {
+    const VIDEO_CAPTURE: u32 = 0x0000_0001;
+    const DEVICE_CAPS: u32 = 0x8000_0000;
+    let caps = if capabilities & DEVICE_CAPS != 0 {
+        device_caps
+    } else {
+        capabilities
+    };
+    caps & VIDEO_CAPTURE != 0
+}
+
+#[cfg(test)]
+fn first_listed_index(nodes: &[(u32, Option<bool>)]) -> u32 {
+    nodes
+        .iter()
+        .find(|(_, captures)| keeps_when_capture_known(*captures))
+        .map(|(index, _)| *index)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_keeps_camera(info: &nokhwa::utils::CameraInfo) -> bool {
+    let CameraIndex::Index(number) = info.index() else {
+        return true;
+    };
+    keeps_when_capture_known(node_captures_video(*number))
+}
+
+#[cfg(target_os = "linux")]
+fn node_captures_video(index: u32) -> Option<bool> {
+    let path = std::ffi::CString::new(format!("/dev/video{index}")).ok()?;
+    // QUERYCAP does not need write access. O_RDWR hides a metadata node the
+    // user can read but not write, and that node then stays in the list.
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+    if fd < 0 {
+        return None;
+    }
+    let mut caps = V4l2Capability::default();
+    let rc = unsafe { libc::ioctl(fd, V4L2_QUERYCAP, &mut caps) };
+    unsafe { libc::close(fd) };
+    if rc < 0 {
+        return None;
+    }
+    Some(captures_from_querycap(caps.capabilities, caps.device_caps))
+}
+
+#[cfg(target_os = "linux")]
+const V4L2_QUERYCAP: libc::c_ulong = 0x8068_5600;
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Default)]
+struct V4l2Capability {
+    driver: [u8; 16],
+    card: [u8; 32],
+    bus_info: [u8; 32],
+    version: u32,
+    capabilities: u32,
+    device_caps: u32,
+    reserved: [u32; 3],
+}
+
+/// The camera "Default camera" opens: the one macOS prefers, matched by its
+/// unique id (`misc` on macOS), else the first listed camera.
+#[cfg(not(windows))]
+fn default_camera_index(infos: Vec<nokhwa::utils::CameraInfo>) -> CameraIndex {
+    let ids: Vec<String> = infos.iter().map(nokhwa::utils::CameraInfo::misc).collect();
+    crate::camera_default::default_position(&ids, &crate::camera_default::preferred_ids())
+        .and_then(|position| infos.get(position))
+        .map_or(CameraIndex::Index(0), |info| info.index().clone())
 }
 
 fn resolve_camera(choice: &DeviceChoice) -> (CameraIndex, String) {
@@ -191,7 +281,7 @@ fn resolve_camera(choice: &DeviceChoice) -> (CameraIndex, String) {
     #[cfg(not(windows))]
     {
         let index = match choice {
-            DeviceChoice::SystemDefault => CameraIndex::Index(0),
+            DeviceChoice::SystemDefault => default_camera_index(query_camera_infos()),
             DeviceChoice::Device(key) => key
                 .parse()
                 .map_or_else(|_| CameraIndex::String(key.clone()), CameraIndex::Index),
@@ -406,13 +496,12 @@ fn device_path(index: &CameraIndex) -> Option<String> {
     }
 }
 
-fn tune_uvc_controls(index: &CameraIndex, windows_target: &str) {
+/// What the camera answered, for the call report.
+fn tune_uvc_controls(index: &CameraIndex, windows_target: &str) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let _ = windows_target;
-        let Some(device) = device_path(index) else {
-            return;
-        };
+        let device = device_path(index)?;
         // Best effort: fixed frame rate (no auto-drop in low light) and 50 Hz mains (CH/EU).
         let _ = Command::new("v4l2-ctl")
             .args([
@@ -424,30 +513,27 @@ fn tune_uvc_controls(index: &CameraIndex, windows_target: &str) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
+        None
     }
     #[cfg(windows)]
     {
         let _ = index;
         // Best effort: 50 Hz anti-flicker & disable low-light FPS drop via DirectShow UVC KSPROPERTY.
-        webrtc_sys::webrtc::ffi::tune_windows_camera(windows_target);
+        Some(webrtc_sys::webrtc::ffi::tune_windows_camera(windows_target))
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (index, windows_target);
+        None
     }
 }
 
-fn accept_opened(
-    index: &CameraIndex,
-    windows_target: &str,
-    mut camera: Camera,
-) -> Option<(Camera, String)> {
+fn accept_opened(mut camera: Camera) -> Option<(Camera, String)> {
     let got = camera.camera_format();
     if got.frame_rate() < CAPTURE_FPS {
         let _ = camera.stop_stream();
         return None;
     }
-    tune_uvc_controls(index, windows_target);
     let label = format_label(&got);
     Some((camera, label))
 }
@@ -464,7 +550,6 @@ fn try_exact_or_closest(
 
 fn open_from_list(
     index: CameraIndex,
-    windows_target: &str,
     quality: VideoQuality,
     formats: &[CameraFormat],
 ) -> Option<(Camera, String)> {
@@ -472,12 +557,11 @@ fn open_from_list(
         return None;
     };
     let camera = try_exact_or_closest(index.clone(), wanted).ok()?;
-    accept_opened(&index, windows_target, camera)
+    accept_opened(camera)
 }
 
 fn open_picked_format(
     index: CameraIndex,
-    windows_target: &str,
     quality: VideoQuality,
 ) -> std::result::Result<(Camera, String), nokhwa::NokhwaError> {
     let mut camera = Camera::new(
@@ -492,17 +576,15 @@ fn open_picked_format(
         RequestedFormatType::Exact(format),
     ))?;
     camera.open_stream()?;
-    tune_uvc_controls(&index, windows_target);
     Ok((camera, format_label(&format)))
 }
 
 fn open_camera(
     index: CameraIndex,
-    windows_target: &str,
     quality: VideoQuality,
 ) -> std::result::Result<(Camera, String), nokhwa::NokhwaError> {
     if cfg!(windows)
-        && let Ok(opened) = open_picked_format(index.clone(), windows_target, quality)
+        && let Ok(opened) = open_picked_format(index.clone(), quality)
     {
         return Ok(opened);
     }
@@ -514,10 +596,10 @@ fn open_camera(
         if let Ok(formats) = camera.compatible_camera_formats() {
             let _ = camera.stop_stream();
             drop(camera);
-            if let Some(opened) = open_from_list(index.clone(), windows_target, quality, &formats) {
+            if let Some(opened) = open_from_list(index.clone(), quality, &formats) {
                 return Ok(opened);
             }
-        } else if let Some(opened) = accept_opened(&index, windows_target, camera) {
+        } else if let Some(opened) = accept_opened(camera) {
             return Ok(opened);
         }
     }
@@ -526,7 +608,7 @@ fn open_camera(
     for candidate in preferred_candidates(quality) {
         match try_exact_or_closest(index.clone(), candidate) {
             Ok(camera) => {
-                if let Some(opened) = accept_opened(&index, windows_target, camera) {
+                if let Some(opened) = accept_opened(camera) {
                     return Ok(opened);
                 }
             }
@@ -537,7 +619,6 @@ fn open_camera(
     // Last resort: AbsoluteHighest may still yield a usable stream on odd backends.
     match open_with_request(index.clone(), RequestedFormatType::AbsoluteHighestFrameRate) {
         Ok(camera) => {
-            tune_uvc_controls(&index, windows_target);
             let label = format_label(&camera.camera_format());
             Ok((camera, label))
         }
@@ -645,12 +726,16 @@ pub fn start_camera(
 ) -> Result<Capture> {
     let (index, windows_target) = resolve_camera(choice);
     Capture::spawn_thread("camera", move |stop| {
-        let (mut camera, label) = match open_camera(index, &windows_target, quality) {
+        let (mut camera, label) = match open_camera(index.clone(), quality) {
             Ok(opened) => opened,
             Err(error) => return failed(error.to_string()),
         };
+        let tuning = tune_uvc_controls(&index, &windows_target);
         stats.set_format(&label);
-        on_opened(label);
+        on_opened(match tuning {
+            Some(tuning) => format!("{label}; tuning: {tuning}"),
+            None => label,
+        });
         let effects = match EffectsThread::spawn(blur, deliver) {
             Ok(effects) => effects,
             Err(error) => return failed(format!("effects thread: {error}")),
@@ -734,6 +819,68 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].choice, DeviceChoice::SystemDefault);
         assert_eq!(entries[1].choice, DeviceChoice::Device("0".into()));
+    }
+
+    #[test]
+    fn linux_metadata_node_is_dropped_and_same_name_capture_stays() {
+        let devices = [
+            CameraDevice {
+                key: "0".into(),
+                name: "Logitech Webcam C930e".into(),
+            },
+            CameraDevice {
+                key: "1".into(),
+                name: "Logitech Webcam C930e".into(),
+            },
+        ];
+        let caps = [
+            Some(captures_from_querycap(0x84a0_0001, 0x0420_0001)),
+            Some(captures_from_querycap(0x84a0_0001, 0x04a0_0000)),
+        ];
+        let listed: Vec<_> = devices
+            .into_iter()
+            .zip(caps)
+            .filter(|(_, captures)| keeps_when_capture_known(*captures))
+            .map(|(device, _)| device)
+            .collect();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].key, "0");
+        assert_eq!(listed[0].name, "Logitech Webcam C930e");
+        assert!(keeps_when_capture_known(None));
+    }
+
+    #[test]
+    fn system_default_uses_the_first_remaining_capture_node() {
+        assert_eq!(first_listed_index(&[(0, Some(false)), (1, Some(true))]), 1);
+        // macOS opens the camera macOS prefers instead (camera_default).
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let (index, _) = resolve_camera(&DeviceChoice::SystemDefault);
+        let expected = list_cameras()
+            .first()
+            .map(|camera| {
+                camera.key.parse().map_or_else(
+                    |_| CameraIndex::String(camera.key.clone()),
+                    CameraIndex::Index,
+                )
+            })
+            .unwrap_or(CameraIndex::Index(0));
+        assert_eq!(index, expected);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_machine_lists_one_c930e_capture_node() {
+        let logitech: Vec<_> = list_cameras()
+            .into_iter()
+            .filter(|camera| camera.name.contains("C930e"))
+            .collect();
+        if logitech.is_empty() {
+            return;
+        }
+        assert_eq!(logitech.len(), 1);
+        assert_eq!(logitech[0].key, "0");
     }
 
     #[test]
@@ -984,7 +1131,7 @@ mod tests {
             return;
         }
         let (mut camera, label) =
-            open_camera(CameraIndex::Index(0), "", VideoQuality::Auto).expect("camera opens");
+            open_camera(CameraIndex::Index(0), VideoQuality::Auto).expect("camera opens");
         assert!(
             camera.camera_format().frame_rate() >= CAPTURE_FPS,
             "opened {label} under 30 fps"

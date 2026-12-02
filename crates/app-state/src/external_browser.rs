@@ -49,15 +49,26 @@ pub fn save(store: &Store, browser: &ExternalBrowser) {
     let _ = store.set_meta(META_KEY, value);
 }
 
+impl app_base::open_link::UrlOpener for dyn Host + '_ {
+    fn open(&mut self, url: &str) {
+        Host::open_url(self, url);
+    }
+}
+
 pub fn open_url(cx: &mut dyn Host, store: &Store, url: &str) {
+    let Some(url) = app_base::open_link::openable_url(url) else {
+        app_base::open_link::open_url(cx, url);
+        return;
+    };
+    let url = url.as_str();
     match load(store) {
-        ExternalBrowser::System => cx.open_url(url),
+        ExternalBrowser::System => app_base::open_link::open_url(cx, url),
         ExternalBrowser::Program(program) => {
             let known = available_choices()
                 .iter()
                 .any(|choice| choice.id == program);
             if !known || launch_program(&program, url).is_err() {
-                cx.open_url(url);
+                app_base::open_link::open_url(cx, url);
             }
         }
     }

@@ -40,7 +40,35 @@ pub fn system_idle() -> Option<Duration> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn system_idle() -> Option<Duration> {
+    idle_from_seconds(macos_idle::seconds_since_last_input())
+}
+
+#[cfg(target_os = "macos")]
+mod macos_idle {
+    const COMBINED_SESSION_STATE: i32 = 0;
+    const ANY_INPUT_EVENT_TYPE: u32 = u32::MAX;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(source_state: i32, event_type: u32) -> f64;
+    }
+
+    pub fn seconds_since_last_input() -> f64 {
+        // SAFETY: plain value arguments, no pointers; the call only reads session state.
+        unsafe {
+            CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT_EVENT_TYPE)
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn idle_from_seconds(seconds: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn system_idle() -> Option<Duration> {
     None
 }

@@ -1,5 +1,6 @@
 pub mod agent_api;
 pub mod agents;
+pub mod app_quit;
 #[cfg(feature = "gpui")]
 pub mod assets;
 pub mod avatar_image;
@@ -25,16 +26,21 @@ pub mod inline_image;
 pub mod linux_desktop;
 #[cfg(target_os = "linux")]
 pub mod linux_fonts;
+#[cfg(target_os = "linux")]
+mod linux_idle;
 pub mod native_dumps;
 pub mod notify;
+pub mod open_link;
 pub mod read_state;
 pub mod recap;
 pub mod regional;
 pub mod release_feed;
+pub mod release_signature;
 pub mod remote_image;
 pub mod schedule_time;
 pub mod syntax;
 pub mod single_instance;
+pub mod start_flags;
 pub mod status_choice;
 pub mod stickers;
 pub mod task_dialog;

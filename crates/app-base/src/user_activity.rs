@@ -70,7 +70,9 @@ pub fn input_probe(input: Arc<UserInput>) -> impl gpui_kit::IntoElement {
     )
 }
 
-pub use app_backend::user_activity::{IDLE_AFTER, activity_change, is_active, latest_input, system_idle};
+pub use app_backend::user_activity::{IDLE_AFTER, activity_change, is_active, latest_input};
+#[cfg(test)]
+use app_backend::user_activity::idle_from_seconds;
 
 pub fn track(input: Arc<UserInput>) -> watch::Receiver<bool> {
     let (sender, receiver) = watch::channel(false);
@@ -89,6 +91,14 @@ pub fn track(input: Arc<UserInput>) -> watch::Receiver<bool> {
     });
     receiver
 }
+
+#[cfg(target_os = "linux")]
+pub fn system_idle() -> Option<Duration> {
+    crate::linux_idle::system_idle()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub use app_backend::user_activity::system_idle;
 
 #[cfg(test)]
 mod tests {
@@ -165,6 +175,21 @@ mod tests {
             Some(now - seconds(20))
         );
         assert_eq!(latest_input(None, None, now), None);
+    }
+
+    #[test]
+    fn idle_seconds_convert_only_when_valid() {
+        assert_eq!(idle_from_seconds(42.5), Some(Duration::from_millis(42_500)));
+        assert_eq!(idle_from_seconds(0.0), Some(Duration::ZERO));
+        assert_eq!(idle_from_seconds(-1.0), None);
+        assert_eq!(idle_from_seconds(f64::NAN), None);
+        assert_eq!(idle_from_seconds(f64::INFINITY), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reports_a_system_idle_time() {
+        assert!(system_idle().is_some());
     }
 
     #[test]

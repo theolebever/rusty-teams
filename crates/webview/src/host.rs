@@ -196,7 +196,7 @@ fn create_windows(title: &str) -> windows::core::Result<HashMap<App, HWND>> {
 }
 
 fn load(shared: &Rc<Shared>) {
-    match create_views(shared, |app| app.start_url()) {
+    match create_views(shared, |app| app.start_url(false)) {
         Ok(()) => shared.state.send_modify(|state| {
             state.ready = true;
             state.failure = None;
@@ -366,7 +366,7 @@ fn watch_loads(webview: &ICoreWebView2, app: App) -> windows::core::Result<()> {
 }
 
 fn is_running_app(app: App, url: &str) -> bool {
-    app.origins().iter().any(|origin| url.starts_with(origin)) && !app.is_park_url(url)
+    app.is_app_url(url) && !app.is_park_url(url)
 }
 
 fn park(shared: &Shared, app: App) {
@@ -375,7 +375,7 @@ fn park(shared: &Shared, app: App) {
     {
         set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
         unsafe {
-            let _ = webview.Navigate(&HSTRING::from(app.park_url()));
+            let _ = webview.Navigate(&HSTRING::from(app.park_url(false)));
         }
     }
 }
@@ -476,7 +476,7 @@ fn source_of(webview: &ICoreWebView2) -> String {
 fn on_source_changed(shared: &Shared, app: App, url: String) {
     let window = shared.windows[&app];
     let login = is_login_url(&url);
-    let on_app = app.origins().iter().any(|origin| url.starts_with(origin));
+    let on_app = app.is_app_url(&url);
     shared.state.send_modify(|state| {
         state.urls.insert(app, url);
     });
@@ -495,7 +495,7 @@ fn on_source_changed(shared: &Shared, app: App, url: String) {
                         && let Some(webview) = webview_of(shared, other)
                     {
                         let _ = KillTimer(Some(shared.windows[&other]), LOGIN_TIMER);
-                        let _ = webview.Navigate(&HSTRING::from(other.start_url()));
+                        let _ = webview.Navigate(&HSTRING::from(other.start_url(false)));
                     }
                 }
             }
@@ -640,7 +640,7 @@ fn wake(shared: &Rc<Shared>, app: App) {
         let _ = if is_running_app(app, &url) {
             webview.Reload()
         } else {
-            webview.Navigate(&HSTRING::from(app.start_url()))
+            webview.Navigate(&HSTRING::from(app.start_url(false)))
         };
     }
 }
@@ -660,7 +660,7 @@ fn sign_in(shared: &Shared, app: App, reply: oneshot::Sender<session::Result<()>
     let navigate = webview.clone();
     let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, _| {
         unsafe {
-            let _ = navigate.Navigate(&HSTRING::from(app.start_url()));
+            let _ = navigate.Navigate(&HSTRING::from(app.start_url(false)));
         }
         if let Some(reply) = answered.borrow_mut().take() {
             let _ = reply.send(Ok(()));
@@ -825,9 +825,9 @@ fn wake_views(shared: &Rc<Shared>, full: Option<App>) {
     });
     let outcome = create_views(shared, |app| {
         if Some(app) == full {
-            app.start_url()
+            app.start_url(false)
         } else {
-            app.park_url()
+            app.park_url(false)
         }
     });
     if let Err(reason) = outcome {

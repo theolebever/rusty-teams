@@ -121,7 +121,7 @@ fn blocks<A: Actions + 'static>(spans: &[Md], size: f32, color: Color, own: bool
                 use app_base::syntax::Token;
                 let highlights = language.as_deref().and_then(|language| app_base::syntax::highlight(code, language)).unwrap_or_default();
                 let spans = highlights.into_iter().map(|(range, token)| {
-                    let color = match token { Token::Keyword => palette.accent, Token::String => palette.green, Token::Number => palette.amber, Token::Comment => palette.text_muted };
+                    let color = match token { Token::Keyword => palette.accent, Token::String => palette.green, Token::Number => palette.amber, Token::Comment => palette.text_muted, Token::Tag | Token::Type | Token::Heading | Token::Link => palette.accent, _ => palette.amber };
                     rune::Span::new(range.start, range.end).color(rgb(color))
                 }).collect();
                 col().key(format!("rich-code-{index}")).w_full().padding(8.0).radius(4.0).fill(rgb(palette.row_hover))

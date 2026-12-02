@@ -1,3 +1,4 @@
+mod presentation;
 #[cfg(feature = "gpui")]
 mod strip;
 
@@ -7,6 +8,7 @@ use std::time::Duration;
 
 use teams_core::EmoticonTag;
 
+pub use presentation::{emoji_presentation, jumbo_presentation};
 #[cfg(feature = "gpui")]
 pub use strip::{StripImages, StripLoader, StripSource, split_strip};
 

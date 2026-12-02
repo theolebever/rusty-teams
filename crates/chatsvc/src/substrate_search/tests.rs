@@ -198,6 +198,19 @@ fn suggestions_fixture_parses_every_group() {
 }
 
 #[test]
+fn a_person_without_a_directory_id_uses_the_orgid_mri() {
+    let suggestions = parse_suggestions(&json!({"Groups": [{"Type": "People", "Suggestions": [{
+        "DisplayName": "Ada Lovelace",
+        "MRI": "8:orgid:ada-id",
+        "EmailAddresses": ["ada@other.example"],
+        "CompanyName": "Other AG"
+    }]}]}));
+    let person = &suggestions.people[0];
+    assert_eq!(person.user_id.as_deref(), Some("ada-id"));
+    assert_eq!(person.company_name.as_deref(), Some("Other AG"));
+}
+
+#[test]
 fn query_fixture_maps_channel_replies_to_their_root() {
     let results = parse_query_results(&fixture(QUERY));
     assert_eq!(results.search_terms, ["erika"]);

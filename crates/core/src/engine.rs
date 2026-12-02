@@ -116,6 +116,7 @@ pub struct SyncEngine<R: Remote = Graph> {
     pub(crate) events: broadcast::Sender<CoreEvent>,
     my_user_id: OnceCell<String>,
     my_tenant_id: OnceCell<String>,
+    pub(crate) chat_list_settings_lock: tokio::sync::Mutex<()>,
     pub(crate) folder_source: Option<Arc<dyn FolderSource>>,
     pub(crate) presences: Mutex<HashMap<String, Presence>>,
     pub(crate) watched_presence: Mutex<HashSet<String>>,
@@ -156,6 +157,7 @@ impl<R: Remote> SyncEngine<R> {
             my_user_id: OnceCell::new(),
             my_tenant_id: OnceCell::new(),
             folder_source: None,
+            chat_list_settings_lock: tokio::sync::Mutex::new(()),
             presences: Mutex::new(HashMap::new()),
             watched_presence: Mutex::new(HashSet::new()),
             presence_endpoint: Mutex::new(None),
@@ -414,6 +416,10 @@ impl<R: Remote> SyncEngine<R> {
     async fn fetch_unknown_chat(&self, conversation_id: &str) -> Result<Conversation> {
         let chat = match self.remote.chat(conversation_id).await {
             Ok(chat) => chat,
+            Err(Error::UnknownConversation(_)) => {
+                self.refresh_teams_for_new_channel().await;
+                return self.resolve_stored(conversation_id);
+            }
             Err(Error::Graph(graph::Error::Session(session::Error::Api {
                 status: 403 | 404,
                 ..

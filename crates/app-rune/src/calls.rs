@@ -889,7 +889,7 @@ impl CallView {
                 if share.is_none() {
                     self.surfaces.remove(&VideoKey::LocalScreen);
                 }
-                self.local_share = share;
+                self.local_share = share.map(|source| source.label());
             }
             CallUpdate::Notice(notice) => {
                 self.pending = false;

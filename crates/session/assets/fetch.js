@@ -12,38 +12,6 @@
     if (key.endsWith('active-account-filters') && entry.homeAccountId) activeHome = entry.homeAccountId;
     if (typeof entry.secret === 'string') entries.push(entry);
   };
-  // Newer MSAL.js seals its localStorage cache: AES-GCM under a key from the msal.cache.encryption session cookie.
-  const unseal = async () => {
-    const cookie = document.cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith('msal.cache.encryption='));
-    let sealing = null;
-    try { sealing = cookie && JSON.parse(decodeURIComponent(cookie.slice(cookie.indexOf('=') + 1))); } catch (error) {}
-    if (!sealing || !sealing.key || !sealing.id) return;
-    const bytes = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=')),
-      (character) => character.charCodeAt(0));
-    const memo = (window.__rustyTeamsUnsealed = window.__rustyTeamsUnsealed || new Map());
-    const base = await crypto.subtle.importKey('raw', bytes(sealing.key), 'HKDF', false, ['deriveKey']);
-    for (const [key, entry] of sealed) {
-      if (entry.id !== sealing.id) continue;
-      if (!memo.has(entry.nonce)) {
-        // MSAL binds an entry to the client id in its key, or to an empty context when the key has none.
-        const contexts = [...(key.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []), ''];
-        for (const context of new Set(contexts)) {
-          try {
-            const derived = await crypto.subtle.deriveKey(
-              {name: 'HKDF', salt: bytes(entry.nonce), hash: 'SHA-256', info: new TextEncoder().encode(context)},
-              base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
-            const data = await crypto.subtle.decrypt({name: 'AES-GCM', iv: new Uint8Array(12)}, derived, bytes(entry.data));
-            memo.set(entry.nonce, JSON.parse(new TextDecoder().decode(data)));
-            break;
-          } catch (error) {}
-        }
-      }
-      if (memo.has(entry.nonce)) {
-        take(key, memo.get(entry.nonce));
-        opened++;
-      }
-    }
-  };
   // Teams keeps megabytes in localStorage: parse it only when the in-page token memo misses.
   const load = async () => {
     if (loaded) return;
@@ -62,7 +30,14 @@
       else take(key, entry);
     }
     plain = entries.length;
-    if (sealed.length) await unseal();
+    if (sealed.length) {
+      const unsealEntries = __UNSEAL__;
+      const unsealed = (window.__rustyTeamsUnsealed = window.__rustyTeamsUnsealed || new Map());
+      for (const [key, entry] of await unsealEntries(sealed, unsealed)) {
+        take(key, entry);
+        opened++;
+      }
+    }
   };
   const ownAccount = (entry) => !activeHome || entry.homeAccountId === activeHome;
   const homeTenant = (entry) => (entry.homeAccountId || '').split('.')[1];
@@ -107,6 +82,8 @@
       .sort((first, second) => Number(second.lastUpdatedAt || 0) - Number(first.lastUpdatedAt || 0));
     if (!token && (interactionResources.has(base.toLowerCase()) || (!refreshTokens.length && ownRefreshTokens.length))) interaction = true;
     let refreshError = null;
+    // An earlier refusal (e.g. MFA) is what the app acts on, so a later error does not replace it.
+    const refused = () => /invalid_grant|interaction_required/.test(refreshError || '');
     for (const refreshToken of token ? [] : refreshTokens) {
       const form = new URLSearchParams({
         client_id: refreshToken.clientId, grant_type: 'refresh_token', refresh_token: refreshToken.secret,
@@ -122,13 +99,13 @@
         const response = await fetch(`https://login.microsoftonline.com/${tenant || homeTenant(refreshToken) || 'organizations'}/oauth2/v2.0/token`,
           {method: 'POST', body: form});
         const answer = await response.json();
-        if (!response.ok) { refreshError = answer.error || `HTTP ${response.status}`; continue; }
+        if (!response.ok) { if (!refused()) refreshError = [answer.error || `HTTP ${response.status}`, (answer.error_description || '').split(/\r?\n/)[0]].filter(Boolean).join(': '); continue; }
         const scopes = (answer.scope || '').split(' ');
         cache[cacheKey] = {token: answer.access_token, scopes, expires: Date.now() + answer.expires_in * 1000};
         if (grants(scopes)) { token = answer.access_token; expiresOn = cache[cacheKey].expires; break; }
-        refreshError = `the app is not granted ${scope}`;
+        if (!refused()) refreshError = `the app is not granted ${scope}`;
       } catch (error) {
-        refreshError = String(error);
+        if (!refused()) refreshError = String(error);
       }
     }
     if (token) memo[memoKey] = {token, expires: expiresOn};

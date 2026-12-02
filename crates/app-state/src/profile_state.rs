@@ -68,12 +68,12 @@ impl AppState {
             })
         } else {
             entry.failed = true;
-            cx.notify();
+            self.changed(cx);
             return;
         };
         entry.fetching = true;
         entry.failed = false;
-        cx.notify();
+        self.changed(cx);
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
             let result = receiver
@@ -107,7 +107,7 @@ impl AppState {
             }
             Err(_) => entry.failed = true,
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn copy_profile_email(&mut self, email: &str, cx: &mut dyn Host) {

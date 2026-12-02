@@ -19,6 +19,7 @@ pub enum BannerKind {
     Reconnecting,
     Offline,
     SignIn,
+    UnsupportedAccount,
     LiveUnavailable,
 }
 
@@ -26,7 +27,9 @@ pub enum BannerKind {
 pub struct BannerText {
     pub text: String,
     pub detail: Option<String>,
-    pub retry: bool,
+    pub action: Option<String>,
+    /// "Back to" the home org, while a guest org cannot connect (e.g. its sign-in cannot be finished).
+    pub leave: Option<String>,
 }
 
 /// What is wrong right now; `None` while live or while only missed messages are being synced.
@@ -35,6 +38,11 @@ pub fn banner_kind(
     live: LiveState,
     browser_sign_in: &BrowserSignInState,
 ) -> Option<BannerKind> {
+    // A refused personal account must not keep the Sign-in banner (and its re-prompt)
+    // while the managed browser is still AwaitingSignIn / Opening.
+    if matches!(connection, ConnectionState::UnsupportedAccount) {
+        return Some(BannerKind::UnsupportedAccount);
+    }
     match browser_sign_in {
         BrowserSignInState::AwaitingSignIn => return Some(BannerKind::SignIn),
         BrowserSignInState::Opening | BrowserSignInState::Finishing => {
@@ -48,6 +56,7 @@ pub fn banner_kind(
         ConnectionState::LoginRequired | ConnectionState::SessionExpired => {
             return Some(BannerKind::SignIn);
         }
+        ConnectionState::UnsupportedAccount => return Some(BannerKind::UnsupportedAccount),
         ConnectionState::NoBrowser | ConnectionState::NoAppTab | ConnectionState::Failed(_) => {
             return Some(BannerKind::Offline);
         }
@@ -65,11 +74,15 @@ pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> Banner
     let text = |key: &str| BannerText {
         text: app_base::ui_locale::tr(key),
         detail: None,
-        retry: false,
+        action: None,
+        leave: None,
     };
     match kind {
         BannerKind::Connecting => text("auth.banner.connecting"),
-        BannerKind::Reconnecting => text("auth.banner.reconnecting"),
+        BannerKind::Reconnecting => BannerText {
+            action: Some(app_base::ui_locale::tr("common.retry")),
+            ..text("auth.banner.reconnecting")
+        },
         BannerKind::Offline => BannerText {
             detail: last_sync.map(|time| {
                 app_base::ui_locale::tr("auth.banner.last_synced").replace(
@@ -82,12 +95,39 @@ pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> Banner
             }),
             ..text("auth.banner.offline")
         },
-        BannerKind::SignIn => text("auth.banner.sign_in"),
+        BannerKind::SignIn => {
+            #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_mut))]
+            let mut banner = text("auth.banner.sign_in");
+            // Windows signs in through the embedded view. The managed window exists
+            // only on Linux and macOS, so other platforms get no button.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
+            }
+            banner
+        }
+        BannerKind::UnsupportedAccount => text("auth.banner.personal_account_unsupported"),
         BannerKind::LiveUnavailable => BannerText {
-            retry: true,
+            action: Some(app_base::ui_locale::tr("common.retry")),
             ..text("auth.banner.live_unavailable")
         },
     }
+}
+
+/// The way back to the home org, offered while an open guest org cannot connect.
+fn leave_label(kind: BannerKind, orgs: &app_base::orgs::Orgs) -> Option<String> {
+    let stuck = matches!(
+        kind,
+        BannerKind::SignIn | BannerKind::Connecting | BannerKind::Offline
+    );
+    stuck.then(|| back_to_home(orgs)).flatten()
+}
+
+/// "Back to <home org>" while a guest org is open.
+fn back_to_home(orgs: &app_base::orgs::Orgs) -> Option<String> {
+    orgs.active_guest()?;
+    let home = orgs.list.iter().find(|org| !org.guest)?;
+    Some(app_base::ui_locale::tr("auth.banner.back_to_org").replace("%{name}", &home.name))
 }
 
 /// Shows a bad state only once it lasted `SHOW_AFTER`, and keeps a shown banner at least `MIN_VISIBLE`.
@@ -170,10 +210,16 @@ impl AppState {
         }
     }
 
+    /// The splash hides the banner, so a guest org stuck in its sign-in offers the way home there.
+    pub fn splash_way_home(&self) -> Option<String> {
+        back_to_home(&self.orgs)
+    }
+
     pub fn connection_banner_text(&self) -> Option<BannerText> {
-        self.connection_banner
-            .visible()
-            .map(|kind| banner_text(kind, self.last_sync))
+        let kind = self.connection_banner.visible()?;
+        let mut banner = banner_text(kind, self.last_sync);
+        banner.leave = leave_label(kind, &self.orgs);
+        Some(banner)
     }
 
     pub fn retry_live(&mut self) {
@@ -190,11 +236,34 @@ mod tests {
     use chrono::Utc;
 
     use super::{
-        BannerKind, BannerTiming, CONNECTING_SHOW_AFTER, MIN_VISIBLE, SHOW_AFTER, banner_kind,
-        banner_text,
+        BannerKind, BannerTiming, CONNECTING_SHOW_AFTER, MIN_VISIBLE, SHOW_AFTER, back_to_home,
+        banner_kind, banner_text, leave_label,
     };
+
     use crate::backend::{ConnectionState, LiveState};
 
+    #[test]
+    fn a_guest_org_that_cannot_connect_offers_the_way_home() {
+        use app_base::orgs::{Org, Orgs};
+        let org = |id: &str, name: &str, guest| Org {
+            id: id.into(),
+            name: name.into(),
+            guest,
+        };
+        let mut orgs = Orgs {
+            active: Some("bbbb-02".into()),
+            list: vec![org("aaaa-01", "Home", false), org("bbbb-02", "Guest", true)],
+        };
+        let leave = leave_label(BannerKind::SignIn, &orgs).expect("offered");
+        assert!(leave.contains("Home"));
+        assert!(leave_label(BannerKind::Offline, &orgs).is_some());
+        assert!(leave_label(BannerKind::LiveUnavailable, &orgs).is_none());
+        // The splash offers it regardless of the banner kind, which it hides.
+        assert!(back_to_home(&orgs).is_some_and(|label| label.contains("Home")));
+        orgs.active = None;
+        assert!(leave_label(BannerKind::SignIn, &orgs).is_none());
+        assert!(back_to_home(&orgs).is_none());
+    }
     #[test]
     fn a_short_bad_state_never_shows() {
         let mut timing = BannerTiming::default();
@@ -281,6 +350,23 @@ mod tests {
             Some(BannerKind::SignIn)
         );
         assert_eq!(
+            banner_kind(&ConnectionState::UnsupportedAccount, LiveState::Live, &idle),
+            Some(BannerKind::UnsupportedAccount)
+        );
+        assert_eq!(
+            banner_kind(
+                &ConnectionState::UnsupportedAccount,
+                LiveState::Live,
+                &crate::browser_sign_in::BrowserSignInState::AwaitingSignIn
+            ),
+            Some(BannerKind::UnsupportedAccount)
+        );
+        assert!(
+            banner_text(BannerKind::UnsupportedAccount, None)
+                .action
+                .is_none()
+        );
+        assert_eq!(
             banner_kind(&ConnectionState::Failed("x".into()), LiveState::Off, &idle),
             Some(BannerKind::Offline)
         );
@@ -299,6 +385,16 @@ mod tests {
         let text = banner_text(BannerKind::Offline, Some(Utc::now()));
         assert!(text.detail.is_some());
         assert!(banner_text(BannerKind::Offline, None).detail.is_none());
-        assert!(banner_text(BannerKind::LiveUnavailable, None).retry);
+        assert!(
+            banner_text(BannerKind::LiveUnavailable, None)
+                .action
+                .is_some()
+        );
+        assert!(banner_text(BannerKind::Reconnecting, None).action.is_some());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(banner_text(BannerKind::SignIn, None).action.is_some());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        assert!(banner_text(BannerKind::SignIn, None).action.is_none());
+        assert!(banner_text(BannerKind::Offline, None).action.is_none());
     }
 }

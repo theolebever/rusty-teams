@@ -16,7 +16,7 @@ use crate::activity::{Entry, Kind};
 use crate::activity_center::ActivityCenter;
 use store::Sidebar;
 
-use crate::app_state::{AppState, QuickView, selection_for, selection_title};
+use crate::app_state::{AppEvent, AppState, QuickView, selection_for, selection_title};
 use crate::format;
 use crate::local_previews::LocalPreview;
 use crate::theme;
@@ -149,6 +149,20 @@ pub struct QuickViewPane {
 
 impl EventEmitter<QuickViewEvent> for QuickViewPane {}
 
+fn quick_event(event: &AppEvent) -> bool {
+    matches!(
+        event,
+        AppEvent::Saved
+            | AppEvent::LocalPreviews
+            | AppEvent::Sidebar
+            | AppEvent::Directory
+            | AppEvent::Messages(_)
+            | AppEvent::Selection
+            | AppEvent::Activity
+            | AppEvent::Refresh
+    )
+}
+
 impl QuickViewPane {
     pub fn new(
         app: Entity<AppState>,
@@ -156,7 +170,11 @@ impl QuickViewPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let observations = [
-            cx.observe(&app, |_, _, cx| cx.notify()),
+            cx.subscribe(&app, |_, _, event: &AppEvent, cx| {
+                if quick_event(event) {
+                    cx.notify();
+                }
+            }),
             cx.observe(&activity, |_, _, cx| cx.notify()),
         ];
         QuickViewPane {

@@ -394,7 +394,7 @@ impl AppState {
                 cx.write_clipboard(link);
                 self.raise_notice(COPIED_TO_CLIPBOARD.to_owned(), None, cx);
             }
-            LinkUse::OpenInBrowser => cx.open_url(&link),
+            LinkUse::OpenInBrowser => app_base::open_link::open_url(cx, &link),
         }
     }
 

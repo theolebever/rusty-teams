@@ -299,9 +299,8 @@ pub struct CallModel {
     pub camera_on: bool,
     pub cameras: Vec<CameraDevice>,
     pub camera: DeviceChoice,
-    pub local_share: Option<String>,
     pub share_picker: SharePicker,
-    pub share_kind: Option<ShareKind>,
+    pub local_share_source: Option<ShareSource>,
     pub share_sources: Vec<ShareSource>,
     pub share_thumbnails: Vec<(ShareSource, Arc<VideoPicture>)>,
     pub last_sample: Option<StatsSample>,
@@ -371,9 +370,8 @@ impl CallModel {
             camera_on: false,
             cameras: Vec::new(),
             camera: DeviceChoice::SystemDefault,
-            local_share: None,
             share_picker: SharePicker::List,
-            share_kind: None,
+            local_share_source: None,
             share_sources: Vec::new(),
             share_thumbnails: Vec::new(),
             last_sample: None,
@@ -507,14 +505,13 @@ impl CallModel {
             CallUpdate::VideoReady | CallUpdate::VideoStopped(_) | CallUpdate::Notice(_) => {}
             CallUpdate::Camera(on) => self.camera_on = on,
             CallUpdate::Cameras(cameras) => self.cameras = cameras,
-            CallUpdate::LocalShare(label) => {
-                if label.is_none() {
+            CallUpdate::LocalShare(source) => {
+                if source.is_none() {
                     self.share_sound = false;
                 }
-                self.local_share = label;
+                self.local_share_source = source;
             }
             CallUpdate::SharePicker(picker) => self.share_picker = picker,
-            CallUpdate::ShareKind(kind) => self.share_kind = kind,
             CallUpdate::ShareSources(sources) => {
                 self.share_thumbnails
                     .retain(|(source, _)| sources.contains(source));
@@ -1207,6 +1204,17 @@ impl CallModel {
         self.is_live() && !self.lobby
     }
 
+    /// The microphone the call records from: the saved one, or the system default when the
+    /// saved one is not listed (`calling::devices::in_use`). The menu ticks it.
+    pub fn input_in_use(&self) -> DeviceChoice {
+        calling::devices::in_use(&self.devices.inputs, &self.input)
+    }
+
+    /// The speaker the call plays to, by the same rule as `input_in_use`.
+    pub fn output_in_use(&self) -> DeviceChoice {
+        calling::devices::in_use(&self.devices.outputs, &self.output)
+    }
+
     pub fn can_use_camera(&self) -> bool {
         !self.cameras.is_empty()
     }
@@ -1282,6 +1290,53 @@ pub fn ended_notice(reason: &EndReason, elapsed: Option<Duration>, peer_name: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn audio(index: u16, guid: &str, name: &str) -> calling::AudioDevice {
+        calling::AudioDevice {
+            index,
+            guid: guid.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn the_device_menus_tick_the_device_in_use() {
+        let mut model = CallModel::test();
+        model.input = DeviceChoice::Device("81".into());
+        model.output = DeviceChoice::Device("90".into());
+        // No list yet: the saved choice stays ticked.
+        assert_eq!(model.input_in_use(), model.input);
+        assert_eq!(model.output_in_use(), model.output);
+        model.devices = DeviceLists {
+            inputs: vec![
+                audio(0, "", "default (BlackHole 2ch)"),
+                audio(1, "81", "USB Mic"),
+            ],
+            outputs: vec![
+                audio(0, "", "default (Speakers)"),
+                audio(1, "91", "Headset"),
+            ],
+        };
+        // Saved microphone present: it is in use.
+        assert_eq!(model.input_in_use(), DeviceChoice::Device("81".into()));
+        // Saved speaker gone: the system default plays.
+        assert_eq!(model.output_in_use(), DeviceChoice::SystemDefault);
+        // Saved microphone gone: the system default records.
+        model.devices.inputs.pop();
+        assert_eq!(model.input_in_use(), DeviceChoice::SystemDefault);
+        // The default choice stays the default.
+        model.input = DeviceChoice::SystemDefault;
+        assert_eq!(model.input_in_use(), DeviceChoice::SystemDefault);
+        model.output = DeviceChoice::SystemDefault;
+        assert_eq!(model.output_in_use(), DeviceChoice::SystemDefault);
+        // A saved key in another case ticks the listed row under its own key.
+        model.output = DeviceChoice::Device("HEADSET-91".into());
+        model.devices.outputs[1].guid = "headset-91".into();
+        assert_eq!(
+            model.output_in_use(),
+            DeviceChoice::Device("headset-91".into())
+        );
+    }
 
     fn connected_model() -> CallModel {
         let mut model = CallModel::test();
@@ -1970,11 +2025,18 @@ mod tests {
     #[test]
     fn computer_sound_follows_the_share() {
         let mut model = connected_model();
-        model.apply(CallUpdate::LocalShare(Some("Screen".into())));
+        let selected = calling::ShareSource {
+            id: 2,
+            kind: calling::ShareKind::Screen,
+            title: String::new(),
+        };
+        model.apply(CallUpdate::LocalShare(Some(selected.clone())));
+        assert_eq!(model.local_share_source.as_ref(), Some(&selected));
         model.apply(CallUpdate::ShareSound(true));
         assert!(model.share_sound);
         model.apply(CallUpdate::LocalShare(None));
         assert!(!model.share_sound);
+        assert!(model.local_share_source.is_none());
     }
 
     #[test]
