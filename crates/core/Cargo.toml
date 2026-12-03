@@ -29,4 +29,5 @@ unicode-segmentation = "1"
 url.workspace = true
 
 [dev-dependencies]
+ephyra = "0.0.1"
 tempfile.workspace = true
