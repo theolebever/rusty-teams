@@ -14,6 +14,9 @@ use crate::notice::short_error;
 use crate::rows::{message_text, reply_excerpt};
 use crate::runtime;
 
+/// A window as the state names it: GPUI's `WindowId::as_u64`. Lets Rune build without GPUI.
+pub type WindowId = u64;
+
 #[derive(Default)]
 pub struct SavedSet {
     items: Vec<SavedMessage>,
@@ -373,14 +376,20 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn request_image_viewer(&mut self, request: ViewerRequest, cx: &mut dyn Host) {
-        self.image_viewer_request = Some(request);
+    pub fn request_image_viewer(
+        &mut self,
+        window: WindowId,
+        request: ViewerRequest,
+        cx: &mut dyn Host,
+    ) {
+        self.image_viewer_request = Some((window, request));
         cx.emit(AppEvent::ImageViewer);
         cx.notify();
     }
 
-    pub fn take_image_viewer_request(&mut self) -> Option<ViewerRequest> {
-        self.image_viewer_request.take()
+    /// Only the window that asked gets the request, the others leave it alone.
+    pub fn take_image_viewer_request(&mut self, window: WindowId) -> Option<ViewerRequest> {
+        take_for_window(&mut self.image_viewer_request, window)
     }
 
     pub fn take_forward_request(&mut self) -> Option<ForwardSource> {
@@ -420,12 +429,30 @@ fn forward_time(time: DateTime<Utc>, now: DateTime<Local>) -> String {
     format::list_time_label(time, now.date_naive(), app_base::format::Zone::Local)
 }
 
+fn take_for_window<T>(slot: &mut Option<(WindowId, T)>, window: WindowId) -> Option<T> {
+    match slot {
+        Some((asked, _)) if *asked == window => slot.take().map(|(_, value)| value),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
     use teams_core::SavedMessage;
 
-    use super::SavedSet;
+    use super::{SavedSet, WindowId, take_for_window};
+
+    #[test]
+    fn viewer_request_goes_only_to_the_window_that_asked() {
+        let asker: WindowId = 1;
+        let other: WindowId = 2;
+        let mut slot = Some((asker, "request"));
+        assert_eq!(take_for_window(&mut slot, other), None);
+        assert!(slot.is_some(), "an other window must leave the request");
+        assert_eq!(take_for_window(&mut slot, asker), Some("request"));
+        assert_eq!(take_for_window(&mut slot, asker), None);
+    }
 
     fn saved(message_id: &str) -> SavedMessage {
         SavedMessage {
