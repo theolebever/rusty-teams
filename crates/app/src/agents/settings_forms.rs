@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use agents::{
-    AgentBackend, Environment, environment_choices, output_choices, same_environment_kind,
+    AgentBackend, Environment, available_environments, environment_choices, output_choices,
+    same_environment_kind,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -143,8 +144,7 @@ impl AgentsSettings {
         };
         let problems = self.runs.read(cx).settings().validate();
         let this = cx.entity();
-        let environment_entries: Vec<MenuEntry> = environment_choices()
-            .into_iter()
+        let environment_entries: Vec<MenuEntry> = available_environments(cfg!(windows))
             .map(|(label, environment)| {
                 let this = this.clone();
                 let selected = same_environment_kind(&environment, &profile.environment);

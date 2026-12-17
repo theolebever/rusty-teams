@@ -71,14 +71,8 @@ fn time_label(event: &CalendarEvent, offset: FixedOffset) -> String {
     }
     format!(
         "{} - {}",
-        event
-            .start
-            .with_timezone(&offset)
-            .format(app_backend::format::clock_format()),
-        event
-            .end
-            .with_timezone(&offset)
-            .format(app_backend::format::clock_format())
+        app_backend::format::clock_label(&event.start.with_timezone(&offset)),
+        app_backend::format::clock_label(&event.end.with_timezone(&offset))
     )
 }
 

@@ -4,7 +4,7 @@
 //! nor placeholder chips; add them when the form is used often enough to miss them.
 
 use agents::{
-    AgentProfile, AgentSettings, Environment, OutputFormat, environment_choices, output_choices,
+    AgentProfile, AgentSettings, Environment, OutputFormat, available_environments, output_choices,
     same_environment_kind,
 };
 use rune::*;
@@ -206,7 +206,7 @@ fn agent_form<A: Actions + 'static>(s: &UiState<A>) -> El {
         .w_full()
         .child(field(s, AGENT_FIELDS[0], 0))
         .child(caption("RUNS IN"));
-    for (label, environment) in environment_choices() {
+    for (label, environment) in available_environments(cfg!(windows)) {
         let selected = same_environment_kind(&environment, &form.environment);
         pane = pane.child(choice(
             format!("agent-environment-{label}"),
@@ -457,11 +457,16 @@ mod tests {
             s.settings.agent_form.fields[2] = TextEdit::new("my-agent --print");
         });
         rt.frame(1.0);
-        click(&mut rt, "agent-environment-WSL - named distro");
-        assert!(
-            rt.find("agent-field-1").is_some(),
-            "a named distro asks for its name"
-        );
+        let named = "agent-environment-WSL - named distro";
+        if cfg!(windows) {
+            click(&mut rt, named);
+            assert!(
+                rt.find("agent-field-1").is_some(),
+                "a named distro asks for its name"
+            );
+        } else {
+            assert!(rt.find(named).is_none());
+        }
         click(&mut rt, "agent-form-done");
         let saved = rt.state.actions.0.borrow().last().cloned().expect("saved");
         let agent = saved
@@ -475,8 +480,12 @@ mod tests {
         );
         assert_eq!(
             agent.environment,
-            Environment::Wsl {
-                distro: Some(DEFAULT_DISTRO.into())
+            if cfg!(windows) {
+                Environment::Wsl {
+                    distro: Some(DEFAULT_DISTRO.into()),
+                }
+            } else {
+                Environment::Host
             }
         );
         click(&mut rt, "action-add");

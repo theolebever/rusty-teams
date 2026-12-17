@@ -297,6 +297,12 @@ pub fn environment_choices() -> [(&'static str, Environment); 3] {
     ]
 }
 
+pub fn available_environments(windows: bool) -> impl Iterator<Item = (&'static str, Environment)> {
+    environment_choices()
+        .into_iter()
+        .filter(move |(_, environment)| windows || matches!(environment, Environment::Host))
+}
+
 fn environment_kind(environment: &Environment) -> u8 {
     match environment {
         Environment::Host => 0,
@@ -325,6 +331,26 @@ pub fn output_choices() -> [(&'static str, OutputFormat); 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_environment_picker_offers_wsl_only_on_windows() {
+        let environments = |windows| {
+            available_environments(windows)
+                .map(|(_, environment)| environment)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(environments(false), [Environment::Host]);
+        assert_eq!(
+            environments(true),
+            [
+                Environment::Host,
+                Environment::Wsl { distro: None },
+                Environment::Wsl {
+                    distro: Some(String::new()),
+                },
+            ]
+        );
+    }
 
     #[test]
     fn environments_compare_by_kind_not_distro_name() {

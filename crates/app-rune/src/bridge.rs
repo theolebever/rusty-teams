@@ -767,7 +767,7 @@ impl Actions for Bridge {
             if draft.time_zone_name.is_none()
                 && let Some(mail) = shared.store.meta("me_email").ok().flatten()
             {
-                draft.time_zone_name = launcher.time_zone_name(&mail).await;
+                draft = draft.with_mailbox_zone(launcher.time_zone_name(&mail).await);
             }
             let result = launcher.create_meeting(draft).await.map(|_| ());
             shared.publish(Update::MeetingCreated { request, result });

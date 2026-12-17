@@ -25,8 +25,8 @@ pub use invocation::{
 };
 pub use parse::{OutputParser, RunEvent, parse_line};
 pub use profile::{
-    AgentBackend, AgentProfile, Environment, OutputFormat, environment_choices, output_choices,
-    same_environment_kind,
+    AgentBackend, AgentProfile, Environment, OutputFormat, available_environments,
+    environment_choices, output_choices, same_environment_kind,
 };
 pub use runner::{
     RunOutcome, RunStatus, RunUpdate, probe, run, run_stop_invocation, run_stop_invocation_within,
