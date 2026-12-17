@@ -19,25 +19,17 @@ const PRESENCE_RING: f32 = 2.0;
 const GLYPH_DISC: f32 = 0.75;
 const WHITE: u32 = 0xFFFFFF;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Presence {
-    Available,
-    Away,
-    Busy,
-    DoNotDisturb,
-    Offline,
+pub use state::data::PresenceKind as Presence;
+
+pub fn presence_kind(p: teams_core::Presence) -> Option<Presence> {
+    let kind = state::data::shown_presence(p.availability, p.activity);
+    (kind != Presence::Unknown).then_some(kind)
 }
 
-pub fn chat_presence(details: Option<&crate::types::ChatDetails>) -> Option<Presence> {
-    use teams_core::Availability as A;
-    Some(match details?.presence?.availability {
-        A::Available => Presence::Available,
-        A::Away => Presence::Away,
-        A::Busy => Presence::Busy,
-        A::DoNotDisturb => Presence::DoNotDisturb,
-        A::Offline => Presence::Offline,
-        A::Unknown => return None,
-    })
+pub fn presence_label(p: teams_core::Presence) -> String {
+    p.activity
+        .map(state::data::activity_label)
+        .unwrap_or_else(|| state::data::presence_kind_of(p.availability).label())
 }
 
 /// A circle of `name`'s initials on a colour from its name, with a presence dot at bottom right.
@@ -108,7 +100,13 @@ pub fn chat<A: crate::types::Actions + 'static>(
         [only] if photo(s, avatar_id).is_none() => {
             person(s, &only.display_name, only.user_id.as_deref(), size, None)
         }
-        _ => person(s, title, avatar_id, size, chat_presence(details)),
+        _ => person(
+            s,
+            title,
+            avatar_id,
+            size,
+            details.and_then(|d| d.presence).and_then(presence_kind),
+        ),
     }
 }
 
@@ -148,15 +146,21 @@ fn group_avatar<A: crate::types::Actions + 'static>(
         .child(ring)
 }
 
+pub(crate) fn status_glyph(presence: Presence) -> (&'static str, Color) {
+    let palette = active_palette();
+    match presence {
+        Presence::Available => ("status_available", rgb(palette.green)),
+        Presence::Away => ("status_away", rgb(palette.amber)),
+        Presence::Busy => ("status_dot", rgb(palette.red)),
+        Presence::DoNotDisturb => ("status_dnd", rgb(palette.red)),
+        Presence::OutOfOffice => ("status_dot", rgb(palette.out_of_office)),
+        Presence::Offline | Presence::Unknown => ("status_offline", rgb(palette.text_muted)),
+    }
+}
+
 fn presence_dot(presence: Presence, avatar_size: f32) -> El {
     let palette = active_palette();
-    let (glyph, color) = match presence {
-        Presence::Available => ("status_available", palette.green),
-        Presence::Away => ("status_away", palette.amber),
-        Presence::Busy => ("status_dot", palette.red),
-        Presence::DoNotDisturb => ("status_dnd", palette.red),
-        Presence::Offline => ("status_offline", palette.text_muted),
-    };
+    let (glyph, color) = status_glyph(presence);
     let outer = presence_size(avatar_size);
     let inner = outer - 2.0 * PRESENCE_RING;
     el().size(outer, outer)
@@ -164,7 +168,7 @@ fn presence_dot(presence: Presence, avatar_size: f32) -> El {
         .fill(rgb(palette.surface))
         .center()
         .absolute(avatar_size - outer, avatar_size - outer)
-        .child(sym(glyph, inner / GLYPH_DISC).color(rgb(color)))
+        .child(sym(glyph, inner / GLYPH_DISC).color(color))
 }
 
 fn presence_size(avatar_size: f32) -> f32 {
@@ -236,6 +240,26 @@ mod tests {
             palette_index("Mara Lindqvist", len)
         );
         assert!(palette_index("Mara Lindqvist", len) < len);
+    }
+
+    #[test]
+    fn activity_uses_the_shared_status_and_localized_label() {
+        let _guard = app_backend::ui_locale::locale_test_lock();
+        app_backend::ui_locale::apply_locale("fr");
+        let p = teams_core::Presence {
+            availability: teams_core::Availability::Busy,
+            activity: Some(teams_core::Activity::InAMeeting),
+        };
+        assert_eq!(presence_kind(p), Some(Presence::Busy));
+        assert_eq!(
+            presence_label(p),
+            app_backend::ui_locale::tr("state.presence.in_meeting")
+        );
+        let away = teams_core::Presence {
+            activity: Some(teams_core::Activity::OutOfOffice),
+            ..p
+        };
+        assert_eq!(presence_kind(away), Some(Presence::OutOfOffice));
     }
 
     #[test]

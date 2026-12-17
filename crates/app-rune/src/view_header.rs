@@ -48,8 +48,11 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
     let subline = if channel.is_some() {
         Some("Posts".to_owned())
     } else if one_on_one {
-        crate::avatar::chat_presence(s.details.get(id))
-            .map(|presence| presence_label(presence).to_owned())
+        s.details
+            .get(id)
+            .and_then(|details| details.presence)
+            .map(crate::avatar::presence_label)
+            .filter(|label| !label.is_empty())
     } else {
         None
     };
@@ -117,16 +120,23 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         .child(title_block)
         .child(
             tab(
-                if channel.is_some() { "Posts" } else { "Chat" },
+                &app_backend::ui_locale::tr(if channel.is_some() {
+                    "conversation.tab.posts"
+                } else {
+                    "conversation.tab.chat"
+                }),
                 !s.shared_open,
             )
             .key("tab-chat")
             .on_press(|s: &mut UiState<A>| s.shared_open = false),
         )
         .child(
-            tab("Shared", s.shared_open)
-                .key("tab-shared")
-                .on_press(|s: &mut UiState<A>| s.shared_open = true),
+            tab(
+                &app_backend::ui_locale::tr("conversation.tab.shared"),
+                s.shared_open,
+            )
+            .key("tab-shared")
+            .on_press(|s: &mut UiState<A>| s.shared_open = true),
         )
         .child(el().grow(1.0));
     if calls {
@@ -481,17 +491,6 @@ fn more_button<A: Actions + 'static>(id: &str) -> El {
     })
 }
 
-fn presence_label(presence: crate::avatar::Presence) -> &'static str {
-    use crate::avatar::Presence;
-    match presence {
-        Presence::Available => "Available",
-        Presence::Away => "Away",
-        Presence::Busy => "Busy",
-        Presence::DoNotDisturb => "Do not disturb",
-        Presence::Offline => "Offline",
-    }
-}
-
 fn search_row<A: Actions + 'static>(s: &UiState<A>) -> El {
     row()
         .key("search-row")
@@ -531,7 +530,11 @@ fn pinned_bar(pinned: &PinnedRow) -> El {
         .fill(c(HOVER))
         .hover(rgb(palette.surface_raised))
         .child(sym("keep", 14.0).color(rgb(palette.accent_text)))
-        .child(text("Pinned").font(ts(12.0, 400.0)).color(c(MUTED)));
+        .child(
+            text(app_backend::ui_locale::tr("conversation.details.pinned"))
+                .font(ts(12.0, 400.0))
+                .color(c(MUTED)),
+        );
     if !pinned.sender.is_empty() {
         bar = bar.child(
             text(pinned.sender.clone())

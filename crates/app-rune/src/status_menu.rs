@@ -4,95 +4,24 @@
 //! `Update::OwnStatus`.
 
 use app_backend::schemes::active_palette;
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Local, Utc};
 use rune::*;
 use state::data::presence_kind_of;
 use state::notify::pause::menu_label as pause_menu_label;
-use state::own_status::{state_summary, work_location_label};
-use teams_core::{ForcedAvailability, ForcedKind, PresenceStatus, StatusNote, WorkLocationKind};
+use state::own_status::{
+    NOTE_DURATIONS, NoteDuration, STATUS_CHOICES, STATUS_DURATIONS, choice_label, clamp_note,
+    duration_target, end_of_day, presence_kind_for, state_summary, with_forced,
+    work_location_label,
+};
+use teams_core::{ForcedAvailability, PresenceStatus, StatusNote, WorkLocationKind};
 
-use crate::avatar::{Presence, person, rgb};
+use crate::avatar::{Presence, person, rgb, status_glyph};
 use crate::icons::sym;
 use crate::types::Actions;
 use crate::ui::{UiState, text, ts};
 
-pub const NOTE_LIMIT: usize = 280;
 const MENU_WIDTH: f32 = 260.0;
 const VIEW_ACCOUNT_URL: &str = "https://myaccount.microsoft.com";
-const CHOICES: [ForcedKind; 6] = [
-    ForcedKind::Available,
-    ForcedKind::Busy,
-    ForcedKind::DoNotDisturb,
-    ForcedKind::BeRightBack,
-    ForcedKind::Away,
-    ForcedKind::Offline,
-];
-const STATUS_SPANS: [Span; 5] = [
-    Span::HalfHour,
-    Span::Hour,
-    Span::TwoHours,
-    Span::Today,
-    Span::Week,
-];
-const NOTE_SPANS: [Span; 5] = [
-    Span::Never,
-    Span::Hour,
-    Span::FourHours,
-    Span::Today,
-    Span::Week,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Span {
-    Never,
-    HalfHour,
-    Hour,
-    TwoHours,
-    FourHours,
-    Today,
-    Week,
-}
-
-impl Span {
-    fn label(self) -> &'static str {
-        match self {
-            Span::Never => "Never",
-            Span::HalfHour => "30 minutes",
-            Span::Hour => "1 hour",
-            Span::TwoHours => "2 hours",
-            Span::FourHours => "4 hours",
-            Span::Today => "Today",
-            Span::Week => "This week",
-        }
-    }
-
-    pub fn expires_at<Z: TimeZone>(self, now: DateTime<Z>) -> Option<DateTime<Utc>> {
-        let after = |span: Duration| Some((now.clone() + span).with_timezone(&Utc));
-        match self {
-            Span::Never => None,
-            Span::HalfHour => after(Duration::minutes(30)),
-            Span::Hour => after(Duration::hours(1)),
-            Span::TwoHours => after(Duration::hours(2)),
-            Span::FourHours => after(Duration::hours(4)),
-            Span::Today => end_of_day(&now, 0),
-            // Saturday night, as the GPUI app counts the week from Sunday.
-            Span::Week => end_of_day(&now, 6 - i64::from(now.weekday().num_days_from_sunday())),
-        }
-    }
-}
-
-fn end_of_day<Z: TimeZone>(now: &DateTime<Z>, days_ahead: i64) -> Option<DateTime<Utc>> {
-    let last = NaiveTime::from_hms_milli_opt(23, 59, 59, 999).unwrap_or(NaiveTime::MIN);
-    let date = now.date_naive() + Duration::days(days_ahead);
-    let local = now
-        .timezone()
-        .from_local_datetime(&date.and_time(last))
-        .latest();
-    Some(local.map_or_else(
-        || (now.clone() + Duration::days(days_ahead + 1)).with_timezone(&Utc),
-        |moment| moment.with_timezone(&Utc),
-    ))
-}
 
 /// A page below the account menu's top level. `Duration` sits under `Status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +46,7 @@ pub struct State {
     pub menu: bool,
     pub dialog: bool,
     pub note: TextEdit,
-    pub note_span: Span,
+    pub note_span: NoteDuration,
     pub show_when_messaged: bool,
 }
 
@@ -131,67 +60,26 @@ impl Default for State {
             menu: false,
             dialog: false,
             note: TextEdit::default(),
-            note_span: Span::Today,
+            note_span: NoteDuration::DEFAULT,
             show_when_messaged: false,
         }
     }
 }
 
-pub fn label(kind: ForcedKind) -> &'static str {
-    match kind {
-        ForcedKind::Available => "Available",
-        ForcedKind::Busy => "Busy",
-        ForcedKind::DoNotDisturb => "Do not disturb",
-        ForcedKind::BeRightBack => "Be right back",
-        ForcedKind::Away => "Appear away",
-        ForcedKind::Offline => "Appear offline",
-    }
-}
-
-fn presence_of_kind(kind: ForcedKind) -> Presence {
-    match kind {
-        ForcedKind::Available => Presence::Available,
-        ForcedKind::Busy => Presence::Busy,
-        ForcedKind::DoNotDisturb => Presence::DoNotDisturb,
-        ForcedKind::BeRightBack | ForcedKind::Away => Presence::Away,
-        ForcedKind::Offline => Presence::Offline,
-    }
-}
-
-/// The dot for a service availability, `None` while unknown.
-pub fn presence_of(availability: teams_core::Availability) -> Option<Presence> {
-    use teams_core::Availability as A;
-    Some(match availability {
-        A::Available => Presence::Available,
-        A::Away => Presence::Away,
-        A::Busy => Presence::Busy,
-        A::DoNotDisturb => Presence::DoNotDisturb,
-        A::Offline => Presence::Offline,
-        A::Unknown => return None,
-    })
+fn presence_of(availability: teams_core::Availability) -> Option<Presence> {
+    let kind = presence_kind_of(availability);
+    (kind != Presence::Unknown).then_some(kind)
 }
 
 fn own_presence(status: &PresenceStatus) -> Option<Presence> {
     match status.forced {
-        Some(forced) => Some(presence_of_kind(forced.kind)),
+        Some(forced) => Some(presence_kind_for(forced.kind)),
         None => presence_of(teams_core::Availability::from_service(&status.availability)),
     }
 }
 
-/// The forced kind a duration applies to: any forced state but Available.
-fn duration_target(status: &PresenceStatus) -> Option<ForcedKind> {
-    status
-        .forced
-        .map(|forced| forced.kind)
-        .filter(|kind| *kind != ForcedKind::Available)
-}
-
 pub(crate) fn set_forced<A: Actions>(s: &mut UiState<A>, forced: Option<ForcedAvailability>) {
-    let status = &mut s.own.status;
-    status.forced = forced;
-    if let Some(forced) = forced {
-        status.availability = forced.kind.code().to_owned();
-    }
+    s.own.status = with_forced(&s.own.status, forced);
     s.actions.set_availability(forced);
     s.own.menu = false;
     s.own.submenu = None;
@@ -208,7 +96,7 @@ fn status_row_label(status: &PresenceStatus) -> String {
 }
 
 fn save_note<A: Actions>(s: &mut UiState<A>) {
-    let text: String = s.own.note.text.trim().chars().take(NOTE_LIMIT).collect();
+    let text: String = clamp_note(s.own.note.text.trim());
     let note = (!text.is_empty()).then(|| StatusNote {
         text,
         show_when_messaged: s.own.show_when_messaged,
@@ -265,17 +153,6 @@ fn item<A: Actions + 'static>(
         row = row.child(sym(name, 14.0).color(color).absolute(10.0, 9.0));
     }
     row
-}
-
-fn status_glyph(presence: Presence) -> (&'static str, Color) {
-    let palette = active_palette();
-    match presence {
-        Presence::Available => ("status_available", rgb(palette.green)),
-        Presence::Away => ("status_away", rgb(palette.amber)),
-        Presence::Busy => ("status_dot", rgb(palette.red)),
-        Presence::DoNotDisturb => ("status_dnd", rgb(palette.red)),
-        Presence::Offline => ("status_offline", rgb(palette.text_muted)),
-    }
 }
 
 fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
@@ -436,15 +313,15 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
         ));
     match page {
         Page::Pause => {
-            for (index, span) in STATUS_SPANS.into_iter().enumerate() {
+            for (index, span) in STATUS_DURATIONS.into_iter().enumerate() {
                 menu = menu.child(item(
                     &format!("pause-for-{index}"),
                     None,
-                    span.label(),
+                    &span.label(),
                     false,
                     move |s: &mut UiState<A>| {
                         s.actions
-                            .set_notification_pause(span.expires_at(Local::now()));
+                            .set_notification_pause(Some(span.expires_at(Local::now())));
                         s.own.menu = false;
                         s.own.submenu = None;
                     },
@@ -484,9 +361,7 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
                     label,
                     s.own.status.work_location.map(|location| location.kind) == Some(kind),
                     move |s: &mut UiState<A>| {
-                        let location = Span::Today
-                            .expires_at(Local::now())
-                            .map(|until| (kind, until));
+                        let location = Some((kind, end_of_day(&Local::now())));
                         s.actions.set_work_location(location);
                         s.own.menu = false;
                         s.own.submenu = None;
@@ -511,12 +386,12 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
         }
         Page::Status => {
             let current = s.own.status.forced.map(|forced| forced.kind);
-            for kind in CHOICES {
-                let (glyph, color) = status_glyph(presence_of_kind(kind));
+            for kind in STATUS_CHOICES {
+                let (glyph, color) = status_glyph(presence_kind_for(kind));
                 menu = menu.child(item(
                     &format!("status-{}", kind.code()),
                     Some((glyph, color)),
-                    label(kind),
+                    &choice_label(kind),
                     current == Some(kind),
                     move |s: &mut UiState<A>| {
                         set_forced(
@@ -558,18 +433,18 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
         }
         Page::Duration => {
             if let Some(kind) = duration_target(&s.own.status) {
-                for (index, span) in STATUS_SPANS.into_iter().enumerate() {
+                for (index, span) in STATUS_DURATIONS.into_iter().enumerate() {
                     menu = menu.child(item(
                         &format!("status-for-{index}"),
                         None,
-                        span.label(),
+                        &span.label(),
                         false,
                         move |s: &mut UiState<A>| {
                             set_forced(
                                 s,
                                 Some(ForcedAvailability {
                                     kind,
-                                    expires_at: span.expires_at(Local::now()),
+                                    expires_at: Some(span.expires_at(Local::now())),
                                 }),
                             );
                         },
@@ -584,10 +459,10 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
 fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
     let palette = active_palette();
     let mut spans = row().gap(6.0);
-    for (index, span) in NOTE_SPANS.into_iter().enumerate() {
+    for (index, span) in NOTE_DURATIONS.into_iter().enumerate() {
         spans = spans.child(crate::controls::chip::<A>(
             &format!("note-span-{index}"),
-            span.label(),
+            &span.label(),
             s.own.note_span == span,
             move |s: &mut UiState<A>| s.own.note_span = span,
         ));
@@ -662,7 +537,7 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
+    use chrono::{FixedOffset, TimeZone};
 
     #[test]
     fn spans_end_on_the_local_calendar() {
@@ -670,18 +545,18 @@ mod tests {
         // Wednesday 14 October 2026, 14:00 local.
         let now = zone.with_ymd_and_hms(2026, 10, 14, 14, 0, 0).unwrap();
         assert_eq!(
-            Span::Hour.expires_at(now),
+            NoteDuration::OneHour.expires_at(now),
             Some(Utc.with_ymd_and_hms(2026, 10, 14, 13, 0, 0).unwrap())
         );
         assert_eq!(
-            Span::Today.expires_at(now).unwrap().date_naive(),
+            NoteDuration::Today.expires_at(now).unwrap().date_naive(),
             chrono::NaiveDate::from_ymd_opt(2026, 10, 14).unwrap()
         );
         assert_eq!(
-            Span::Week.expires_at(now).unwrap().date_naive(),
+            NoteDuration::ThisWeek.expires_at(now).unwrap().date_naive(),
             chrono::NaiveDate::from_ymd_opt(2026, 10, 17).unwrap()
         );
-        assert_eq!(Span::Never.expires_at(now), None);
+        assert_eq!(NoteDuration::Never.expires_at(now), None);
     }
 }
 
@@ -996,7 +871,7 @@ mod runtime_tests {
             time_zone: None,
             availability: None,
             status_message: None,
-            out_of_office: None,
+            out_of_office: Some("  ".into()),
             work_location: None,
         };
         apply(
@@ -1008,6 +883,7 @@ mod runtime_tests {
         );
         assert!(
             rt.find("profile-job").is_some()
+                && rt.find("profile-note").is_some()
                 && rt.find("profile-email").is_some()
                 && rt.find("profile-loading").is_none()
         );

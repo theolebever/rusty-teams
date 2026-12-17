@@ -1,6 +1,7 @@
 //! Keyboard switcher with local conversations and account search suggestions.
 
 use app_backend::schemes::active_palette;
+use app_backend::ui_locale::tr;
 use rune::*;
 use teams_core::substrate_search::{SearchSession, Suggestions, split_highlights};
 
@@ -181,7 +182,10 @@ fn candidates<A: Actions>(s: &UiState<A>) -> Vec<Candidate> {
                     Some(Candidate {
                         title: format!(
                             "{} · {title}",
-                            message.sender_name.as_deref().unwrap_or("Unknown")
+                            message
+                                .sender_name
+                                .clone()
+                                .unwrap_or_else(|| tr("switcher.unknown_sender"))
                         ),
                         subtitle: highlighted.text.replace(['\n', '\r'], " "),
                         highlights: highlighted.hits,
@@ -266,7 +270,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, switcher: &Switcher) -> El {
     let mut group = "";
     if found.is_empty() {
         list = list.child(
-            text("No matches")
+            text(tr("sidebar.filter.no_matches"))
                 .font(ts(13.0, 400.0))
                 .color(tone(p.text_muted))
                 .padding(12.0),
@@ -276,11 +280,14 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, switcher: &Switcher) -> El {
         if group != candidate.group {
             group = candidate.group;
             list = list.child(
-                text(group)
-                    .key(format!("switcher-group-{group}"))
-                    .font(ts(12.0, 600.0))
-                    .color(tone(p.text_muted))
-                    .padding(8.0),
+                text(tr(&format!(
+                    "switcher.group_{}",
+                    group.to_ascii_lowercase()
+                )))
+                .key(format!("switcher-group-{group}"))
+                .font(ts(12.0, 600.0))
+                .color(tone(p.text_muted))
+                .padding(8.0),
             );
         }
         let avatar = match &candidate.target {
@@ -334,7 +341,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, switcher: &Switcher) -> El {
     }
     if let Some(error) = &switcher.error {
         list = list.child(
-            text(format!("Server search unavailable: {error}"))
+            text(format!("{} · {error}", tr("new_chat.search_failed")))
                 .font(ts(12.0, 400.0))
                 .color(tone(p.text_muted))
                 .wrap()
@@ -347,11 +354,8 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, switcher: &Switcher) -> El {
             row().w_full().h(48.0).px(16.0).center_y().child(
                 text_input(&switcher.edit, ts(15.0, 400.0))
                     .key("switcher-input")
-                    .label("Jump to a chat, channel, person or message")
-                    .placeholder(
-                        "Jump to a chat, channel, person or message",
-                        tone(p.text_muted),
-                    )
+                    .label(tr("switcher.placeholder"))
+                    .placeholder(tr("switcher.placeholder"), tone(p.text_muted))
                     .color(tone(p.foreground))
                     .grow(1.0)
                     .on_edit(|s: &mut UiState<A>| {

@@ -1,8 +1,10 @@
 //! Calendar and activity screens backed by the same account data as the main application.
 
 use crate::ui::text;
+use app_backend::ui_locale::tr;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 use rune::*;
+use state::activity::{Filter as ActivityFilter, Kind, server::kind_of};
 use teams_core::{ActivityItem, ActivitySnapshot};
 
 use crate::controls::{Size, Variant};
@@ -35,17 +37,6 @@ pub struct CalendarRow {
     pub dial_in: Option<chatsvc::DialIn>,
     pub thread_id: Option<String>,
     pub response: chatsvc::ResponseType,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ActivityFilter {
-    #[default]
-    All,
-    Mentions,
-    Unread,
-    Replies,
-    Reactions,
-    MissedCalls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -336,12 +327,12 @@ pub(crate) fn button<A: Actions + 'static>(
     )
 }
 
-pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
+pub fn view<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
     match s.screens.screen {
         Screen::Activity => activity(s),
-        Screen::Calendar => calendar(s),
+        Screen::Calendar => calendar(s, width),
         Screen::Calls => crate::calls::view(s),
-        Screen::Settings => crate::settings::view(s),
+        Screen::Settings => crate::settings::view(s, width),
         Screen::Chat => col(),
         Screen::Teams => col()
             .key("teams")
@@ -427,14 +418,14 @@ fn calendar_pane<A: Actions + 'static>(s: &UiState<A>) -> El {
         .padding(12.0)
         .gap(8.0)
         .child(
-            text("Calendar")
+            text(tr("calendar.view.title"))
                 .font(style(18.0, 600.0))
                 .color(color("#242424")),
         )
         .child(crate::calendar_grid::month_grid(s, "mini"))
 }
 
-fn calendar<A: Actions + 'static>(s: &UiState<A>) -> El {
+fn calendar<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
     let view = s.screens.calendar_view;
     let (previous_tip, next_tip) = view.step_tips();
     let (previous_tip, next_tip) = (
@@ -444,7 +435,7 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>) -> El {
     let mut header = row()
         .w_full()
         .min_h(52.0)
-        .wrap()
+        .flex_wrap()
         .py(8.0)
         .px(16.0)
         .gap(8.0)
@@ -452,7 +443,7 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>) -> El {
         .child(header_action::<A>(
             "calendar-today",
             Some("calendar_month"),
-            "Today",
+            &tr("calendar.view.today"),
             false,
             |s, _| {
                 select_date(s, Local::now().date_naive());
@@ -474,7 +465,10 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>) -> El {
         ))
         .child(crate::controls::button::<A>(
             "calendar-date-picker",
-            &format!("{} ▾", s.screens.calendar_date.format("%B %Y")),
+            &format!(
+                "{} ▾",
+                app_backend::format::month_year_label(s.screens.calendar_date)
+            ),
             Variant::Menu,
             Size::Md,
             |s, _| {
@@ -503,21 +497,21 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>) -> El {
             .child(header_action::<A>(
                 "calendar-join-id",
                 Some("#"),
-                "Join with an ID",
+                &tr("calendar.view.join_with_id"),
                 false,
                 |s, _| s.screens.join_id_open = true,
             ))
             .child(header_action::<A>(
                 "calendar-meet-now",
                 Some("videocam"),
-                "Meet now",
+                &tr("calendar.view.meet_now"),
                 false,
                 |s, _| s.actions.meet_now(""),
             ))
             .child(header_action::<A>(
                 "calendar-new-meeting",
                 Some("add"),
-                "New meeting",
+                &tr("calendar.view.new_meeting"),
                 true,
                 |s, tx| {
                     crate::meeting_form::open(s);
@@ -529,7 +523,7 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(calendar_pane(s))
+        .children((width >= 840.0).then(|| calendar_pane(s)))
         .child(if s.screens.calendar_view == CalendarView::Month {
             crate::calendar_grid::month(s)
         } else {
@@ -572,24 +566,24 @@ fn can_respond<A: Actions>(s: &UiState<A>, event: &CalendarRow) -> bool {
 
 const RESPONSES: [(&str, chatsvc::Reply, chatsvc::ResponseType); 3] = [
     (
-        "Accept",
+        "calendar.peek.accept",
         chatsvc::Reply::Accept,
         chatsvc::ResponseType::Accepted,
     ),
     (
-        "Tentative",
+        "calendar.peek.tentative_action",
         chatsvc::Reply::Tentative,
         chatsvc::ResponseType::Tentative,
     ),
     (
-        "Decline",
+        "calendar.peek.decline",
         chatsvc::Reply::Decline,
         chatsvc::ResponseType::Declined,
     ),
 ];
 
 /// The right-click menu of an event, as GPUI's `event_menu`: Join, Copy join info, Chat with
-/// participants, then the responses and the "Send a response" switch.
+/// participants, then the responses and the &tr("rsvp.send_response") switch.
 fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -> El {
     let palette = app_backend::schemes::active_palette();
     let rgb = crate::avatar::rgb;
@@ -607,7 +601,7 @@ fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow)
             let url = url.clone();
             menu = menu.child(item(
                 "calendar-context-join",
-                "Join",
+                &tr("common.join"),
                 Some("videocam"),
                 false,
                 move |s: &mut UiState<A>| join_event(s, &url),
@@ -617,7 +611,7 @@ fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow)
         menu = menu.child(
             item(
                 "calendar-context-copy-info",
-                "Copy join info",
+                &tr("calendar.view.copy_join_info"),
                 Some("link"),
                 false,
                 |_: &mut UiState<A>| {},
@@ -634,7 +628,7 @@ fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow)
         menu = menu.child(
             item(
                 "calendar-context-chat",
-                "Chat with participants",
+                &tr("calendar.view.chat_with_participants"),
                 Some("chat_bubble"),
                 false,
                 |_: &mut UiState<A>| {},
@@ -649,8 +643,8 @@ fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow)
         for (label, reply, response) in RESPONSES {
             let (id, uid) = (event.id.clone(), event.ical_uid.clone());
             menu = menu.child(item(
-                &format!("calendar-context-{label}"),
-                label,
+                &format!("calendar-context-{reply:?}"),
+                &tr(label),
                 (event.response == response).then_some("check"),
                 event.response == response,
                 move |s: &mut UiState<A>| {
@@ -664,7 +658,7 @@ fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow)
             .child(el().w_full().h(1.0).fill(rgb(palette.border)))
             .child(item(
                 "calendar-context-send-response",
-                "Send a response",
+                &tr("rsvp.send_response"),
                 s.screens.send_response.then_some("check"),
                 s.screens.send_response,
                 |s: &mut UiState<A>| {
@@ -708,7 +702,7 @@ fn calendar_details<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -
     }
     if event.all_day {
         details = details.child(
-            text("All day")
+            text(tr("calendar.peek.all_day"))
                 .key("calendar-detail-all-day")
                 .font(style(13.0, 400.0))
                 .color(color("#616161")),
@@ -727,14 +721,16 @@ fn calendar_details<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -
         && !event.cancelled
     {
         let url = url.clone();
-        details = details.child(button::<A>("Join", "calendar-join", move |s, _| {
-            join_event(s, &url)
-        }));
+        details = details.child(button::<A>(
+            &tr("common.join"),
+            "calendar-join",
+            move |s, _| join_event(s, &url),
+        ));
     }
     if let Some(url) = &event.join_url {
         let info = chatsvc::join_info_text(url, event.dial_in.as_ref());
         details = details.child(button::<A>(
-            "Copy join info",
+            &tr("calendar.view.copy_join_info"),
             "calendar-copy-info",
             move |s, tx| {
                 tx.copy(info.clone());
@@ -745,7 +741,7 @@ fn calendar_details<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -
     if let Some(thread) = &event.thread_id {
         let thread = thread.clone();
         details = details.child(button::<A>(
-            "Chat with participants",
+            &tr("calendar.view.chat_with_participants"),
             "calendar-chat",
             move |s, tx| open_event_chat(s, &thread, tx),
         ));
@@ -754,7 +750,7 @@ fn calendar_details<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -
         let send_response = s.screens.send_response;
         details = details.child(crate::controls::button::<A>(
             "calendar-send-response",
-            "Send a response",
+            &tr("rsvp.send_response"),
             if send_response {
                 crate::controls::Variant::Primary
             } else {
@@ -763,14 +759,14 @@ fn calendar_details<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -
             crate::controls::Size::Md,
             |s, _| s.screens.send_response = !s.screens.send_response,
         ));
-        let mut choices = row().gap(8.0);
+        let mut choices = row().w_full().flex_wrap().gap(8.0);
         for (label, reply, response) in RESPONSES {
             let id = event.id.clone();
             let uid = event.ical_uid.clone();
-            let key = format!("calendar-rsvp-{label}");
+            let key = format!("calendar-rsvp-{reply:?}");
             choices = choices.child(crate::controls::radio_item::<A>(
                 &key,
-                label,
+                &tr(label),
                 event.response == response,
                 move |s| {
                     s.actions
@@ -780,10 +776,14 @@ fn calendar_details<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -
         }
         details = details.child(choices);
     }
-    details = details.child(button::<A>("Close", "calendar-close", |s, _| {
-        s.screens.selected_event = None;
-        s.screens.event_menu = None;
-    }));
+    details = details.child(button::<A>(
+        &tr("common.close"),
+        "calendar-close",
+        |s, _| {
+            s.screens.selected_event = None;
+            s.screens.event_menu = None;
+        },
+    ));
     details
 }
 
@@ -795,23 +795,10 @@ fn matches_filter(
     match filter {
         ActivityFilter::All => true,
         ActivityFilter::Unread => !snapshot.is_read(item),
-        ActivityFilter::Replies => matches!(
-            item.activity_type.as_str(),
-            "reply" | "replyToReply" | "replyInChat" | "communityReply" | "communityReplyToReply"
-        ),
-        ActivityFilter::Reactions => matches!(
-            item.activity_type.as_str(),
-            "reaction"
-                | "reactionInChat"
-                | "like"
-                | "likeInChat"
-                | "reactionInCommunity"
-                | "reactionInSubCommunity"
-        ),
-        ActivityFilter::MissedCalls => {
-            item.activity_type == "call" && item.activity_subtype == "missedCall"
-        }
-        ActivityFilter::Mentions => crate::quick_views::is_mention(&item.activity_type),
+        ActivityFilter::Replies => kind_of(item) == Kind::Reply,
+        ActivityFilter::Reactions => kind_of(item) == Kind::Reaction,
+        ActivityFilter::MissedCalls => kind_of(item) == Kind::MissedCall,
+        ActivityFilter::Mentions => kind_of(item) == Kind::Mention,
     }
 }
 
@@ -820,7 +807,7 @@ fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
     use crate::icons::sym;
     let palette = app_backend::schemes::active_palette();
     let mut header = row().w_full().h(56.0).px(20.0).gap(8.0).center_y().child(
-        text("Activity")
+        text(tr("rail.activity"))
             .font(style(18.0, 600.0))
             .color(rgb(palette.foreground))
             .grow(1.0),
@@ -832,22 +819,16 @@ fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .size(32.0, 32.0)
                 .center()
                 .radius(4.0)
-                .label("Mark all as read")
+                .label(tr("sidebar.mark_all_read"))
                 .hover(rgb(palette.row_hover))
                 .on_press(|s: &mut UiState<A>| s.actions.mark_all_activity_read())
                 .child(sym("done_all", 20.0).color(rgb(palette.text_muted))),
         );
     }
-    let mut filters = row().w_full().px(16.0).gap(6.0).pb(12.0).wrap();
-    for (label, filter) in [
-        ("All", ActivityFilter::All),
-        ("Unread", ActivityFilter::Unread),
-        ("@Mentions", ActivityFilter::Mentions),
-        ("Replies", ActivityFilter::Replies),
-        ("Reactions", ActivityFilter::Reactions),
-        ("Missed calls", ActivityFilter::MissedCalls),
-    ] {
+    let mut filters = row().w_full().px(16.0).gap(6.0).pb(12.0).flex_wrap();
+    for filter in ActivityFilter::ALL {
         let selected = s.screens.filter == filter;
+        let label = filter.label();
         filters = filters.child(
             row()
                 .key(format!("activity-filter-{label}"))
@@ -866,7 +847,7 @@ fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
                 } else {
                     palette.row_hover
                 }))
-                .label(label)
+                .label(label.clone())
                 .checked(selected)
                 .on_press(move |s: &mut UiState<A>| s.screens.filter = filter)
                 .child(
@@ -896,7 +877,7 @@ fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
                     .key("activity-search")
                     .grow(1.0)
                     .min_w(0.0)
-                    .placeholder("Find in activity", rgb(palette.text_muted))
+                    .placeholder(tr("rune.activity_search"), rgb(palette.text_muted))
                     .color(rgb(palette.foreground))
                     .on_edit(|s: &mut UiState<A>| &mut s.screens.activity_search),
             ),
@@ -930,9 +911,9 @@ fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
         if previous_day != Some(day) {
             let today = Local::now().date_naive();
             let label = if day == today {
-                "Today".into()
+                tr("regional.today")
             } else if day == today - Duration::days(1) {
-                "Yesterday".into()
+                tr("regional.yesterday")
             } else {
                 at.format("%d %b").to_string()
             };
@@ -1050,8 +1031,8 @@ fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
                     .size(28.0, 28.0)
                     .center()
                     .radius(4.0)
-                    .label("Mark as read")
-                    .help("Mark as read")
+                    .label(tr("activity.mark_read"))
+                    .help(tr("activity.mark_read"))
                     .hover(rgb(palette.row_hover))
                     .on_press(move |s: &mut UiState<A>| s.actions.mark_activity_read(&read_id))
                     .child(sym("done_all", 16.0).color(rgb(palette.text_muted))),
@@ -1141,24 +1122,25 @@ fn activity_headline(item: &ActivityItem) -> (String, &'static str) {
     } else {
         &item.source_user_name
     };
-    match item.activity_type.as_str() {
-        kind if crate::quick_views::is_mention(kind) => {
-            (format!("{actor} mentioned you"), "alternate_email")
-        }
-        "reply" | "replyToReply" | "replyInChat" | "communityReply" | "communityReplyToReply" => {
-            (format!("{actor} replied"), "reply")
-        }
-        "reaction"
-        | "reactionInChat"
-        | "like"
-        | "likeInChat"
-        | "reactionInCommunity"
-        | "reactionInSubCommunity" => (format!("{actor} reacted to your message"), "thumb_up"),
-        "call" if item.activity_subtype == "missedCall" => {
-            (format!("Missed call from {actor}"), "call")
-        }
-        "call" | "voicemail" | "callOrMeetup" => (actor.to_owned(), "call"),
-        "teamMembershipChange" => (format!("{actor} updated your team membership"), "group"),
+    match kind_of(item) {
+        Kind::Mention => (
+            app_backend::ui_locale::tr_with("activity.mentioned_you", &[("names", actor)]),
+            "alternate_email",
+        ),
+        Kind::Reply => (
+            app_backend::ui_locale::tr_with("activity.replied", &[("names", actor)]),
+            "reply",
+        ),
+        Kind::Reaction => (
+            app_backend::ui_locale::tr_with("activity.reacted", &[("names", actor)]),
+            "thumb_up",
+        ),
+        Kind::MissedCall => (
+            app_backend::ui_locale::tr_with("activity.missed_call_from", &[("actor", actor)]),
+            "call",
+        ),
+        Kind::Call => (actor.to_owned(), "call"),
+        Kind::Team => (format!("{actor} updated your team membership"), "group"),
         _ => (actor.to_owned(), "notifications"),
     }
 }
@@ -1266,27 +1248,35 @@ pub fn overlays<A: Actions + 'static>(s: &UiState<A>) -> Vec<El> {
             .radius(8.0)
             .fill(color("#FFFFFF"))
             .role("dialog")
-            .label("Join with an ID")
+            .label(tr("calendar.view.join_with_id"))
             .modal(true, |s: &mut UiState<A>| s.screens.join_id_open = false)
             .child(
-                text("Join with an ID")
+                text(tr("calendar.view.join_with_id"))
                     .font(style(18.0, 600.0))
                     .color(color("#242424")),
             )
             .child(
-                input(&s.screens.meeting_id, "meeting-id", "Meeting ID")
-                    .on_edit(|s: &mut UiState<A>| &mut s.screens.meeting_id),
+                input(
+                    &s.screens.meeting_id,
+                    "meeting-id",
+                    &tr("calls.join_dialog.meeting_id"),
+                )
+                .on_edit(|s: &mut UiState<A>| &mut s.screens.meeting_id),
             )
             .child(
-                input(&s.screens.meeting_passcode, "meeting-passcode", "Passcode")
-                    .on_edit(|s: &mut UiState<A>| &mut s.screens.meeting_passcode),
+                input(
+                    &s.screens.meeting_passcode,
+                    "meeting-passcode",
+                    &tr("calls.join_dialog.passcode"),
+                )
+                .on_edit(|s: &mut UiState<A>| &mut s.screens.meeting_passcode),
             )
             .child(
                 row()
                     .gap(8.0)
                     .justify_end()
                     .child(button(
-                        "Cancel",
+                        &tr("common.cancel"),
                         "join-id-cancel",
                         |s: &mut UiState<A>, _| s.screens.join_id_open = false,
                     ))
@@ -1405,6 +1395,54 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn narrow_calendar_and_activity_actions_stay_inside_their_panes() {
+        let mut rt = calendar_runtime();
+        for width in [560.0, 760.0, 900.0] {
+            rt.set_viewport((width, 600.0), 1.0);
+            rt.frame(0.0);
+            rt.frame(0.0);
+            let elements = rt.elements();
+            for key in [
+                "calendar-join-id",
+                "calendar-meet-now",
+                "calendar-new-meeting",
+            ] {
+                let [x, _, w, _] = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+                    .rect;
+                assert!(
+                    x + w <= width + 1.0,
+                    "{key} extends to {} at {width}",
+                    x + w
+                );
+            }
+            assert_eq!(rt.find("calendar-pane").is_some(), width >= 840.0);
+        }
+        rt.update(|s, tx| navigate_tab(s, Screen::Activity, tx));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let [left, _, width, _] = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("activity"))
+            .unwrap()
+            .rect;
+        let filters: Vec<_> = elements
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("activity-filter-"))
+            })
+            .collect();
+        assert_eq!(filters.len(), 6);
+        for filter in filters {
+            assert!(filter.rect[0] + filter.rect[2] <= left + width + 1.0);
+        }
     }
 
     #[test]

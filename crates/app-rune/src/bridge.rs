@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use app_backend::backend::{BackendEvent, ConnectionState, Engine};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use scraper::{Html, Node};
+use state::data;
 use store::{ChatRecord, MessageRecord, SidebarTeam, Store};
 use teams_core::CoreEvent;
 use tokio::sync::{mpsc as tokio_mpsc, watch};
@@ -187,8 +188,8 @@ impl Shared {
         });
     }
 
-    /// Publishes the chat list. False when the sidebar could not be read (the error is the status).
-    fn publish_chats(&self, engine: &Engine) -> bool {
+    /// Publishes the chat list and returns the direct contacts shown in it.
+    fn publish_chats(&self, engine: &Engine) -> Vec<String> {
         match engine.sidebar() {
             Ok(sidebar) => {
                 let teams = sidebar
@@ -242,7 +243,7 @@ impl Shared {
                 let pictures = sidebar
                     .chats
                     .iter()
-                    .filter(|chat| chat.kind != "oneOnOne")
+                    .filter(|chat| !data::is_one_on_one(chat))
                     .filter_map(|chat| {
                         chat.picture_url
                             .as_deref()
@@ -259,20 +260,12 @@ impl Shared {
                         .collect(),
                 );
                 self.warm_recent(&sidebar.chats);
+                let mut contacts = Vec::new();
                 let details = sidebar
                     .chats
                     .iter()
                     .map(|chat| {
-                        let one_on_one = chat.kind == "oneOnOne";
-                        let presence = one_on_one
-                            .then(|| {
-                                chat.members
-                                    .iter()
-                                    .filter_map(|member| member.user_id.as_deref())
-                                    .find(|id| *id != me)
-                                    .and_then(|id| engine.presence(id))
-                            })
-                            .flatten();
+                        let one_on_one = data::is_one_on_one(chat);
                         let avatar_id = if one_on_one {
                             chat.members
                                 .iter()
@@ -284,6 +277,13 @@ impl Shared {
                                 .as_deref()
                                 .map(teams_core::chat_picture_key)
                         };
+                        let presence = avatar_id
+                            .as_deref()
+                            .filter(|id| one_on_one && !store::is_bot_id(id))
+                            .and_then(|id| {
+                                contacts.push(id.to_owned());
+                                engine.presence(id)
+                            });
                         let group = if one_on_one {
                             vec![]
                         } else {
@@ -325,11 +325,11 @@ impl Shared {
                     more: engine.has_older_chats(),
                     loading: engine.is_loading_older_chats(),
                 });
-                true
+                contacts
             }
             Err(error) => {
                 self.publish(Update::Status(format!("Chats unavailable: {error}")));
-                false
+                Vec::new()
             }
         }
     }
@@ -519,6 +519,8 @@ impl Bridge {
         let database = database.unwrap_or_else(|| data_path(DATABASE_FILE));
         let folder = accounts::account_folder(&database);
         let store = Arc::new(open_store(&database));
+        use app_backend::ui_locale::{apply_locale, effective_locale, load};
+        apply_locale(effective_locale(load(&store)));
         let transport = endpoint.map_or_else(
             || transport(&database, no_sso),
             |endpoint| {
@@ -1194,10 +1196,7 @@ impl Actions for Bridge {
             Ok(()) => {
                 self.shared.publish(Update::FollowedPresence(followed));
                 if follow && let Some(engine) = self.shared.engine() {
-                    let id = user_id.to_owned();
-                    app_backend::runtime::handle().spawn(async move {
-                        watch_presence(&engine, &[id]).await;
-                    });
+                    request_presence(&engine, vec![user_id.to_owned()]);
                 }
             }
             Err(error) => self.shared.publish(Update::Status(format!(
@@ -2516,8 +2515,7 @@ impl Actions for Bridge {
                         .filter(|member| !member.is_bot())
                         .filter_map(|member| member.user_id.clone())
                         .collect();
-                    watch_presence(&engine, &ids).await;
-
+                    request_presence(&engine, ids);
                     shared.publish_chats(&engine);
                 }
             });
@@ -2889,13 +2887,8 @@ fn recent_chat_ids(chats: &[ChatRecord], count: usize) -> Vec<String> {
 
 async fn one_on_one(engine: &Engine, user_id: &str) -> Result<String, String> {
     if let Ok(sidebar) = engine.sidebar()
-        && let Some(chat) = sidebar.chats.iter().find(|chat| {
-            chat.kind == "oneOnOne"
-                && chat
-                    .members
-                    .iter()
-                    .any(|m| m.user_id.as_deref() == Some(user_id))
-        })
+        && let Some(chat) =
+            data::existing_one_on_one(&sidebar.chats, data::me(engine.store()).as_ref(), user_id)
     {
         return Ok(chat.id.clone());
     }
@@ -2905,8 +2898,30 @@ async fn one_on_one(engine: &Engine, user_id: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+fn sidebar_presence(
+    directory: &mut data::Directory,
+    contacts: Vec<String>,
+    live: bool,
+) -> Vec<String> {
+    let now = std::time::Instant::now();
+    let wanted = directory.stale_presence(contacts, now, live);
+    directory.mark_presence_requested(&wanted, now);
+    wanted
+}
+
 async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<BackendEvent>) {
     let mut notifications = crate::notifications::Notifications::new();
+    let mut directory = data::Directory::default();
+    let mut live = false;
+    let mut refresh_sidebar = |engine: &Arc<Engine>, live| {
+        let mut contacts = shared.publish_chats(engine);
+        contacts.extend(
+            state::presence_follow::load_followed(engine.store())
+                .into_iter()
+                .map(|p| p.user_id),
+        );
+        request_presence(engine, sidebar_presence(&mut directory, contacts, live));
+    };
     let mut urgent_tick = tokio::time::interval(std::time::Duration::from_secs(10));
     urgent_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -2921,7 +2936,10 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
             }
         };
         match event {
-            BackendEvent::Live(state) => shared.publish(Update::Live(state)),
+            BackendEvent::Live(state) => {
+                live = state == app_backend::backend::LiveState::Live;
+                shared.publish(Update::Live(state));
+            }
             BackendEvent::LiveRetry(retry) => {
                 *shared
                     .live_retry
@@ -2945,7 +2963,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                 if state == ConnectionState::Online
                     && let Some(engine) = shared.engine()
                 {
-                    shared.publish_chats(&engine);
+                    refresh_sidebar(&engine, live);
                     refresh_me(&shared, &engine);
                     remember_account(&shared);
                 }
@@ -2963,7 +2981,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                 // The engine exists only after a session, and its cached chats are shown now.
                 // The backend's own Online comes after its first sidebar refresh (and folders),
                 // so set it here; later Connection events, sent after this one, still override it.
-                shared.publish_chats(&engine);
+                refresh_sidebar(&engine, live);
                 refresh_me(&shared, &engine);
                 let pending = shared
                     .open
@@ -2994,23 +3012,6 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                 shared.publish(Update::FollowedPresence(
                     state::presence_follow::load_followed(engine.store()),
                 ));
-                app_backend::runtime::handle().spawn(async move {
-                    if let Ok(sidebar) = engine.sidebar() {
-                        let mut ids: Vec<_> = sidebar
-                            .chats
-                            .iter()
-                            .flat_map(|c| &c.members)
-                            .filter(|m| !m.is_bot())
-                            .filter_map(|m| m.user_id.clone())
-                            .collect();
-                        ids.extend(
-                            state::presence_follow::load_followed(engine.store())
-                                .into_iter()
-                                .map(|person| person.user_id),
-                        );
-                        watch_presence(&engine, &ids).await;
-                    }
-                });
             }
             BackendEvent::Calls(calls) => {
                 shared.call_control.set_launcher(calls.clone());
@@ -3053,7 +3054,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                         }
                     }
                     CoreEvent::SidebarChanged | CoreEvent::FoldersChanged => {
-                        shared.publish_chats(&engine);
+                        refresh_sidebar(&engine, live);
                     }
                     CoreEvent::PresenceChanged => {
                         notifications.presence_changed(&engine);
@@ -3106,17 +3107,19 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
     }
 }
 
-/// Subscribes to and reads the presence of `ids`. As GPUI, a failure goes to diagnostics, not
-/// to a status toast that would repeat on every chat open.
-async fn watch_presence(engine: &Engine, ids: &[String]) {
-    if let Err(error) = engine.watch_presence(ids).await {
-        app_backend::diagnostics::record(format!(
-            "Rune: presence subscription unavailable: {error}"
-        ));
+fn request_presence(engine: &Arc<Engine>, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
     }
-    if let Err(error) = engine.refresh_presence(ids).await {
-        app_backend::diagnostics::record(format!("Rune: presence unavailable: {error}"));
-    }
+    let watch = data::watch_presence(engine, ids.clone());
+    let refresh = data::refresh_presence(engine, ids);
+    app_backend::runtime::handle().spawn(async move {
+        for result in [refresh.await, watch.await] {
+            if let Ok(Err(error)) = result {
+                app_backend::diagnostics::record(format!("Rune: presence unavailable: {error}"));
+            }
+        }
+    });
 }
 
 async fn refresh_pins(shared: &Shared, engine: &Engine, id: &str) {
@@ -3472,6 +3475,21 @@ mod tests {
             last_message_at: at,
             ..ChatRecord::default()
         }
+    }
+
+    #[test]
+    fn synced_contacts_are_requested_even_after_the_cached_sidebar() {
+        let mut directory = data::Directory::default();
+        assert_eq!(
+            sidebar_presence(&mut directory, vec!["ada".into()], false),
+            ["ada"]
+        );
+        let synced = vec!["ada".into(), "bo".into(), "bo".into()];
+        assert_eq!(
+            sidebar_presence(&mut directory, synced.clone(), true),
+            ["bo"]
+        );
+        assert!(sidebar_presence(&mut directory, synced, true).is_empty());
     }
 
     #[test]

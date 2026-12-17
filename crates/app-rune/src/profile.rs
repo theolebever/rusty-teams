@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use app_backend::schemes::active_palette;
 use chrono::Utc;
 use rune::*;
+use state::profile_model::{self, ContactKind};
 use teams_core::PersonProfile;
 
 use crate::avatar::{person, rgb};
 use crate::screens::{self, Screen};
-use crate::status_menu::presence_of;
 use crate::types::Actions;
 use crate::ui::{UiState, text, ts};
 
@@ -100,18 +100,6 @@ pub fn link<A: Actions + 'static>(
         .child(target)
 }
 
-fn availability_label(availability: teams_core::Availability) -> &'static str {
-    use teams_core::Availability as A;
-    match availability {
-        A::Available => "Available",
-        A::Away => "Away",
-        A::Busy => "Busy",
-        A::DoNotDisturb => "Do not disturb",
-        A::Offline => "Offline",
-        A::Unknown => "",
-    }
-}
-
 /// The other person of a 1:1 chat: its details carry their id as the avatar and no group faces.
 pub fn direct_user<'a, A: Actions>(s: &'a UiState<A>, chat_id: &str) -> Option<&'a str> {
     let details = s.details.get(chat_id)?;
@@ -159,9 +147,17 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     let title = profile
         .and_then(|p| p.display_name.clone())
         .unwrap_or_else(|| name.clone());
-    let availability = profile.and_then(|p| p.availability);
+    let status = direct_chat(s, user_id)
+        .and_then(|id| s.details.get(&id)?.presence)
+        .filter(|p| crate::avatar::presence_kind(*p).is_some())
+        .or_else(|| {
+            Some(teams_core::Presence {
+                availability: profile?.availability?,
+                activity: None,
+            })
+        });
     let is_me = s.own.me.as_ref().is_some_and(|me| &me.user_id == user_id);
-    let presence = availability.and_then(presence_of);
+    let presence = status.and_then(crate::avatar::presence_kind);
 
     let mut lines = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(title.clone())
@@ -182,21 +178,13 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 .wrap(),
         );
     }
-    let local = profile
-        .and_then(|p| p.time_zone.as_deref())
-        .and_then(|zone| teams_core::local_time(zone, Utc::now()))
-        .map(|time| time.format("%H:%M").to_string());
-    let status_line = match (
-        availability
-            .map(availability_label)
-            .filter(|label| !label.is_empty()),
-        local,
-    ) {
-        (Some(label), Some(time)) => format!("{label} - {time} local time"),
-        (Some(label), None) => label.to_owned(),
-        (None, Some(time)) => format!("{time} local time"),
-        (None, None) => String::new(),
-    };
+    let local = profile.and_then(|p| profile_model::local_time_label(p, Utc::now()));
+    let status_line = profile_model::status_line(
+        &status
+            .map(crate::avatar::presence_label)
+            .unwrap_or_default(),
+        local.as_deref(),
+    );
     if !status_line.is_empty() {
         lines = lines.child(
             text(status_line)
@@ -235,19 +223,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 .child(lines),
         );
 
-    let note = profile.and_then(|p| {
-        p.out_of_office
-            .as_ref()
-            .map(|text| {
-                if text.trim().is_empty() {
-                    "Out of office".to_owned()
-                } else {
-                    text.clone()
-                }
-            })
-            .or_else(|| p.status_message.clone())
-    });
-    if let Some(note) = note {
+    if let Some(note) = profile.and_then(profile_model::status_box) {
         card = card.child(
             row()
                 .key("profile-note")
@@ -256,7 +232,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 .radius(8.0)
                 .fill(rgb(palette.surface))
                 .child(
-                    text(note)
+                    text(note.text)
                         .font(ts(13.0, 400.0))
                         .color(rgb(palette.text_soft))
                         .wrap(),
@@ -264,9 +240,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         );
     }
 
-    let email = profile
-        .and_then(|p| p.email.clone())
-        .filter(|email| !email.trim().is_empty());
+    let contacts = profile.map(profile_model::contact_rows).unwrap_or_default();
     let mut actions = row().w_full().gap(8.0).wrap();
     if !is_me {
         let (follow_id, follow_name) = (user_id.clone(), title.clone());
@@ -320,8 +294,9 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 },
             ));
     }
-    if let Some(address) = email.clone() {
-        let copied = address.clone();
+    if let Some(email) = contacts.iter().find(|row| row.kind == ContactKind::Email) {
+        let address = profile_model::mailto_url(&email.value);
+        let copied = email.value.clone();
         actions = actions
             .child(crate::controls::button::<A>(
                 "profile-email",
@@ -329,7 +304,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 crate::controls::Variant::Secondary,
                 crate::controls::Size::Md,
                 move |s: &mut UiState<A>, tx| {
-                    if let Err(error) = tx.open_url(&format!("mailto:{address}")) {
+                    if let Err(error) = tx.open_url(&address) {
                         s.toast.show(error.to_string());
                     }
                     s.profile.open = None;
@@ -370,23 +345,13 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         Some(Entry::Ready(_)) => {}
     }
     if let Some(p) = profile {
-        if let Some(email) = &email {
-            card = card.child(field("Email", email));
-        }
-        for phone in p
-            .work_phones
-            .iter()
-            .chain(&p.mobile_phone)
-            .filter(|phone| !phone.trim().is_empty())
-        {
-            card = card.child(field("Phone", phone));
-        }
-        if let Some(office) = p
-            .office_location
-            .as_deref()
-            .filter(|office| !office.trim().is_empty())
-        {
-            card = card.child(field("Office", office));
+        for contact in contacts {
+            let label = match contact.kind {
+                ContactKind::Email => "Email",
+                ContactKind::WorkPhone | ContactKind::MobilePhone => "Phone",
+                ContactKind::Office => "Office",
+            };
+            card = card.child(field(label, &contact.value));
         }
         if let Some(manager) = &p.manager {
             let (id, name) = (

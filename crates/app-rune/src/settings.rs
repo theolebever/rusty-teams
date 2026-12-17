@@ -142,16 +142,16 @@ impl Section {
         Self::About,
     ];
 
-    fn label(self) -> &'static str {
+    fn label_key(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Notifications => "Notifications and activity",
-            Self::Appearance => "Appearance and accessibility",
-            Self::Chats => "Chats and channels",
-            Self::Devices => "Devices",
-            Self::Calls => "Calls",
-            Self::Agents => "Agents",
-            Self::About => "About",
+            Self::General => "settings.nav.general",
+            Self::Notifications => "settings.nav.notifications",
+            Self::Appearance => "settings.nav.appearance",
+            Self::Chats => "settings.nav.chats",
+            Self::Devices => "settings.nav.devices",
+            Self::Calls => "settings.nav.calls",
+            Self::Agents => "settings.nav.agents",
+            Self::About => "settings.nav.about",
         }
     }
 
@@ -163,12 +163,12 @@ impl Section {
                 BACKGROUND,
                 SHOW_IN_TRAY,
                 CLOSE_TO_TRAY,
-                "Up arrow in compose box",
-                "Edit last message",
-                "Navigate to messages",
-                "Stay in compose",
-                "Translation",
-                "Language",
+                "settings.general.up_arrow",
+                "settings.account.up_edit",
+                "settings.account.up_navigate",
+                "settings.account.up_stay",
+                "settings.caption.translation",
+                "settings.caption.language",
             ],
             Self::Notifications => &[
                 PREVIEW,
@@ -179,63 +179,73 @@ impl Section {
                 BUSY_SOUND,
                 HIDE_IN_CALLS,
             ],
-            Self::Appearance => &["Theme", "Color scheme"],
+            Self::Appearance => &[
+                "settings.appearance.theme",
+                "settings.appearance.color_scheme",
+            ],
             Self::Chats => &[
                 RECEIPTS,
                 ENTER,
                 REACTIONS,
                 SKIN_TONE,
-                "Message density",
-                "Compact",
-                "Comfy",
-                "Show message actions on right click",
+                "settings.chats.density",
+                "settings.account.density_compact",
+                "settings.account.density_comfy",
+                "settings.chats.message_actions",
                 "Muted items",
             ],
             Self::Devices => &[
                 "Speaker",
                 "Microphone",
-                "Camera",
+                "settings.caption.camera",
                 "Mirror my video",
-                "Auto framing",
+                "settings.devices.auto_framing",
                 "Adjust brightness",
                 "Soft focus",
             ],
             Self::Calls => &[
-                "Ringtones",
+                "settings.caption.ringtones",
                 "Forwarded calls",
                 "Delegated calls",
                 "Call queue",
             ],
             Self::Agents => &["Agent", "Action", "Resume interrupted runs"],
-            Self::About => &["Version", "Build"],
+            Self::About => &["settings.help.version", "settings.about.build"],
         }
     }
 
     fn matches(self, query: &str) -> bool {
         let query = query.trim().to_lowercase();
         query.is_empty()
-            || std::iter::once(self.label())
+            || std::iter::once(self.label_key())
                 .chain(self.terms().iter().copied())
-                .any(|term| term.to_lowercase().contains(&query))
+                .any(|term| {
+                    (if term.contains('.') {
+                        tr(term)
+                    } else {
+                        term.to_string()
+                    })
+                    .to_lowercase()
+                    .contains(&query)
+                })
     }
 }
 
-const AUTO_START: &str = "Auto-start Teams";
-const BACKGROUND: &str = "Open application in background";
-const CLOSE_TO_TRAY: &str = "On close, keep the application running";
-const SHOW_IN_TRAY: &str = "Show icon in the tray";
-const PREVIEW: &str = "Show message preview";
-const FLASH: &str = "Flash taskbar when notifications are received";
-const SOUND: &str = "Play sounds with notifications";
-const URGENT: &str = "Play sounds with urgent and priority contact notifications";
-const CALL_SOUND: &str =
-    "Play sounds with incoming calls, requests to join, and meeting start notifications";
-const BUSY_SOUND: &str = "Play sounds when I'm busy or in a meeting";
-const HIDE_IN_CALLS: &str = "Hide notifications during calls and meetings";
-const RECEIPTS: &str = "Read receipts";
-const ENTER: &str = "When writing a message, press Enter to";
-const REACTIONS: &str = "Default reactions";
-const SKIN_TONE: &str = "Skin tone";
+const AUTO_START: &str = "settings.general.auto_start";
+const BACKGROUND: &str = "settings.general.open_in_background";
+const CLOSE_TO_TRAY: &str = "settings.general.close_to_tray";
+const SHOW_IN_TRAY: &str = "settings.general.show_in_tray";
+const PREVIEW: &str = "settings.notifications.show_preview";
+const FLASH: &str = "settings.notifications.flash_taskbar";
+const SOUND: &str = "settings.notifications.play_sounds";
+const URGENT: &str = "settings.notifications.urgent_sounds";
+const CALL_SOUND: &str = "settings.notifications.call_sounds";
+const BUSY_SOUND: &str = "settings.notifications.busy_sounds";
+const HIDE_IN_CALLS: &str = "settings.notifications.hide_in_calls";
+const RECEIPTS: &str = "settings.chats.read_receipts";
+const ENTER: &str = "settings.chats.enter_to";
+const REACTIONS: &str = "rune.reactions";
+const SKIN_TONE: &str = "rune.skin_tone";
 /// Reactions offered for the quick bar; Teams keeps up to `DEFAULT_REACTION_SLOTS`.
 const REACTION_CHOICES: [&str; 8] = [
     "like",
@@ -309,6 +319,7 @@ fn sentence_case(label: &str) -> String {
 /// The muted help line under a setting row.
 fn detail(help: &str) -> El {
     text(help.to_owned())
+        .wrap()
         .font(ts(12.0, 400.0))
         .color(color("#616161"))
         .px(12.0)
@@ -339,17 +350,23 @@ pub(crate) fn choice<A: Actions + 'static>(
     controls::radio_item(&key, label, selected, press)
 }
 
-pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
+pub fn view<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
+    let available = width - crate::view_chrome::RAIL_WIDTH;
+    let nav_width = (available * 0.32).clamp(144.0, 260.0);
+    let pane_width = (available - nav_width).clamp(0.0, 720.0);
     let query = s.settings.search.text.clone();
     let mut nav = col()
         .key("settings-nav")
-        .w(260.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .w(nav_width)
         .h_full()
         .padding(12.0)
         .gap(2.0)
         .fill(color("#F5F5F5"))
         .child(
-            text("Settings")
+            text(tr("common.settings"))
                 .font(ts(20.0, 600.0))
                 .color(color("#242424"))
                 .px(12.0)
@@ -358,8 +375,15 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
         .child(
             text_input(&s.settings.search, ts(14.0, 400.0))
                 .key("settings-search")
-                .label("Search settings")
-                .placeholder("Search settings", color("#616161"))
+                .label(tr("settings.search_placeholder"))
+                .placeholder(
+                    tr(if nav_width < 230.0 {
+                        "common.search"
+                    } else {
+                        "settings.search_placeholder"
+                    }),
+                    color("#616161"),
+                )
                 .color(color("#242424"))
                 .w_full()
                 .on_edit(|s: &mut UiState<A>| &mut s.settings.search)
@@ -375,7 +399,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
         .collect();
     if shown.is_empty() {
         nav = nav.child(
-            text("No settings found")
+            text(tr("settings.search.no_results"))
                 .font(ts(13.0, 400.0))
                 .color(color("#616161"))
                 .px(12.0),
@@ -384,7 +408,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
     let item = |section: Section| {
         controls::menu_item(
             &format!("settings-nav-{section:?}"),
-            section.label(),
+            &tr(section.label_key()),
             None,
             section == s.settings.section,
             move |s: &mut UiState<A>| select(s, section),
@@ -460,11 +484,11 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .child(
                     col()
                         .w_full()
-                        .max_w(720.0)
-                        .padding(24.0)
+                        .max_w(pane_width)
+                        .padding(if pane_width < 480.0 { 12.0 } else { 24.0 })
                         .gap(4.0)
                         .child(
-                            text(section.label())
+                            text(tr(section.label_key()))
                                 .font(ts(18.0, 600.0))
                                 .color(color("#242424"))
                                 .pb(8.0),
@@ -491,17 +515,17 @@ fn general<A: Actions + 'static>(s: &UiState<A>) -> El {
     );
     let mut pane = col()
         .w_full()
-        .child(caption("System"))
+        .child(caption(&tr("settings.caption.system")))
         .child(toggle(
             "settings-auto-start",
-            AUTO_START,
+            &tr(AUTO_START),
             auto_start,
             true,
             move |s: &mut UiState<A>| change(s, Change::AutoStart(!auto_start)),
         ))
         .child(toggle(
             "settings-open-in-background",
-            BACKGROUND,
+            &tr(BACKGROUND),
             background,
             auto_start,
             move |s: &mut UiState<A>| change(s, Change::OpenInBackground(!background)),
@@ -518,37 +542,40 @@ fn general<A: Actions + 'static>(s: &UiState<A>) -> El {
         pane = pane
             .child(toggle(
                 "settings-close-to-tray",
-                CLOSE_TO_TRAY,
+                &tr(CLOSE_TO_TRAY),
                 close_to_tray,
                 true,
                 |s: &mut UiState<A>| notify(s, |n| n.close_to_tray = !n.close_to_tray),
             ))
             .child(detail(&tr("settings.general.close_to_tray_detail")));
     }
-    pane = pane.child(caption("Compose box")).child(
-        text("Up arrow in compose box")
-            .font(ts(14.0, 400.0))
-            .color(color("#242424"))
-            .px(12.0)
-            .pt(8.0),
-    );
+    pane = pane
+        .child(caption(&tr("settings.caption.compose_box")))
+        .child(
+            text(tr("settings.general.up_arrow"))
+                .wrap()
+                .font(ts(14.0, 400.0))
+                .color(color("#242424"))
+                .px(12.0)
+                .pt(8.0),
+        );
     for (label, behavior) in [
         (
-            "Edit last message",
+            tr("settings.account.up_edit"),
             teams_core::UpArrowBehavior::EditLastMessage,
         ),
         (
-            "Navigate to messages",
+            tr("settings.account.up_navigate"),
             teams_core::UpArrowBehavior::NavigateToMessages,
         ),
         (
-            "Stay in compose",
+            tr("settings.account.up_stay"),
             teams_core::UpArrowBehavior::StayInCompose,
         ),
     ] {
         pane = pane.child(choice(
             format!("settings-up-{behavior:?}"),
-            label,
+            &label,
             prefs.chat.settings().up_arrow == behavior,
             move |s: &mut UiState<A>| change(s, Change::Chat(ChatSettingChange::UpArrow(behavior))),
         ));
@@ -557,7 +584,9 @@ fn general<A: Actions + 'static>(s: &UiState<A>) -> El {
 }
 
 fn calls<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let mut pane = col().w_full().child(caption("Ringtones"));
+    let mut pane = col()
+        .w_full()
+        .child(caption(&tr("settings.caption.ringtones")));
     for call_type in chatsvc::sounds::RingtoneCallType::ALL {
         let current = s.settings.prefs.notify.sounds.ringtones.get(call_type);
         pane = pane.child(text(call_type.label()).font(ts(14.0, 600.0)).padding(12.0));
@@ -604,10 +633,10 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
     let sounds = &n.sounds;
     let mut pane = col()
         .w_full()
-        .child(caption("Appearance and sound"))
+        .child(caption(&tr("settings.caption.appearance_and_sound")))
         .child(toggle(
             "settings-preview",
-            PREVIEW,
+            &tr(PREVIEW),
             preview,
             true,
             move |s: &mut UiState<A>| {
@@ -616,15 +645,15 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
         ))
         .child(toggle(
             "settings-flash",
-            FLASH,
+            &tr(FLASH),
             n.flash,
             true,
             |s: &mut UiState<A>| notify(s, |n| n.flash = !n.flash),
         ))
-        .child(caption("Sound"))
+        .child(caption(&tr("settings.caption.sound")))
         .child(toggle(
             "settings-notification-sound",
-            SOUND,
+            &tr(SOUND),
             sounds.notification_sound,
             true,
             |s: &mut UiState<A>| {
@@ -643,7 +672,7 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
     }
     pane = pane.child(toggle(
         "settings-urgent-sound",
-        URGENT,
+        &tr(URGENT),
         sounds.urgent_sound,
         true,
         |s: &mut UiState<A>| notify(s, |n| n.sounds.urgent_sound = !n.sounds.urgent_sound),
@@ -659,7 +688,7 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
     pane = pane
         .child(toggle(
             "settings-call-sound",
-            CALL_SOUND,
+            &tr(CALL_SOUND),
             sounds.call_and_meeting_sound,
             true,
             |s: &mut UiState<A>| {
@@ -670,23 +699,23 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
         ))
         .child(toggle(
             "settings-busy-sound",
-            BUSY_SOUND,
+            &tr(BUSY_SOUND),
             sounds.sound_when_busy,
             true,
             |s: &mut UiState<A>| {
                 notify(s, |n| n.sounds.sound_when_busy = !n.sounds.sound_when_busy)
             },
         ))
-        .child(caption("Calls and meetings"))
+        .child(caption(&tr("rune.calls_meetings")))
         .child(toggle(
             "settings-hide-in-calls",
-            HIDE_IN_CALLS,
+            &tr(HIDE_IN_CALLS),
             n.mute_in_calls,
             true,
             |s: &mut UiState<A>| notify(s, |n| n.mute_in_calls = !n.mute_in_calls),
         ));
     let account = prefs.chat.settings().notifications;
-    pane = pane.child(caption("Activity"));
+    pane = pane.child(caption(&tr("rail.activity")));
     for preset in teams_core::NotificationPreset::ALL {
         let label = match preset {
             teams_core::NotificationPreset::AllActivity => "All activity",
@@ -741,7 +770,7 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
             ));
         }
     }
-    pane = pane.child(caption("Meeting chats"));
+    pane = pane.child(caption(&tr("rune.meeting_chats")));
     for (label, mode) in [
         ("Mute", teams_core::MeetingChatNotifications::Mute),
         ("Unmute", teams_core::MeetingChatNotifications::Unmute),
@@ -759,7 +788,7 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
-    pane = pane.child(caption("Status notifications"));
+    pane = pane.child(caption(&tr("rune.status_notifications")));
     for person in &s.profile.followed {
         let id = person.user_id.clone();
         let name = person.name.clone();
@@ -775,7 +804,9 @@ fn notifications<A: Actions + 'static>(s: &UiState<A>) -> El {
 
 fn appearance<A: Actions + 'static>(s: &UiState<A>) -> El {
     let current = s.appearance;
-    let mut pane = col().w_full().child(caption("Theme"));
+    let mut pane = col()
+        .w_full()
+        .child(caption(&tr("settings.appearance.theme")));
     for theme in ThemeChoice::ALL {
         pane = pane.child(choice(
             format!("theme-{}", theme.key()),
@@ -787,7 +818,7 @@ fn appearance<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
-    pane = pane.child(caption("Color scheme"));
+    pane = pane.child(caption(&tr("settings.appearance.color_scheme")));
     for scheme in schemes::SCHEMES {
         pane = pane.child(choice(
             format!("settings-color-scheme-{}", scheme.id),
@@ -808,7 +839,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
     let receipts = account.read_receipts;
     let mut pane = col()
         .w_full()
-        .child(caption("Chat list"))
+        .child(caption(&tr("settings.caption.chat_list")))
         .child(toggle(
             "settings-muted-section",
             "Show muted items in their own section",
@@ -823,7 +854,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
                 )
             },
         ))
-        .child(caption("Chats"))
+        .child(caption(&tr("settings.caption.chats")))
         .child(toggle(
             "settings-markdown",
             "Format messages using mark-down",
@@ -845,7 +876,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
         ))
         .child(toggle(
             "settings-read-receipts",
-            RECEIPTS,
+            &tr(RECEIPTS),
             receipts,
             true,
             move |s: &mut UiState<A>| {
@@ -853,7 +884,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ))
         .child(
-            text(ENTER)
+            text(&tr(ENTER))
                 .font(ts(14.0, 400.0))
                 .color(color("#242424"))
                 .px(12.0)
@@ -875,7 +906,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
-    pane = pane.child(caption("Message density"));
+    pane = pane.child(caption(&tr("settings.chats.density")));
     for (label, density) in [
         ("Comfy", teams_core::MessageDensity::Comfy),
         ("Compact", teams_core::MessageDensity::Compact),
@@ -889,7 +920,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
-    pane = pane.child(caption(REACTIONS));
+    pane = pane.child(caption(&tr(REACTIONS)));
     let mut reactions = row().w_full().wrap().gap(6.0).px(12.0);
     for id in REACTION_CHOICES {
         let on = prefs.reactions.iter().any(|chosen| chosen == id);
@@ -911,7 +942,7 @@ fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
-    pane = pane.child(reactions).child(caption(SKIN_TONE));
+    pane = pane.child(reactions).child(caption(&tr(SKIN_TONE)));
     let mut tones = row().w_full().gap(6.0).px(12.0);
     for tone in 0..=5u8 {
         let glyph = chatsvc::reaction_glyph_for_key(&if tone == 0 {
@@ -1023,7 +1054,9 @@ fn camera_effects<A: Actions + 'static>(effects: CameraEffects) -> El {
                 },
             ));
         }
-        pane = pane.child(caption("Soft focus strength")).child(levels);
+        pane = pane
+            .child(caption(&tr("settings.devices.soft_focus_strength")))
+            .child(levels);
     }
     pane
 }
@@ -1346,6 +1379,25 @@ mod tests {
         );
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn narrow_settings_keep_switches_and_title_controls_inside_the_window() {
+        let _guard = app_backend::ui_locale::locale_test_lock();
+        app_backend::ui_locale::apply_locale("fr");
+        let mut rt = settings_runtime();
+        assert!(Section::General.matches("démarrer"));
+        for width in [900.0, 560.0] {
+            rt.set_viewport((width, 600.0), 1.0);
+            rt.frame(0.0);
+            rt.frame(0.02);
+            let elements = rt.elements();
+            let rect = |key| by_key(&elements, key).rect;
+            let [x, _, w, _] = rect("settings-show-in-tray");
+            assert!(x + w <= width && w > 100.0, "{width}: {x} + {w}");
+            let [left, _, search, _] = rect("title-search");
+            assert!(left + search <= rect("title-more")[0] + 0.5);
+        }
     }
 
     #[test]

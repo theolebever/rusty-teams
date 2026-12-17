@@ -3,6 +3,10 @@ use crate::screens::{CalendarRow, color, style};
 use crate::types::Actions;
 use crate::ui::UiState;
 use crate::ui::text;
+use app_backend::{
+    format::{WeekdayWidth, clock_label, month_year_label, weekday_name},
+    ui_locale::tr,
+};
 use chrono::{Datelike, Duration, Local, Offset};
 use rune::*;
 
@@ -44,7 +48,7 @@ fn event<A: Actions + 'static>(
     let menu_id = e.id.clone();
     let menu_id_for_press = menu_id.clone();
     let title = if e.cancelled {
-        format!("Canceled: {}", e.subject)
+        format!("{}{}", tr("calendar.peek.canceled_prefix"), e.subject)
     } else {
         e.subject.clone()
     };
@@ -52,8 +56,8 @@ fn event<A: Actions + 'static>(
     let time = (!e.all_day).then(|| {
         format!(
             "{}–{}",
-            e.start.with_timezone(&Local).format("%H:%M"),
-            e.end.with_timezone(&Local).format("%H:%M")
+            clock_label(&e.start.with_timezone(&Local)),
+            clock_label(&e.end.with_timezone(&Local))
         )
     });
     let block = if compact {
@@ -128,9 +132,15 @@ pub fn week<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .h_full()
                 .padding(6.0)
                 .child(
-                    text(day.date.format("%a %d").to_string())
-                        .font(style(13.0, 600.0))
-                        .color(color(if today { "#5B5FC7" } else { "#242424" })),
+                    text(format!(
+                        "{} {:02}",
+                        weekday_name(day.date.weekday(), WeekdayWidth::Short),
+                        day.date.day()
+                    ))
+                    .w_full()
+                    .wrap()
+                    .font(style(13.0, 600.0))
+                    .color(color(if today { "#5B5FC7" } else { "#242424" })),
                 ),
         );
         let mut all_day_column = col().grow(1.0).min_w(0.0).h_full().gap(2.0).px(2.0);
@@ -185,7 +195,8 @@ pub fn week<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .w_full()
                 .h(all_day_height)
                 .child(
-                    text("All day")
+                    text(tr("calendar.peek.all_day"))
+                        .wrap()
                         .w(52.0)
                         .font(style(10.0, 400.0))
                         .color(color("#616161")),
@@ -195,6 +206,11 @@ pub fn week<A: Actions + 'static>(s: &UiState<A>) -> El {
         .child(
             col()
                 .key("calendar-hours")
+                .on_visible(|_: &mut UiState<A>, visible, tx| {
+                    if visible {
+                        tx.scroll_to_instant("calendar-hours", 0.0, 7.0 * HOUR);
+                    }
+                })
                 .grow(1.0)
                 .min_h(0.0)
                 .w_full()
@@ -226,7 +242,11 @@ pub fn month<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .border(0.5, color("#E0E0E0"))
                 .child(crate::controls::button::<A>(
                     &format!("month-open-{date}"),
-                    &date.format("%a %d").to_string(),
+                    &format!(
+                        "{} {:02}",
+                        weekday_name(date.weekday(), WeekdayWidth::Short),
+                        date.day()
+                    ),
                     crate::controls::Variant::Secondary,
                     crate::controls::Size::Sm,
                     move |s: &mut UiState<A>, _| {
@@ -286,7 +306,7 @@ pub fn month_grid<A: Actions + 'static>(s: &UiState<A>, prefix: &str) -> El {
             .child(crate::controls::icon_button::<A>(
                 &format!("{prefix}-previous"),
                 "keyboard_arrow_left",
-                "Previous month",
+                &tr("calendar.view.previous_month_short"),
                 false,
                 |s: &mut UiState<A>, _| {
                     s.screens.picker_month = s
@@ -297,7 +317,7 @@ pub fn month_grid<A: Actions + 'static>(s: &UiState<A>, prefix: &str) -> El {
                 },
             ))
             .child(
-                text(month.format("%B %Y").to_string())
+                text(month_year_label(month))
                     .font(style(13.0, 600.0))
                     .color(color("#242424"))
                     .grow(1.0),
@@ -305,7 +325,7 @@ pub fn month_grid<A: Actions + 'static>(s: &UiState<A>, prefix: &str) -> El {
             .child(crate::controls::icon_button::<A>(
                 &format!("{prefix}-next"),
                 "keyboard_arrow_right",
-                "Next month",
+                &tr("calendar.view.next_month_short"),
                 false,
                 |s: &mut UiState<A>, _| {
                     s.screens.picker_month = s
@@ -386,6 +406,7 @@ mod tests {
             },
         );
         rt.frame(1.0);
+        rt.frame(1.0 / 60.0);
         let elements = rt.elements();
         let rect = |key: &str| {
             elements
@@ -394,6 +415,7 @@ mod tests {
                 .unwrap()
                 .rect
         };
+        assert!((rect("calendar-hour-7")[1] - rect("calendar-hours")[1]).abs() < 1.0);
         let a = rect("calendar-a-2026-11-02");
         let b = rect("calendar-b-2026-11-02");
         assert_eq!(a[1], b[1]);

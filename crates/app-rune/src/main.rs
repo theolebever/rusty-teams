@@ -440,8 +440,11 @@ impl Actions for DemoActions {
 }
 
 fn demo_init() -> UiState<DemoActions> {
+    use app_backend::ui_locale::{LocalePreference, apply_locale, effective_locale};
+    apply_locale(effective_locale(LocalePreference::Auto));
     let mut s = UiState::new(DemoActions);
-    s.apply(Update::Status("Online (demo data)".into()));
+    s.apply(Update::Status("Online".into()));
+    s.status = app_backend::ui_locale::tr("rune.demo_online");
     s.apply(Update::Calendar {
         week: s.screens.week,
         rows: vec![screens::CalendarRow {

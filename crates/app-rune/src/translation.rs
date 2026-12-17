@@ -2,6 +2,7 @@
 
 use crate::types::{Actions, MessageRow};
 use crate::ui::{UiState, text, ts};
+use app_backend::ui_locale::tr;
 use rune::*;
 use std::collections::HashMap;
 
@@ -45,22 +46,25 @@ impl State {
 }
 
 pub fn settings<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let mut pane = col()
-        .w_full()
-        .child(crate::settings::caption("TRANSLATION"));
+    let mut pane = col().w_full().child(crate::settings::caption(&tr(
+        "settings.general.translation_title",
+    )));
     let Some(settings) = &s.settings.prefs.translation else {
-        return pane.child(text("Translation settings not loaded yet"));
+        return pane.child(text(tr("settings.general.translation_not_loaded")).wrap());
     };
     for (label, behavior) in [
         (
-            "Ask me before translating",
+            &tr("settings.general.behavior_ask"),
             teams_core::TranslationBehavior::Ask,
         ),
         (
-            "Auto-translate all messages",
+            &tr("settings.general.behavior_auto"),
             teams_core::TranslationBehavior::Auto,
         ),
-        ("Never translate", teams_core::TranslationBehavior::Never),
+        (
+            &tr("settings.general.behavior_never"),
+            teams_core::TranslationBehavior::Never,
+        ),
     ] {
         let patch = teams_core::behavior_patch(settings, behavior);
         pane = pane.child(crate::settings::choice(

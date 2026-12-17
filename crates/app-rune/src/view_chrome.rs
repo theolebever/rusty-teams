@@ -4,6 +4,7 @@
 
 use crate::ui::text;
 use app_backend::schemes::active_palette;
+use app_backend::ui_locale::tr;
 use rune::*;
 
 use crate::icons::sym;
@@ -105,7 +106,7 @@ use crate::avatar::rgb as tone;
 
 /// The title bar across the top. `trailing` is the width the window's caption buttons take on the
 /// right (`Cx::chrome_insets`), kept clear of the controls.
-pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32) -> El {
+pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32, width: f32) -> El {
     let palette = active_palette();
     row()
         .key("title-bar")
@@ -118,7 +119,7 @@ pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32) -> El {
             row()
                 .key("title-leading")
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(104.0)
                 .h_full()
                 .center_y()
                 .gap(4.0)
@@ -135,7 +136,7 @@ pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32) -> El {
                         .color(tone(palette.foreground))
                         .truncate(),
                 )
-                .children(s.read_only.then(|| mode_pill("Read-only")))
+                .children(s.read_only.then(|| mode_pill(&tr("title_bar.read_only"))))
                 .child(el().grow(1.0))
                 .child(history_button::<A>(
                     "history-back",
@@ -152,12 +153,14 @@ pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32) -> El {
                     screens::go_forward,
                 )),
         )
-        .child(search_box::<A>())
+        .child(search_box::<A>(
+            (width - trailing - 200.0).clamp(64.0, SEARCH_WIDTH),
+        ))
         .child(
             row()
                 .key("title-trailing")
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(trailing + 80.0)
                 .h_full()
                 .center_y()
                 .justify_end()
@@ -171,8 +174,8 @@ pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32) -> El {
                         .radius(6.0)
                         .center()
                         .hover(tone(palette.row_hover))
-                        .label("Settings and more")
-                        .help("Settings and more")
+                        .label(tr("shell.settings_and_more"))
+                        .help(tr("shell.settings_and_more"))
                         .on_press(|s: &mut UiState<A>| s.nav.settings_more = !s.nav.settings_more)
                         .child(sym("more_horiz", 18.0).color(c(INK))),
                 )
@@ -223,13 +226,13 @@ fn history_button<A: Actions + 'static>(
 }
 
 /// The global search box opens and focuses the switcher.
-fn search_box<A: Actions + 'static>() -> El {
+fn search_box<A: Actions + 'static>(width: f32) -> El {
     let palette = active_palette();
     let muted = c(MUTED);
     row()
         .key("title-search")
         .no_window_drag()
-        .w(SEARCH_WIDTH)
+        .w(width)
         .shrink()
         .min_w(80.0)
         .h(SEARCH_HEIGHT)
@@ -241,15 +244,14 @@ fn search_box<A: Actions + 'static>() -> El {
         .on_press_tx(crate::switcher::open::<A>)
         .child(sym("search", 16.0).color(muted))
         .child(
-            text("Search chats, people and channels")
+            text(tr("shell.search_hint"))
                 .font(ts(12.0, 400.0))
                 .color(muted)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
         )
-        // ponytail: always shown; GPUI hides it below 200px, Rune's view has no width to test.
-        .child(
+        .children((width >= 200.0).then(|| {
             row()
                 .key("title-search-shortcut")
                 .h(18.0)
@@ -257,8 +259,8 @@ fn search_box<A: Actions + 'static>() -> El {
                 .radius(4.0)
                 .center()
                 .fill(tone(palette.surface_raised))
-                .child(text("Ctrl K").font(ts(11.0, 400.0)).color(muted)),
-        )
+                .child(text("Ctrl E").font(ts(11.0, 400.0)).color(muted))
+        }))
 }
 
 /// The navigation rail down the left: icon over label, the selected screen on a raised pill.
@@ -281,18 +283,24 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
         .visible_channels()
         .filter(|(_, channel)| channel.unread)
         .count();
+    let combined = s.chatlist.combined;
     for item in rail_items(
         activity_unread,
-        unread,
+        unread + if combined { channels } else { 0 },
         channels,
         usize::from(s.agent.running),
     ) {
-        rail = rail.child(rail_item::<A>(item, s.screens.screen == item.screen));
+        if combined && item.screen == Screen::Teams {
+            continue;
+        }
+        let active = s.screens.screen == item.screen
+            || (combined && s.screens.screen == Screen::Teams && item.screen == Screen::Chat);
+        rail = rail.child(rail_item::<A>(item, active, combined));
     }
     rail
 }
 
-fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
+fn rail_item<A: Actions + 'static>(item: RailItem, active: bool, combined: bool) -> El {
     let palette = active_palette();
     let ink = tone(if active {
         palette.accent_text
@@ -300,6 +308,7 @@ fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
         palette.text_muted
     });
     let screen = item.screen;
+    let label = tr(&format!("rail.{}", item.label.to_ascii_lowercase()));
     let glyph = if active { item.filled } else { item.outline };
     let mut button = col()
         .key(format!("nav-{}", item.label))
@@ -311,14 +320,20 @@ fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
         .items_center()
         .on_press_tx(move |s: &mut UiState<A>, tx| {
             screens::navigate_tab(s, screen, tx);
-            if screen == Screen::Calendar {
-                tx.scroll_to_instant("calendar-hours", 0.0, 7.0 * 48.0);
-            }
         })
         .child(sym(glyph, RAIL_ICON).color(ink))
-        .label(item.label)
-        .help(format!("{} ({})", item.label, shortcut(screen)))
-        .child(text(item.label).font(ts(9.0, 600.0)).color(ink).truncate());
+        .label(label.clone())
+        .help(format!("{} ({})", label, shortcut(screen, combined)))
+        .child(
+            text(if screen == Screen::Chat {
+                tr("rail.chat_short")
+            } else {
+                label
+            })
+            .font(ts(9.0, 600.0))
+            .color(ink)
+            .truncate(),
+        );
     button = button.hover(tone(palette.row_hover));
     if active {
         button = button.fill(tone(palette.surface_raised));
@@ -352,14 +367,17 @@ fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
     button
 }
 
-fn shortcut(screen: Screen) -> &'static str {
+fn shortcut(screen: Screen, combined: bool) -> &'static str {
     match screen {
         Screen::Activity => "Ctrl+1",
         Screen::Chat => "Ctrl+2",
         Screen::Teams => "Ctrl+3",
-        Screen::Agents => "Ctrl+6",
-        Screen::Calendar => "Ctrl+Shift+4",
+        Screen::Calendar if combined => "Ctrl+3",
+        Screen::Calls if combined => "Ctrl+4",
+        Screen::Agents if combined => "Ctrl+5",
+        Screen::Calendar => "Ctrl+4",
         Screen::Calls => "Ctrl+5",
+        Screen::Agents => "Ctrl+6",
         Screen::Settings => "Ctrl+,",
     }
 }
@@ -384,29 +402,29 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         .modal(true, |s: &mut UiState<A>| s.nav.settings_more = false)
         .child(settings_item::<A>(
             "settings-more-settings",
-            "Settings",
+            &tr("common.settings"),
             Section::General,
         ))
         .child(el().w_full().h(1.0).fill(tone(palette.border)))
         .child(settings_item::<A>(
             "settings-more-chats",
-            "Chat list",
+            &tr("status_menu.chat_list"),
             Section::Chats,
         ))
         .child(settings_item::<A>(
             "settings-more-translation",
-            "Translation",
+            &tr("status_menu.translation"),
             Section::General,
         ))
         .child(settings_item::<A>(
             "settings-more-notifications",
-            "Notification settings",
+            &tr("status_menu.notification_settings"),
             Section::Notifications,
         ));
     if !s.read_only {
         menu = menu.child(crate::controls::menu_item::<A>(
             "settings-more-test-call",
-            "Make a test call",
+            &tr("status_menu.test_call"),
             None,
             false,
             |s: &mut UiState<A>| {
@@ -429,7 +447,7 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     Some(
         menu.child(crate::controls::menu_item::<A>(
             "settings-more-shortcuts",
-            "Keyboard shortcuts",
+            &tr("shortcuts.title"),
             None,
             false,
             |s: &mut UiState<A>| {
@@ -462,7 +480,7 @@ fn zoom_row<A: Actions + 'static>(zoom: f32) -> El {
         .center_y()
         .justify_between()
         .child(
-            text("Zoom")
+            text(tr("window_zoom.zoom"))
                 .font(ts(13.0, 400.0))
                 .color(tone(active_palette().foreground)),
         )
@@ -473,7 +491,7 @@ fn zoom_row<A: Actions + 'static>(zoom: f32) -> El {
                 .child(zoom_button::<A>(
                     "window-zoom-out",
                     "\u{2212}",
-                    "Zoom out",
+                    &tr("window_zoom.zoom_out"),
                     true,
                     |s| crate::shortcuts::zoom(s, -1),
                 ))
@@ -486,14 +504,14 @@ fn zoom_row<A: Actions + 'static>(zoom: f32) -> El {
                 .child(zoom_button::<A>(
                     "window-zoom-in",
                     "+",
-                    "Zoom in",
+                    &tr("window_zoom.zoom_in"),
                     true,
                     |s| crate::shortcuts::zoom(s, 1),
                 ))
                 .child(zoom_button::<A>(
                     "window-zoom-reset",
                     "\u{21ba}",
-                    "Reset zoom",
+                    &tr("window_zoom.reset"),
                     zoomed,
                     |s| crate::shortcuts::zoom(s, 0),
                 )),

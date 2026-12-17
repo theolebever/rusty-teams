@@ -119,12 +119,6 @@ const SHORTCUTS: &[Shortcut] = &[
     sc(
         Group::General,
         "Search chats and messages",
-        "mod+k",
-        Action::Switcher,
-    ),
-    sc(
-        Group::General,
-        "Search chats and messages",
         "mod+e",
         Action::Switcher,
     ),
@@ -195,11 +189,16 @@ const SHORTCUTS: &[Shortcut] = &[
         "mod+3",
         Action::Screen(Screen::Teams),
     ),
-    sc(Group::Navigation, "Open Saved", "mod+4", Action::Saved),
+    sc(
+        Group::Navigation,
+        "Open Saved",
+        "mod+shift+4",
+        Action::Saved,
+    ),
     sc(
         Group::Navigation,
         "Open Calendar",
-        "mod+shift+4",
+        "mod+4",
         Action::Screen(Screen::Calendar),
     ),
     sc(
@@ -375,6 +374,19 @@ fn display(chord: &str) -> String {
         .join("+")
 }
 
+fn shortcuts(combined: bool) -> impl Iterator<Item = Shortcut> {
+    SHORTCUTS.iter().filter_map(move |shortcut| {
+        let chord = match (combined, shortcut.action) {
+            (true, Action::Screen(Screen::Teams)) => return None,
+            (true, Action::Screen(Screen::Calendar)) => "mod+3",
+            (true, Action::Screen(Screen::Calls)) => "mod+4",
+            (true, Action::Screen(Screen::Agents)) => "mod+5",
+            _ => shortcut.chord,
+        };
+        Some(Shortcut { chord, ..*shortcut })
+    })
+}
+
 /// The window's key fallback: wire it as `AppSpec::on_key` and call it from other handlers.
 pub fn on_key<A: Actions + 'static>(s: &mut UiState<A>, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.nav.switcher.is_some() && crate::switcher::on_key(s, ev, tx) {
@@ -383,8 +395,7 @@ pub fn on_key<A: Actions + 'static>(s: &mut UiState<A>, ev: &KeyEvent, tx: &mut 
     if s.nav.find.open && crate::find::on_key(s, ev, tx) {
         return true;
     }
-    let Some(shortcut) = SHORTCUTS
-        .iter()
+    let Some(shortcut) = shortcuts(s.chatlist.combined)
         .find(|shortcut| Chord::parse(shortcut.chord).is_ok_and(|chord| chord.matches_tx(ev, tx)))
     else {
         return false;
@@ -535,8 +546,11 @@ fn step_chat<A: Actions>(s: &mut UiState<A>, delta: isize, unread: bool, tx: &mu
 /// The shortcuts dialog and the switcher, drawn over everything at the root of the window.
 pub fn overlays<A: Actions + 'static>(s: &UiState<A>) -> Vec<El> {
     let mut out = Vec::new();
+    if let Some(editor) = crate::view_composer::link_editor(s) {
+        out.push(editor);
+    }
     if s.nav.shortcuts_open {
-        out.push(dialog::<A>());
+        out.push(dialog::<A>(s.chatlist.combined));
     }
     if let Some(switcher) = &s.nav.switcher {
         out.push(crate::switcher::view(s, switcher));
@@ -570,7 +584,7 @@ pub(crate) fn card<A: Actions + 'static>(
         )
 }
 
-fn dialog<A: Actions + 'static>() -> El {
+fn dialog<A: Actions + 'static>(combined: bool) -> El {
     let mut list = col().w_full().px(16.0).pb(12.0).gap(2.0);
     for group in Group::ALL {
         list = list.child(
@@ -580,7 +594,7 @@ fn dialog<A: Actions + 'static>() -> El {
                 .pt(10.0)
                 .pb(4.0),
         );
-        for shortcut in SHORTCUTS.iter().filter(|shortcut| shortcut.group == group) {
+        for shortcut in shortcuts(combined).filter(|shortcut| shortcut.group == group) {
             list = list.child(
                 row()
                     .w_full()
@@ -778,6 +792,17 @@ mod tests {
     }
 
     #[test]
+    fn calendar_follows_its_rail_position() {
+        let mut rt = rt();
+        for (combined, key) in [(false, '4'), (true, '3')] {
+            rt.update(|s, _| s.chatlist.combined = combined);
+            press(&mut rt, Key::Command(key), ctrl());
+            assert_eq!(rt.state.screens.screen, Screen::Calendar);
+            press(&mut rt, Key::Command('2'), ctrl());
+        }
+    }
+
+    #[test]
     fn ctrl_digits_switch_screens() {
         let mut rt = rt();
         press(&mut rt, Key::Command('5'), ctrl());
@@ -801,7 +826,14 @@ mod tests {
             rt.state.own.status.forced.map(|forced| forced.kind),
             Some(ForcedKind::Busy)
         );
-        press(&mut rt, Key::Command('4'), ctrl());
+        press(
+            &mut rt,
+            Key::Command('4'),
+            Mods {
+                shift: true,
+                ..ctrl()
+            },
+        );
         assert!(rt.state.chatlist.quick_view == Some(crate::quick_views::QuickView::Saved));
         let ctrl_alt = Mods {
             alt: true,
@@ -823,9 +855,9 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_k_opens_the_switcher() {
+    fn ctrl_e_opens_the_switcher() {
         let mut rt = rt();
-        press(&mut rt, Key::Command('k'), ctrl());
+        press(&mut rt, Key::Command('e'), ctrl());
         assert!(rt.state.nav.switcher.is_some());
         type_text(&mut rt, "bra");
         assert_eq!(

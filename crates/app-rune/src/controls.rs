@@ -225,7 +225,12 @@ pub(crate) fn menu_item<A: Actions + 'static>(
             glyph
                 .map(|g| sym(g, 16.0).color(ink))
                 .into_iter()
-                .chain([ui::text(label.to_owned()).font(ts(13.0, 400.0)).color(ink)]),
+                .chain([ui::text(label.to_owned())
+                    .font(ts(13.0, 400.0))
+                    .color(ink)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()]),
         )
 }
 

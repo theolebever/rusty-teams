@@ -188,24 +188,15 @@ impl Notifications {
     }
 
     pub fn presence_changed(&mut self, engine: &Engine) {
-        use state::data::{Presence, PresenceKind as P};
-        use teams_core::Availability as A;
+        use state::data::Presence;
         let followed = state::presence_follow::load_followed(engine.store());
         self.presence
             .retain(|id, _| followed.iter().any(|person| person.user_id == *id));
         let env = environment(engine, false, false);
         let settings = settings::load(engine.store());
         for person in followed {
-            let Some(status) = engine.presence(&person.user_id) else {
+            let Some(next) = state::data::presence_kind(engine, &person.user_id) else {
                 continue;
-            };
-            let next = match status.availability {
-                A::Available => P::Available,
-                A::Busy => P::Busy,
-                A::DoNotDisturb => P::DoNotDisturb,
-                A::Away => P::Away,
-                A::Offline => P::Offline,
-                A::Unknown => P::Unknown,
             };
             let previous = self
                 .presence

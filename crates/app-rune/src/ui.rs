@@ -1171,6 +1171,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
                 .child(crate::view_chrome::title_bar(
                     s,
                     cx.chrome_insets().trailing / zoom,
+                    width,
                 ))
                 .child(crate::account_picker::view(s))
                 .children(crate::toast::layer(s)),
@@ -1188,6 +1189,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
                 .child(crate::view_chrome::title_bar(
                     s,
                     cx.chrome_insets().trailing / zoom,
+                    width,
                 ))
                 .child(crate::splash::view(s)),
         );
@@ -1202,6 +1204,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
                 .child(crate::view_chrome::title_bar(
                     s,
                     cx.chrome_insets().trailing / zoom,
+                    width,
                 ))
                 .child(crate::toast::reconnect(s)),
         );
@@ -1224,6 +1227,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
         .child(crate::view_chrome::title_bar(
             s,
             cx.chrome_insets().trailing / zoom,
+            width,
         ))
         .children(if prejoin {
             None
@@ -1250,11 +1254,11 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
                     ) {
                         let sidebar = if s.detached_chat {
                             el().size(0.0, 0.0)
-                        } else if matches!(
-                            s.screens.screen,
-                            crate::screens::Screen::Teams | crate::screens::Screen::Activity
-                        ) {
-                            crate::screens::view(s)
+                        } else if s.screens.screen == crate::screens::Screen::Activity
+                            || (s.screens.screen == crate::screens::Screen::Teams
+                                && !s.chatlist.combined)
+                        {
+                            crate::screens::view(s, width)
                         } else {
                             crate::view_chatlist::pane(s, (width * 0.28).clamp(220.0, 320.0))
                         };
@@ -1265,7 +1269,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
                             .child(sidebar)
                             .child(conversation(s, width < 1200.0, arriving))
                     } else {
-                        crate::screens::view(s)
+                        crate::screens::view(s, width)
                     },
                 ),
         )
@@ -1309,12 +1313,14 @@ fn conversation<A: Actions + 'static>(s: &UiState<A>, compact: bool, arriving: b
             .gap(12.0)
             .child(crate::icons::sym("notifications", 40.0).color(c(MUTED)))
             .child(
-                text("Select a notification")
+                text(app_backend::ui_locale::tr("rune.activity_select"))
+                    .wrap()
                     .font(ts(18.0, 600.0))
                     .color(c(INK)),
             )
             .child(
-                text("See the conversation and its context here.")
+                text(app_backend::ui_locale::tr("rune.activity_context"))
+                    .wrap()
                     .font(ts(14.0, 400.0))
                     .color(c(MUTED)),
             );

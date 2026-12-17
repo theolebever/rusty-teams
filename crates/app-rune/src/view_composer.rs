@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::ui::text;
 use app_backend::schemes::active_palette;
+use app_backend::ui_locale::tr;
 use rune::*;
 use state::delivery_options::{
     DeliveryContext, DeliveryOption, UrgentAvailability, allowed_importance, delivery_button_title,
@@ -33,6 +34,7 @@ pub struct Compose {
     pub inline_loading: std::collections::HashSet<String>,
     pub slash: crate::slash::State,
     pub importance: store::MessageImportance,
+    link: Option<TextEdit>,
     pub subject: TextEdit,
     pub headline: TextEdit,
     pub reply: Option<crate::types::ReplyReference>,
@@ -205,6 +207,10 @@ fn composer_key<A: Actions>(s: &mut UiState<A>, key: &KeyEvent, tx: &mut Tx) -> 
             return true;
         }
     }
+    if key.is_command('k') && !key.mods.shift && !key.mods.alt {
+        open_link(s, tx);
+        return true;
+    }
     for (letter, before, after) in [('b', "**", "**"), ('i', "*", "*"), ('u', "<u>", "</u>")] {
         if key.is_command(letter) {
             format_selection(&mut s.composer, before, after);
@@ -238,6 +244,78 @@ fn enter_key<A: Actions>(s: &mut UiState<A>, key: &KeyEvent) -> bool {
         _ => return false,
     }
     true
+}
+
+fn open_link<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
+    s.compose.link = Some(TextEdit::default());
+    tx.focus("composer-link-url", false);
+}
+
+fn insert_link<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
+    let Some(input) = &s.compose.link else { return };
+    let Some(url) = teams_core::link_url(&input.text) else {
+        s.toast.show(tr("composer.format.link_invalid"));
+        tx.focus("composer-link-url", false);
+        return;
+    };
+    let (start, end) = s.composer.range();
+    let label = if start == end {
+        input.text.trim()
+    } else {
+        &s.composer.text[start..end]
+    };
+    let href = url.replace('(', "%28").replace(')', "%29");
+    s.composer.insert(&format!("[{label}]({href})"));
+    s.compose.link = None;
+    tx.focus("composer", false);
+}
+
+pub(crate) fn link_editor<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
+    let input = s.compose.link.as_ref()?;
+    let title = tr("shortcuts.label.insert_link");
+    let body = col()
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            text_input(input, ts(14.0, 400.0))
+                .key("composer-link-url")
+                .label(title.clone())
+                .placeholder(tr("composer.toolbar.link_placeholder"), c(MUTED))
+                .color(c(INK))
+                .w_full()
+                .h(36.0)
+                .on_edit(|s: &mut UiState<A>| s.compose.link.get_or_insert_with(Default::default))
+                .on_submit(insert_link::<A>),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(controls::button::<A>(
+                    "composer-link-cancel",
+                    &tr("common.cancel"),
+                    Variant::Secondary,
+                    Size::Sm,
+                    |s, tx| {
+                        s.compose.link = None;
+                        tx.focus("composer", false);
+                    },
+                ))
+                .child(controls::button::<A>(
+                    "composer-link-insert",
+                    &title,
+                    Variant::Primary,
+                    Size::Sm,
+                    insert_link::<A>,
+                )),
+        );
+    Some(crate::shortcuts::card::<A>(
+        "composer-link",
+        360.0,
+        body,
+        |s| s.compose.link = None,
+    ))
 }
 
 fn format_selection(edit: &mut TextEdit, before: &str, after: &str) {
@@ -547,7 +625,7 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
     let field = text_input(&s.composer, ts(14.0, 400.0))
         .key("composer")
         .label("Message")
-        .placeholder("Type a message", c(MUTED))
+        .placeholder(tr("composer.placeholder"), c(MUTED))
         .color(c(INK))
         .w_full()
         .on_edit(|s: &mut UiState<A>| &mut s.composer)
@@ -593,7 +671,7 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
                     }
                 },
             )
-            .help("Emoji, GIFs and stickers".to_owned()),
+            .help(tr("composer.emoji_gifs_stickers")),
         )
         .children(target.as_ref().map(|_| {
             controls::icon_button::<A>(
@@ -751,33 +829,39 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
         .children((s.format_open && !s.settings.prefs.markdown).then(|| {
             let mut tools = row()
                 .key("format-tools")
-                .wrap()
+                .w_full()
+                .flex_wrap()
                 .gap(6.0)
                 .max_h(150.0)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 });
-            for (label, before, after) in [
-                ("Bold", "**", "**"),
-                ("Italic", "*", "*"),
-                ("Underline", "<u>", "</u>"),
-                ("Strike", "~~", "~~"),
-                ("Code", "`", "`"),
-                ("List", "\n- ", ""),
-                ("Numbered list", "\n1. ", ""),
-                ("Heading", "\n# ", ""),
-                ("Quote", "\n> ", ""),
-                ("Link", "[", "](https://example.com)"),
-                ("Code block", "\n```rust\n", "\n```\n"),
+            for (label, key, before, after) in [
+                ("Bold", "shortcuts.label.bold", "**", "**"),
+                ("Italic", "shortcuts.label.italic", "*", "*"),
+                ("Underline", "shortcuts.label.underline", "<u>", "</u>"),
+                ("Strike", "shortcuts.label.strikethrough", "~~", "~~"),
+                ("Code", "shortcuts.label.code", "`", "`"),
+                ("List", "composer.format.bulleted", "\n- ", ""),
+                ("Numbered list", "composer.format.numbered", "\n1. ", ""),
+                ("Heading", "shortcuts.label.heading_1", "\n# ", ""),
+                ("Quote", "shortcuts.label.quote", "\n> ", ""),
+                (
+                    "Code block",
+                    "shortcuts.label.code_block",
+                    "\n```rust\n",
+                    "\n```\n",
+                ),
                 (
                     "Table",
+                    "composer.format.table",
                     "\n| Column 1 | Column 2 |\n| --- | --- |\n| ",
                     " | Value |\n",
                 ),
             ] {
                 tools = tools.child(controls::button::<A>(
                     &format!("format-{label}"),
-                    label,
+                    &tr(key),
                     Variant::Menu,
                     Size::Sm,
                     move |s: &mut UiState<A>, tx| {
@@ -786,25 +870,44 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
                     },
                 ));
             }
-            for (label, before, after) in [
-                ("Superscript", "<sup>", "</sup>"),
-                ("Subscript", "<sub>", "</sub>"),
+            tools = tools.child(controls::button::<A>(
+                "format-Link",
+                &tr("shortcuts.label.insert_link"),
+                Variant::Menu,
+                Size::Sm,
+                open_link::<A>,
+            ));
+            for (label, key, before, after) in [
+                (
+                    "Superscript",
+                    "shortcuts.label.superscript",
+                    "<sup>",
+                    "</sup>",
+                ),
+                ("Subscript", "shortcuts.label.subscript", "<sub>", "</sub>"),
                 (
                     "Small text",
+                    "composer.format.size_small",
                     "<span style=\"font-size:xx-small\">",
                     "</span>",
                 ),
                 (
                     "Large text",
+                    "composer.format.size_large",
                     "<span style=\"font-size:x-large\">",
                     "</span>",
                 ),
-                ("Indent", "<div style=\"margin-left:40px\">", "</div>"),
-                ("Horizontal rule", "\n<hr>", "\n"),
+                (
+                    "Indent",
+                    "composer.format.indent",
+                    "<div style=\"margin-left:40px\">",
+                    "</div>",
+                ),
+                ("Horizontal rule", "composer.format.rule", "\n<hr>", "\n"),
             ] {
                 tools = tools.child(controls::button::<A>(
                     &format!("format-{label}"),
-                    label,
+                    &tr(key),
                     Variant::Menu,
                     Size::Sm,
                     move |s: &mut UiState<A>, tx| {
@@ -814,11 +917,15 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
                 ));
             }
             for (name, color) in crate::formatting::COLORS {
-                for (label, property) in [("Text", "color"), ("Highlight", "background-color")] {
+                let color_name = tr(&format!("rune.color_{}", name.to_ascii_lowercase()));
+                for (label, property, key) in [
+                    ("Text", "color", "rune.text_color"),
+                    ("Highlight", "background-color", "rune.highlight_color"),
+                ] {
                     let tag = format!("<span style=\"{property}:{color}\">");
                     tools = tools.child(controls::button::<A>(
                         &format!("format-{label}-{name}"),
-                        &format!("{label} {name}"),
+                        &app_backend::ui_locale::tr_with(key, &[("color", &color_name)]),
                         Variant::Menu,
                         Size::Sm,
                         move |s: &mut UiState<A>, tx| {
@@ -831,7 +938,7 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
             tools = tools
                 .child(controls::button::<A>(
                     "format-outdent",
-                    "Outdent",
+                    &tr("composer.format.outdent"),
                     Variant::Menu,
                     Size::Sm,
                     |s: &mut UiState<A>, tx| {
@@ -841,7 +948,7 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
                 ))
                 .child(controls::button::<A>(
                     "format-clear",
-                    "Clear formatting",
+                    &tr("composer.format.clear"),
                     Variant::Menu,
                     Size::Sm,
                     |s: &mut UiState<A>, tx| {
@@ -1595,6 +1702,32 @@ mod tests {
             calls(&rt)
         );
         assert!(rt.find("gif-chip-0").is_none());
+    }
+
+    #[test]
+    fn ctrl_k_and_toolbar_insert_validated_links() {
+        let mut rt = rt();
+        click(&mut rt, "composer");
+        press(&mut rt, Key::Text("voir résumé".into()));
+        rt.update(|s, _| s.composer.set_selection(5, "voir résumé".len()));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Command('k'));
+        assert!(rt.state.compose.link.is_some(), "Ctrl+K opens the editor");
+        assert!(rt.find("composer-link-url").is_some());
+        press(&mut rt, Key::Text("example.com".into()));
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.composer.text, "voir [résumé](https://example.com)");
+        assert!(
+            crate::composed::html(&rt.state.composer.text, &[])
+                .contains("href=\"https://example.com\"")
+        );
+        click(&mut rt, "composer-format");
+        click(&mut rt, "format-Link");
+        press(&mut rt, Key::Text("javascript:alert".into()));
+        click(&mut rt, "composer-link-insert");
+        assert!(rt.state.compose.link.is_some());
+        click(&mut rt, "composer-link-cancel");
+        assert_eq!(rt.state.composer.text, "voir [résumé](https://example.com)");
     }
 
     #[test]

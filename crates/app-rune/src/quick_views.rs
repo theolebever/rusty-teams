@@ -14,15 +14,8 @@ pub enum QuickView {
     Saved,
 }
 
-pub(crate) fn is_mention(kind: &str) -> bool {
-    matches!(
-        kind,
-        "mention"
-            | "mentionInChat"
-            | "mentionInCommunity"
-            | "mentionInSubCommunity"
-            | "communityMention"
-    )
+pub(crate) fn is_mention(item: &teams_core::ActivityItem) -> bool {
+    state::activity::server::kind_of(item) == state::activity::Kind::Mention
 }
 
 fn entry<A: Actions + 'static>(
@@ -72,19 +65,22 @@ fn entry<A: Actions + 'static>(
 
 pub fn view<A: Actions + 'static>(s: &UiState<A>, view: QuickView) -> El {
     let p = active_palette();
-    let title = match view {
-        QuickView::Mentions => "Mentions",
-        QuickView::Drafts => "Drafts",
-        QuickView::Saved => "Saved",
+    let key = match view {
+        QuickView::Mentions => "sidebar.quick_view.mentions",
+        QuickView::Drafts => "sidebar.quick_view.drafts",
+        QuickView::Saved => "sidebar.quick_view.saved",
     };
+    let title = app_backend::ui_locale::tr(key);
     let mut list = col().key("quick-view-items").w_full().gap(4.0);
     let mut count = 0;
     match view {
         QuickView::Mentions => {
-            for item in
-                s.screens.activity.items.iter().filter(|item| {
-                    is_mention(&item.activity_type) && !item.source_thread_id.is_empty()
-                })
+            for item in s
+                .screens
+                .activity
+                .items
+                .iter()
+                .filter(|item| is_mention(item) && !item.source_thread_id.is_empty())
             {
                 count += 1;
                 list = list.child(entry::<A>(
@@ -178,7 +174,8 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, view: QuickView) -> El {
     }
     if count == 0 {
         list = list.child(
-            text(format!("No {}", title.to_lowercase()))
+            text(app_backend::ui_locale::tr(&format!("{key}_empty")))
+                .wrap()
                 .font(ts(13.0, 400.0))
                 .color(tone(p.text_muted)),
         );
@@ -251,9 +248,13 @@ mod tests {
 
     #[test]
     fn all_mention_kinds_are_recognized() {
-        assert!(is_mention("mentionInChat"));
-        assert!(is_mention("communityMention"));
-        assert!(!is_mention("reply"));
+        let item = |kind: &str| teams_core::ActivityItem {
+            activity_type: kind.into(),
+            ..Default::default()
+        };
+        assert!(is_mention(&item("mentionInChat")));
+        assert!(is_mention(&item("communityMention")));
+        assert!(!is_mention(&item("reply")));
     }
 
     #[test]

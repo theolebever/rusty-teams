@@ -113,8 +113,11 @@ pub fn search_box<A: Actions + 'static>(s: &UiState<A>) -> El {
             .child(
                 text_input(&s.global_search.edit, ts(13.0, 400.0))
                     .key("chat-search-input")
-                    .label("Search chats and messages")
-                    .placeholder("Search chats and messages", tone(p.text_muted))
+                    .label(app_backend::ui_locale::tr("rune.search_chats"))
+                    .placeholder(
+                        app_backend::ui_locale::tr("common.search"),
+                        tone(p.text_muted),
+                    )
                     .color(tone(p.foreground))
                     .grow(1.0)
                     .on_edit(|s: &mut UiState<A>| &mut s.global_search.edit)
