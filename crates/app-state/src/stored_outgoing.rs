@@ -1,11 +1,10 @@
-
 use serde::{Deserialize, Serialize};
 use store::{AttachmentImage, MessageImportance};
 use teams_core::{AnnouncementBanner, Draft, DraftLine, LinkPreview, MentionInput};
 
 use crate::inline_image::{ImageData, ImageFormat};
-use crate::remote_image::{RemoteImage, RemoteKind};
 use crate::outgoing::{InlineImage, Outgoing, OutgoingFile, OutgoingImage, ReplyPreview};
+use crate::remote_image::{RemoteImage, RemoteKind};
 
 #[derive(Serialize, Deserialize)]
 enum StoredObject {

@@ -3,9 +3,9 @@
 
 #![allow(dead_code)] // the views that draw these land after this module
 
+use crate::ui::text;
 use app_backend::schemes::active_palette;
 use rune::*;
-use crate::ui::text;
 
 use crate::icons::sym;
 use crate::ui::ts;
@@ -49,7 +49,11 @@ pub fn avatar(name: &str, size: f32, presence: Option<Presence>) -> El {
         .radius(size / 2.0)
         .fill(rgb(background))
         .center()
-        .child(text(initials(name)).font(ts((size * INITIALS_RATIO).round(), 600.0)).color(rgb(WHITE)));
+        .child(
+            text(initials(name))
+                .font(ts((size * INITIALS_RATIO).round(), 600.0))
+                .color(rgb(WHITE)),
+        );
     let mut root = el().size(size, size).child(face);
     if let Some(presence) = presence {
         root = root.child(presence_dot(presence, size));
@@ -57,34 +61,64 @@ pub fn avatar(name: &str, size: f32, presence: Option<Presence>) -> El {
     root
 }
 
-fn photo<'a, A: crate::types::Actions + 'static>(s: &'a crate::ui::UiState<A>, id: Option<&str>) -> Option<&'a Image> {
-    id.and_then(|id| s.media.image(&format!("avatar:{id}"))).filter(|image| image.is_ready() && image.error().is_none())
+fn photo<'a, A: crate::types::Actions + 'static>(
+    s: &'a crate::ui::UiState<A>,
+    id: Option<&str>,
+) -> Option<&'a Image> {
+    id.and_then(|id| s.media.image(&format!("avatar:{id}")))
+        .filter(|image| image.is_ready() && image.error().is_none())
 }
 
-pub fn person<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>, name: &str, id: Option<&str>, size: f32, presence: Option<Presence>) -> El {
+pub fn person<A: crate::types::Actions + 'static>(
+    s: &crate::ui::UiState<A>,
+    name: &str,
+    id: Option<&str>,
+    size: f32,
+    presence: Option<Presence>,
+) -> El {
     let Some(image) = photo(s, id) else {
         return avatar(name, size, presence);
     };
-    let mut root = el().size(size, size).child(el().size(size, size).radius(size / 2.0).pixels_fit(image.pixels(), SurfaceFit::Fill).label(name));
-    if let Some(presence) = presence { root = root.child(presence_dot(presence, size)); }
+    let mut root = el().size(size, size).child(
+        el().size(size, size)
+            .radius(size / 2.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill)
+            .label(name),
+    );
+    if let Some(presence) = presence {
+        root = root.child(presence_dot(presence, size));
+    }
     root
 }
 
 /// A chat's avatar: the other person, the group's own picture, else two of its members as a pair.
-pub fn chat<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>, title: &str, chat_id: &str, size: f32) -> El {
+pub fn chat<A: crate::types::Actions + 'static>(
+    s: &crate::ui::UiState<A>,
+    title: &str,
+    chat_id: &str,
+    size: f32,
+) -> El {
     let details = s.details.get(chat_id);
     let avatar_id = details.and_then(|d| d.avatar_id.as_deref());
     let group = details.map_or(&[][..], |d| d.group.as_slice());
     match group {
-        [first, second, ..] if photo(s, avatar_id).is_none() => group_avatar(s, [first, second], size),
-        [only] if photo(s, avatar_id).is_none() => person(s, &only.display_name, only.user_id.as_deref(), size, None),
+        [first, second, ..] if photo(s, avatar_id).is_none() => {
+            group_avatar(s, [first, second], size)
+        }
+        [only] if photo(s, avatar_id).is_none() => {
+            person(s, &only.display_name, only.user_id.as_deref(), size, None)
+        }
         _ => person(s, title, avatar_id, size, chat_presence(details)),
     }
 }
 
 /// Two avatars overlapped on a diagonal, as the GPUI pair: the first at top left, the second
 /// at bottom right inside a ring of the surface colour. Photos when loaded, else initials.
-fn group_avatar<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>, members: [&store::MemberRecord; 2], size: f32) -> El {
+fn group_avatar<A: crate::types::Actions + 'static>(
+    s: &crate::ui::UiState<A>,
+    members: [&store::MemberRecord; 2],
+    size: f32,
+) -> El {
     let small = (size * PAIR_RATIO).round();
     let [first, second] = members;
     let ring = el()
@@ -93,9 +127,24 @@ fn group_avatar<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>, m
         .fill(rgb(active_palette().surface))
         .center()
         .absolute(size - small, size - small)
-        .child(person(s, &second.display_name, second.user_id.as_deref(), small - 2.0 * PRESENCE_RING, None));
+        .child(person(
+            s,
+            &second.display_name,
+            second.user_id.as_deref(),
+            small - 2.0 * PRESENCE_RING,
+            None,
+        ));
     el().size(size, size)
-        .child(person(s, &first.display_name, first.user_id.as_deref(), small, None).absolute(0.0, 0.0))
+        .child(
+            person(
+                s,
+                &first.display_name,
+                first.user_id.as_deref(),
+                small,
+                None,
+            )
+            .absolute(0.0, 0.0),
+        )
         .child(ring)
 }
 
@@ -110,8 +159,7 @@ fn presence_dot(presence: Presence, avatar_size: f32) -> El {
     };
     let outer = presence_size(avatar_size);
     let inner = outer - 2.0 * PRESENCE_RING;
-    el()
-        .size(outer, outer)
+    el().size(outer, outer)
         .radius(outer / 2.0)
         .fill(rgb(palette.surface))
         .center()
@@ -120,12 +168,17 @@ fn presence_dot(presence: Presence, avatar_size: f32) -> El {
 }
 
 fn presence_size(avatar_size: f32) -> f32 {
-    (avatar_size * PRESENCE_RATIO).round().clamp(PRESENCE_MIN, PRESENCE_MAX)
+    (avatar_size * PRESENCE_RATIO)
+        .round()
+        .clamp(PRESENCE_MIN, PRESENCE_MAX)
 }
 
 /// First letters of the first and last word, or the first letter of a single word; `?` for none.
 fn initials(name: &str) -> String {
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
     let letters: Vec<char> = match words.as_slice() {
         [] => return "?".to_owned(),
         [single] => single.chars().take(1).collect(),
@@ -146,7 +199,12 @@ fn palette_index(key: &str, len: usize) -> usize {
 
 pub(crate) fn rgb(value: u32) -> Color {
     let channel = |shift: u32| rune::color::srgb_decode(((value >> shift) & 0xFF) as f32 / 255.0);
-    Color { r: channel(16), g: channel(8), b: channel(0), a: 1.0 }
+    Color {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: 1.0,
+    }
 }
 
 #[cfg(test)]
@@ -156,7 +214,10 @@ mod tests {
     #[test]
     fn numeric_colours_match_hex_decoding() {
         for value in [0, 0xFFFFFF, 0x123456, 0x5B5FC7, 0xFF0000] {
-            assert_eq!(rgb(value), rune::color::hex(&format!("#{value:06X}")).unwrap());
+            assert_eq!(
+                rgb(value),
+                rune::color::hex(&format!("#{value:06X}")).unwrap()
+            );
         }
     }
 
@@ -170,7 +231,10 @@ mod tests {
     #[test]
     fn colour_follows_the_name_hash_inside_the_palette() {
         let len = active_palette().avatar_palette.len();
-        assert_eq!(palette_index("Mara Lindqvist", len), palette_index("Mara Lindqvist", len));
+        assert_eq!(
+            palette_index("Mara Lindqvist", len),
+            palette_index("Mara Lindqvist", len)
+        );
         assert!(palette_index("Mara Lindqvist", len) < len);
     }
 

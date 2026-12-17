@@ -7,13 +7,16 @@ mod native;
 mod page_script;
 pub mod personal_account;
 mod request;
+mod request_count;
 mod scope;
 mod session;
 #[cfg(test)]
 mod test_tab;
+pub mod token_plane;
 mod trace;
 mod transport;
 pub mod trusted_url;
+pub mod user_realm;
 
 pub use app::{App, MCAS_SUFFIX, Target, find_app_tab, has_login_tab, is_login_url, is_mcas_url};
 pub use error::{Error, Result};
@@ -27,7 +30,10 @@ pub use personal_account::is_consumer_token_refused;
 pub use request::{
     ApiResponse, AugloopExchange, AugloopStage, BodyToken, Method, Request, SignalrExchange,
 };
+pub use request_count::take_request_counts;
 pub use scope::{GRAPH, IC3, NestedApp, PRESENCE, SPACES, Scope};
 pub use session::{DEFAULT_ENDPOINT, Session, SessionConfig, TabHold, UNSEAL_SCRIPT};
+pub use token_plane::{CONSUMER_TENANT_ID, CONSUMERS_AUTHORITY, TokenPlane, TokenTransport};
 pub use trace::{RequestTrace, TraceSink};
 pub use transport::{BoxFuture, CdpTransport, Diagnosis, OpenedTab, Transport};
+pub use user_realm::{RealmKind, classify_realm_json};

@@ -14,6 +14,7 @@ pub mod chat_settings;
 pub mod compose_copilot;
 pub mod conversations;
 pub mod copilot;
+pub mod custom_emojis;
 pub mod drafts;
 pub mod emotions;
 mod error;
@@ -30,6 +31,7 @@ mod mask;
 pub mod members;
 pub mod messages;
 pub mod messaging_policy;
+pub mod personal;
 pub mod pins;
 pub mod post_follow;
 pub mod presence;
@@ -53,6 +55,8 @@ pub mod translate;
 pub mod user_profiles;
 pub mod window;
 
+const CLIENT_VERSION: &str = "1415/26091712213";
+
 pub use activity_feed::{
     ACTIVITY_FEED_ID, ActivityFeed, ActivityHorizons, ActivityItem, ActivitySnapshot,
 };
@@ -64,10 +68,11 @@ pub use caldav::{
 };
 pub use calendar::{
     Attendee, AttendeeResponseCounts, BusyTime, Calendar, CalendarEvent, CalendarSource,
-    CreatedEvent, DialIn, EventAttendee, HomeCalendar, NewEvent, PersonSchedule, Reminder, Repeat,
-    Reply, ResponseType, ShowAs, apply_event_details, join_info_text, meet_now_join_url,
-    merge_calendar_events, new_event_body, new_event_body_with_join, normalize_join_url,
-    parse_calendar_events, parse_created_event, strip_html, truncate_preview,
+    CreatedEvent, DialIn, EventAttendee, HomeCalendar, NewEvent, OtherCalendar, PersonSchedule,
+    Reminder, Repeat, Reply, ResponseType, ShowAs, apply_event_details, join_info_text,
+    meet_now_join_url, merge_calendar_events, missing_permission, new_event_body,
+    new_event_body_with_join, normalize_join_url, parse_calendar_events, parse_created_event,
+    parse_graph_events, strip_html, truncate_preview,
 };
 pub use calllog::{CallDirection, CallLogEntry, CallOutcome};
 pub use cards::{
@@ -104,7 +109,8 @@ pub use language_settings::{
 };
 pub use links::{
     LinkImage, LinkInfo, MessageLinks, ams_full_size_url, hosted_content_image_url,
-    is_ams_image_url, is_link_image_url,
+    image_proxy_url, is_ams_image_url, is_ams_object_url, is_inline_image_preview,
+    is_link_image_url,
 };
 pub use mask::mask_conversation_id;
 pub use members::{
@@ -128,9 +134,9 @@ pub use reactions::{
 };
 pub use read_horizon::ReadHorizon;
 pub use realtime::{
-    CallbackReplier, EventKind, InstanceNames, MessageEvent, PresenceUpdate, Realtime,
-    RealtimeConfig, RealtimeEvent, StatusEvent, StatusKind, TrouterCallback, TrouterEndpoint,
-    TypingEvent,
+    CallbackReplier, Confirmed, EventKind, InstanceNames, Liveness, MessageEvent, PresenceUpdate,
+    Realtime, RealtimeConfig, RealtimeEvent, StatusEvent, StatusKind, TrouterCallback,
+    TrouterEndpoint, TypingEvent,
 };
 pub use recap::{
     Attendance, AttendanceRecord, Occurrence, Recap, RecordingDetails, TranscriptFormat,

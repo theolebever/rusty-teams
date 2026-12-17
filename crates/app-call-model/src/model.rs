@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calling::{
-    AttendeeLimits, CallCommand, CallState, CallUpdate, CameraDevice, CaptionEntry, CaptionState, ContentShare,
-    DeviceChoice, DeviceLists, EndKind, EndReason, HoldState, MeetingCapability, MeetingRole,
-    MeetingTarget, Progress, Reaction, Replacement, RosterEntry, ShareKind, ShareSource, SpeakingDetector, StatsSample, VideoHub,
-    SharePicker, VideoPicture, VideoWant,
+    AttendeeLimits, CallCommand, CallState, CallUpdate, CameraDevice, CaptionEntry, CaptionState,
+    ContentShare, DeviceChoice, DeviceLists, EndKind, EndReason, HoldState, MeetingCapability,
+    MeetingRole, MeetingTarget, MicStatus, Progress, Reaction, Replacement, RosterEntry, ShareKind,
+    SharePicker, ShareSource, SpeakingDetector, StatsSample, VideoHub, VideoPicture, VideoWant,
 };
 use teams_core::RecordingPolicy;
 use tokio::sync::mpsc::UnboundedSender;
@@ -29,7 +29,6 @@ use super::stage_layout::{
 use super::transcript::{Transcript, TranscriptEntry};
 use super::view_settings::{CallLayout, ViewSettings};
 
-pub const TEST_CALL_TITLE: &str = "Test call";
 pub const ECHO_NAME: &str = "Teams echo";
 pub const ECHO_MRI: &str = calling::signaling::ECHO_BOT_MRI;
 const ORGID_PREFIX: &str = "8:orgid:";
@@ -109,10 +108,17 @@ impl ConsultCall {
 
     pub fn banner_text(&self) -> String {
         match self.transfer {
-            ConsultTransfer::Idle => format!("{} is on hold", self.held_name),
-            ConsultTransfer::Pending | ConsultTransfer::Done => {
-                format!("Transferring {} to {}...", self.held_name, self.target.1)
-            }
+            ConsultTransfer::Idle => app_backend::ui_locale::tr_with(
+                "calls.model.consult_on_hold",
+                &[("name", self.held_name.as_str())],
+            ),
+            ConsultTransfer::Pending | ConsultTransfer::Done => app_backend::ui_locale::tr_with(
+                "calls.model.consult_transferring",
+                &[
+                    ("name", self.held_name.as_str()),
+                    ("target", self.target.1.as_str()),
+                ],
+            ),
         }
     }
 }
@@ -282,6 +288,7 @@ pub struct CallModel {
     pub progress: Option<Progress>,
     pub muted: bool,
     pub listen_only: bool,
+    pub mic_status: MicStatus,
     pub audio_off: bool,
     pub lobby: bool,
     pub can_end_meeting: bool,
@@ -290,6 +297,8 @@ pub struct CallModel {
     pub output: DeviceChoice,
     pub devices: DeviceLists,
     pub local_speaking: bool,
+    /// Lit segments of the microphone level row, 0..=`mic_meter::SEGMENTS`.
+    pub mic_level: u8,
     pub remote_speaking: bool,
     pub speaking_mris: Vec<String>,
     pub connected_since: Option<Instant>,
@@ -353,6 +362,7 @@ impl CallModel {
             progress: None,
             muted: false,
             listen_only: false,
+            mic_status: MicStatus::Ready,
             audio_off: false,
             lobby: false,
             can_end_meeting: false,
@@ -361,6 +371,7 @@ impl CallModel {
             output: DeviceChoice::SystemDefault,
             devices: DeviceLists::default(),
             local_speaking: false,
+            mic_level: 0,
             remote_speaking: false,
             speaking_mris: Vec::new(),
             connected_since: None,
@@ -418,7 +429,7 @@ impl CallModel {
     pub fn test() -> Self {
         Self::base(
             CallKind::Test,
-            TEST_CALL_TITLE,
+            &app_backend::ui_locale::tr("calls.model.test_call"),
             ECHO_NAME,
             vec![Tile::invited(ECHO_MRI, ECHO_NAME)],
         )
@@ -476,11 +487,22 @@ impl CallModel {
                 self.muted = muted;
                 if muted {
                     self.local_speaking = false;
+                    self.mic_level = 0;
                     self.local_detector.reset();
                 }
             }
             CallUpdate::Levels { local, remote } => {
                 self.local_speaking = !self.muted && self.local_detector.update(local);
+                // Nobody hears the microphone while muted, on hold or
+                // reconnecting, so the row stays dark although levels come.
+                let sending = !self.muted
+                    && self.hold == HoldState::Active
+                    && matches!(self.state, CallState::Connected { .. });
+                self.mic_level = if sending {
+                    crate::mic_meter::segments(local)
+                } else {
+                    0
+                };
                 self.remote_speaking = self.remote_detector.update(remote);
             }
             CallUpdate::Devices(devices) => self.devices = devices,
@@ -489,6 +511,7 @@ impl CallModel {
                 self.output = output;
             }
             CallUpdate::ListenOnly(listen_only) => self.listen_only = listen_only,
+            CallUpdate::Microphone(status) => self.mic_status = status,
             CallUpdate::Stats { .. } => {}
             CallUpdate::Progress(progress) => self.progress = Some(progress),
             CallUpdate::Roster(entries) => {
@@ -540,7 +563,14 @@ impl CallModel {
             CallUpdate::RecordingPending(pending) => self.record_pending = pending,
             CallUpdate::MeetingTenant(tenant) => self.meeting_tenant = Some(tenant),
             CallUpdate::ConsentRequired(required) => self.consent_required = required,
-            CallUpdate::Hold(hold) => self.hold = hold,
+            CallUpdate::Hold(hold) => {
+                self.hold = hold;
+                // Nobody hears the microphone on hold: the row goes dark at
+                // once, not with the next level tick.
+                if hold != HoldState::Active {
+                    self.mic_level = 0;
+                }
+            }
             CallUpdate::Health(health) => self.health.apply(health),
             CallUpdate::IncomingVideo(enabled) => self.health.incoming_video = enabled,
             CallUpdate::Whiteboard(share) => self.whiteboard = share,
@@ -564,7 +594,7 @@ impl CallModel {
             return;
         }
         let speaker = if entry.display_name.is_empty() {
-            "Someone".to_owned()
+            app_backend::ui_locale::tr("calls.model.someone")
         } else {
             entry.display_name
         };
@@ -617,6 +647,7 @@ impl CallModel {
 
     fn silence(&mut self) {
         self.local_speaking = false;
+        self.mic_level = 0;
         self.remote_speaking = false;
         self.speaking_mris.clear();
         self.local_detector.reset();
@@ -731,8 +762,14 @@ impl CallModel {
                 .any(|tile| !before.contains(&tile.mri))
     }
 
+    /// Organizers, co-organizers and presenters admit from the lobby, as Teams does with its
+    /// default meeting option ("Who can admit from the lobby": organizers and presenters).
+    /// Attendees do not. Where the organizer limited it to organizers, the server refuses a
+    /// presenter's admit.
     pub fn can_admit(&self) -> bool {
-        self.can_manage() && self.is_live() && !self.lobby
+        (self.can_manage() || self.own_role == Some(MeetingRole::Presenter))
+            && self.is_live()
+            && !self.lobby
     }
 
     pub fn is_pinned(&self, mri: &str) -> bool {
@@ -1088,8 +1125,14 @@ impl CallModel {
             .find(|tile| &tile.mri == sharer)
             .map(|tile| tile.name.as_str())
             .filter(|name| !name.is_empty())
-            .unwrap_or("Someone");
-        Some(format!("{name} is sharing"))
+            .map_or_else(
+                || app_backend::ui_locale::tr("calls.model.someone"),
+                str::to_owned,
+            );
+        Some(app_backend::ui_locale::tr_with(
+            "calls.model.is_sharing",
+            &[("name", name.as_str())],
+        ))
     }
 
     pub fn whiteboard_label(&self) -> Option<String> {
@@ -1100,8 +1143,14 @@ impl CallModel {
             .and_then(|presenter| self.tiles.iter().find(|tile| tile.mri == presenter))
             .map(|tile| tile.name.as_str())
             .filter(|name| !name.is_empty())
-            .unwrap_or("Someone");
-        Some(format!("{name} is sharing a whiteboard"))
+            .map_or_else(
+                || app_backend::ui_locale::tr("calls.model.someone"),
+                str::to_owned,
+            );
+        Some(app_backend::ui_locale::tr_with(
+            "calls.model.is_sharing_whiteboard",
+            &[("name", name.as_str())],
+        ))
     }
 
     pub fn whiteboard_url(&self) -> Option<&str> {
@@ -1137,12 +1186,13 @@ impl CallModel {
     }
 
     pub fn tile_caption(&self, tile: &Tile) -> Option<&'static str> {
+        use crate::i18n::tr_static;
         match tile.state {
             TileState::Invited => Some(match self.progress {
-                Some(Progress::Ringing) => "Ringing",
-                _ => "Calling...",
+                Some(Progress::Ringing) => tr_static("calls.model.ringing"),
+                _ => tr_static("calls.model.calling"),
             }),
-            TileState::Left => Some("Left"),
+            TileState::Left => Some(tr_static("calls.model.left")),
             TileState::Present | TileState::InLobby => None,
         }
     }
@@ -1154,10 +1204,10 @@ impl CallModel {
 
     pub fn connecting_text(&self) -> &'static str {
         match (self.kind, self.progress) {
-            (CallKind::Meeting, _) => "Joining...",
-            (_, _) if self.incoming => "Connecting...",
-            (_, Some(Progress::Ringing)) => "Ringing",
-            _ => "Calling...",
+            (CallKind::Meeting, _) => crate::i18n::tr_static("calls.model.joining"),
+            (_, _) if self.incoming => crate::i18n::tr_static("calls.model.connecting"),
+            (_, Some(Progress::Ringing)) => crate::i18n::tr_static("calls.model.ringing"),
+            _ => crate::i18n::tr_static("calls.model.calling"),
         }
     }
 
@@ -1210,6 +1260,12 @@ impl CallModel {
         !self.cameras.is_empty()
     }
 
+    /// The camera choice the camera menu ticks: a saved camera that is not
+    /// in the list runs as the default camera, so the default is ticked.
+    pub fn camera_in_use(&self) -> DeviceChoice {
+        calling::camera::camera_present_or_default(&self.cameras, &self.camera)
+    }
+
     pub fn can_share(&self) -> bool {
         self.is_live() && (self.uses_portal_picker() || !self.share_sources.is_empty())
     }
@@ -1232,10 +1288,13 @@ impl CallModel {
             .collect()
     }
 
+    /// The latest thumbnail of a screen or window. Matched by id and kind, not title, so an open
+    /// share menu still finds it after the window's title changed.
     pub fn share_thumbnail(&self, source: &ShareSource) -> Option<&Arc<VideoPicture>> {
         self.share_thumbnails
             .iter()
-            .find(|(known, _)| known == source)
+            .rev()
+            .find(|(known, _)| known.id == source.id && known.kind == source.kind)
             .map(|(_, picture)| picture)
     }
 
@@ -1244,6 +1303,16 @@ impl CallModel {
             .iter()
             .filter(|source| source.kind == ShareKind::Window)
             .collect()
+    }
+
+    /// The user is not muted, but the others cannot hear them: the microphone still starts or
+    /// did not start.
+    pub fn unheard(&self) -> Option<MicStatus> {
+        (!self.muted
+            && self.hold == HoldState::Active
+            && self.can_unmute()
+            && self.mic_status != MicStatus::Ready)
+            .then_some(self.mic_status)
     }
 
     pub fn can_unmute(&self) -> bool {
@@ -1262,18 +1331,33 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 }
 
 pub fn ended_notice(reason: &EndReason, elapsed: Option<Duration>, peer_name: &str) -> String {
+    use app_backend::ui_locale::{tr, tr_with};
     let ended = || match elapsed {
-        Some(elapsed) => format!("Call ended {}", format_elapsed(elapsed)),
-        None => "Call ended".to_owned(),
+        Some(elapsed) => tr_with(
+            "calls.model.call_ended_after",
+            &[("elapsed", format_elapsed(elapsed).as_str())],
+        ),
+        None => tr("calls.model.call_ended"),
     };
     match reason {
-        EndReason::Cancelled => "Call cancelled".to_owned(),
-        EndReason::Dropped => "Call dropped".to_owned(),
-        EndReason::Failed(message) => format!("Call failed: {message}"),
+        EndReason::Cancelled => tr("calls.model.call_cancelled"),
+        EndReason::Dropped => tr("calls.model.end_dropped"),
+        EndReason::Failed(message) => {
+            let text = if message == "The call stopped unexpectedly" {
+                tr("calls.model.unexpected_stop")
+            } else {
+                message.clone()
+            };
+            tr_with("calls.model.call_failed", &[("message", &text)])
+        }
         EndReason::LocalHangup => ended(),
-        EndReason::Remote(EndKind::Declined) => format!("{peer_name} declined"),
-        EndReason::Remote(EndKind::NoAnswer) => "No answer".to_owned(),
-        EndReason::Remote(EndKind::Unavailable) => format!("{peer_name} is not available"),
+        EndReason::Remote(EndKind::Declined) => {
+            tr_with("calls.model.peer_declined", &[("name", peer_name)])
+        }
+        EndReason::Remote(EndKind::NoAnswer) => tr("calls.model.no_answer"),
+        EndReason::Remote(EndKind::Unavailable) => {
+            tr_with("calls.model.peer_unavailable", &[("name", peer_name)])
+        }
         EndReason::Remote(_) => ended(),
     }
 }
@@ -1281,6 +1365,19 @@ pub fn ended_notice(reason: &EndReason, elapsed: Option<Duration>, peer_name: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_menu_ticks_the_default_camera_when_the_saved_one_is_gone() {
+        let mut model = CallModel::test();
+        model.camera = DeviceChoice::Device("0x1100000046d0892".into());
+        model.apply(CallUpdate::Cameras(vec![CameraDevice {
+            key: "0x8020000005ac8514".into(),
+            name: "Camera".into(),
+        }]));
+        assert_eq!(model.camera_in_use(), DeviceChoice::SystemDefault);
+        model.camera = DeviceChoice::Device("0x8020000005ac8514".into());
+        assert_eq!(model.camera_in_use(), model.camera);
+    }
 
     fn audio(index: u16, guid: &str, name: &str) -> calling::AudioDevice {
         calling::AudioDevice {
@@ -1412,6 +1509,59 @@ mod tests {
     }
 
     #[test]
+    fn the_mic_level_follows_the_local_level_and_drops_on_mute() {
+        let mut model = connected_model();
+        model.apply(CallUpdate::Levels {
+            local: 0.1,
+            remote: 0.0,
+        });
+        assert_eq!(model.mic_level, crate::mic_meter::segments(0.1));
+        assert!(model.mic_level > 0);
+        model.apply(CallUpdate::Muted(true));
+        assert_eq!(model.mic_level, 0);
+        model.apply(CallUpdate::Levels {
+            local: 0.1,
+            remote: 0.0,
+        });
+        assert_eq!(model.mic_level, 0);
+        model.apply(CallUpdate::Muted(false));
+        model.apply(CallUpdate::Levels {
+            local: 1.0,
+            remote: 0.0,
+        });
+        assert_eq!(model.mic_level, crate::mic_meter::SEGMENTS);
+        model.apply(CallUpdate::State(CallState::Reconnecting {
+            since: Instant::now(),
+        }));
+        assert_eq!(model.mic_level, 0);
+        model.apply(CallUpdate::Levels {
+            local: 1.0,
+            remote: 0.0,
+        });
+        assert_eq!(model.mic_level, 0, "no level while reconnecting");
+    }
+
+    #[test]
+    fn the_mic_level_stays_dark_on_hold() {
+        let mut model = connected_model();
+        model.apply(CallUpdate::Levels {
+            local: 1.0,
+            remote: 0.0,
+        });
+        assert_eq!(model.mic_level, crate::mic_meter::SEGMENTS);
+        model.apply(CallUpdate::Hold(HoldState::Local));
+        assert_eq!(
+            model.mic_level, 0,
+            "dark at once when the call goes on hold"
+        );
+        model.apply(CallUpdate::Levels {
+            local: 1.0,
+            remote: 0.0,
+        });
+        assert_eq!(model.mic_level, 0);
+    }
+
+    #[test]
     fn muting_switches_the_local_ring_off_at_once() {
         let mut model = connected_model();
         model.apply(CallUpdate::Levels {
@@ -1502,6 +1652,23 @@ mod tests {
             "Connecting..."
         );
         assert_eq!(CallModel::test().connecting_text(), "Calling...");
+    }
+
+    #[test]
+    fn an_unmuted_user_is_unheard_until_the_microphone_records() {
+        let mut model = CallModel::incoming("Ada", "8:ada", "Ada");
+        assert_eq!(model.unheard(), None);
+        model.apply(CallUpdate::Microphone(MicStatus::Starting));
+        assert_eq!(model.unheard(), Some(MicStatus::Starting));
+        assert!(
+            model.can_unmute(),
+            "the user can still mute while it starts"
+        );
+        model.apply(CallUpdate::Muted(true));
+        assert_eq!(model.unheard(), None);
+        model.apply(CallUpdate::Muted(false));
+        model.apply(CallUpdate::Microphone(MicStatus::Ready));
+        assert_eq!(model.unheard(), None);
     }
 
     #[test]
@@ -2120,6 +2287,29 @@ mod tests {
             true,
         )]));
         assert!(!guest.someone_entered_the_lobby(&empty));
+    }
+
+    #[test]
+    fn a_presenter_admits_from_the_lobby_and_an_attendee_does_not() {
+        for (role, admits) in [
+            (MeetingRole::Presenter, true),
+            (MeetingRole::Attendee, false),
+        ] {
+            let mut model = meeting_with_me();
+            model.apply(CallUpdate::State(CallState::Connected {
+                since: Instant::now(),
+            }));
+            let empty = model.lobby_mris();
+            model.apply(CallUpdate::Roster(vec![
+                RosterEntry {
+                    role: Some(role),
+                    ..entry("8:orgid:me", "Me", false, false)
+                },
+                entry("8:orgid:g1", "Gast Eins", false, true),
+            ]));
+            assert_eq!(model.can_admit(), admits, "{role:?}");
+            assert_eq!(model.someone_entered_the_lobby(&empty), admits, "{role:?}");
+        }
     }
 
     #[test]

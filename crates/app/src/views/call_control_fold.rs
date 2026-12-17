@@ -11,6 +11,7 @@ use super::call_view::reaction_glyph;
 use super::call_view_menu::view_items;
 use crate::app_state::AppState;
 use crate::call::CallModel;
+use crate::i18n::{tr, tr_with};
 
 pub(super) const TITLE_RESERVE: f32 = 280.;
 const LEAVE_WIDTH: f32 = 96.;
@@ -22,6 +23,9 @@ pub enum Foldable {
     RaiseHand,
     People,
     Chat,
+    /// "Return to main meeting" in a breakout room whose toolbar has no
+    /// room for it beside Leave.
+    ReturnMain,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -62,13 +66,21 @@ pub fn fixed_controls_width(
         } else {
             0.
         };
-    let leave_width = LEAVE_WIDTH
+    devices_width
+        + more_width
+        + leave_width(has_leave_menu)
+        + 5. * GROUP_GAP
+        + 2. * GROUP_DIVIDER_WIDTH
+}
+
+/// The width of the Leave button, with its menu chevron when it has one.
+pub fn leave_width(has_leave_menu: bool) -> f32 {
+    LEAVE_WIDTH
         + if has_leave_menu {
             SPLIT_CHEVRON_WIDTH + 4. + 1.
         } else {
             0.
-        };
-    devices_width + more_width + leave_width + 5. * GROUP_GAP + 2. * GROUP_DIVIDER_WIDTH
+        }
 }
 
 pub fn in_more_menu(folded: Vec<Foldable>) -> Vec<Foldable> {
@@ -111,6 +123,7 @@ pub fn folded_items(
             Foldable::RaiseHand => hand_item(popup, app, model),
             Foldable::People => people_item(popup, app, folded.people_open),
             Foldable::Chat => chat_item(popup, app, folded),
+            Foldable::ReturnMain => return_main_item(popup, app),
         };
     }
     popup.separator()
@@ -128,11 +141,21 @@ fn view_submenu(
     let model = model.clone();
     popup.submenu_with_icon(
         Some(Icon::new(IconName::LayoutGrid)),
-        "View",
+        tr("calls.chrome.view"),
         window,
         cx,
         move |menu, _, _| view_items(menu, &app, &model, fullscreen),
     )
+}
+
+/// Call reactions travel under their wire names; unknown ones show as they are.
+pub(super) fn reaction_text(name: &str) -> String {
+    match name {
+        "like" | "heart" | "applause" | "laugh" | "surprised" => {
+            tr(&format!("calls.reaction.{name}"))
+        }
+        other => other.to_owned(),
+    }
 }
 
 fn reactions_submenu(
@@ -146,7 +169,7 @@ fn reactions_submenu(
     let can_react = model.can_react();
     popup.submenu_with_icon(
         Some(Icon::new(IconName::FaceSlightlySmiling)),
-        "Reactions",
+        tr("calls.chrome.reactions"),
         window,
         cx,
         move |mut menu, _, _| {
@@ -156,7 +179,7 @@ fn reactions_submenu(
                     PopupMenuItem::new(format!(
                         "{} {}",
                         reaction_glyph(&reaction),
-                        reaction.name()
+                        reaction_text(reaction.name())
                     ))
                     .disabled(!can_react)
                     .on_click(move |_, _, cx| {
@@ -175,10 +198,14 @@ fn hand_item(popup: PopupMenu, app: &Entity<AppState>, model: &CallModel) -> Pop
     let app = app.clone();
     let raised = model.own_hand.is_some();
     popup.item(
-        PopupMenuItem::new(if raised { "Lower hand" } else { "Raise hand" })
-            .icon(IconName::Hand)
-            .disabled(!model.can_react())
-            .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_hand(cx))),
+        PopupMenuItem::new(if raised {
+            tr("calls.chrome.lower_hand")
+        } else {
+            tr("calls.chrome.raise_hand")
+        })
+        .icon(IconName::Hand)
+        .disabled(!model.can_react())
+        .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_hand(cx))),
     )
 }
 
@@ -186,9 +213,9 @@ fn people_item(popup: PopupMenu, app: &Entity<AppState>, open: bool) -> PopupMen
     let app = app.clone();
     popup.item(
         PopupMenuItem::new(if open {
-            "Close the people list"
+            tr("calls.people.close_list")
         } else {
-            "Show people"
+            tr("calls.people.show")
         })
         .icon(IconName::Users)
         .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_people(cx))),
@@ -198,14 +225,25 @@ fn people_item(popup: PopupMenu, app: &Entity<AppState>, open: bool) -> PopupMen
 fn chat_item(popup: PopupMenu, app: &Entity<AppState>, folded: &FoldedControls) -> PopupMenu {
     let app = app.clone();
     let label = match (folded.chat_open, folded.chat_unread) {
-        (true, _) => "Close the chat".to_owned(),
-        (false, 0) => "Open the chat".to_owned(),
-        (false, unread) => format!("Open the chat ({unread})"),
+        (true, _) => tr("calls.chrome.close_chat"),
+        (false, 0) => tr("calls.chrome.open_chat"),
+        (false, unread) => tr_with(
+            "calls.chrome.open_chat_unread",
+            &[("count", &unread.to_string())],
+        ),
     };
     popup.item(
         PopupMenuItem::new(label)
             .icon(IconName::MessageCircle)
             .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_chat(cx))),
+    )
+}
+
+fn return_main_item(popup: PopupMenu, app: &Entity<AppState>) -> PopupMenu {
+    let app = app.clone();
+    popup.item(
+        PopupMenuItem::new(tr("calls.chrome.return_main"))
+            .on_click(move |_, _, cx| app.update(cx, |state, cx| state.return_to_main_meeting(cx))),
     )
 }
 

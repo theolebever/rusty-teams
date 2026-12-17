@@ -9,22 +9,25 @@ use gpui_kit::*;
 use super::widgets::icon;
 use crate::app_state::Mode;
 use crate::appearance::AppIcon;
+use crate::i18n::tr;
 use crate::theme;
 use crate::updater::UpdateStatus;
 
-pub const TITLE_BAR_HEIGHT: f32 = 40.;
-const SEARCH_WIDTH: f32 = 380.;
+pub const TITLE_BAR_HEIGHT: f32 = 48.;
+const SEARCH_WIDTH: f32 = 470.;
 const SEARCH_MIN_WIDTH: f32 = 240.;
 const SEARCH_MIN_VISIBLE_WIDTH: f32 = 36.;
-const SEARCH_HEIGHT: f32 = 28.;
+const SEARCH_HEIGHT: f32 = 32.;
 const SEARCH_GAP: f32 = 8.;
 const SHORTCUT_MIN_WIDTH: f32 = 200.;
-const SEARCH_HINT: &str = "Search chats, people and channels";
 const SHORTCUT_HINT: &str = "Ctrl K";
 const APP_ICON_SIZE: f32 = 18.;
 /// Frame of one macOS traffic light button (14 x 14 since macOS 26).
 const TRAFFIC_LIGHT_SIZE: f32 = 14.;
 const TRAFFIC_LIGHT_LEFT: f32 = 9.;
+/// Left inset that clears the macOS traffic lights in a window opened with [`window_options`].
+/// The same 80 px the title bar keeps free on macOS (`TITLE_BAR_LEFT_PADDING` in gpui-component).
+pub const TRAFFIC_LIGHTS_INSET: f32 = 80.;
 
 /// Base options for a window that renders a [`TitleBar`] of [`TITLE_BAR_HEIGHT`], with the macOS traffic lights centered in it.
 pub fn window_options() -> WindowOptions {
@@ -34,6 +37,12 @@ pub fn window_options() -> WindowOptions {
             px(TRAFFIC_LIGHT_LEFT),
             px((TITLE_BAR_HEIGHT - TRAFFIC_LIGHT_SIZE) / 2.),
         ));
+    }
+    // GPUI asks for server decorations by default. GNOME has none and falls back to the
+    // client side, but KWin grants them and stacks its own title bar above ours.
+    #[cfg(target_os = "linux")]
+    {
+        options.window_decorations = Some(WindowDecorations::Client);
     }
     options
 }
@@ -50,27 +59,35 @@ pub fn app_icon_image(app_icon: AppIcon) -> Arc<Image> {
         .clone()
 }
 
-fn mode_pill(label: &'static str) -> Div {
+fn mode_pill(label: String) -> Div {
+    title_pill(label, theme::amber()).debug_selector(|| "shell/title-bar/mode-pill".into())
+}
+
+fn account_pill(account: SharedString) -> Div {
+    title_pill(account, theme::accent_text())
+        .debug_selector(|| "shell/title-bar/account-pill".into())
+}
+
+fn title_pill(label: impl Into<SharedString>, color: Hsla) -> Div {
     div()
-        .debug_selector(|| "shell/title-bar/mode-pill".into())
         .flex_none()
         .px(px(8.))
         .h(px(18.))
         .flex()
         .items_center()
         .rounded_full()
-        .bg(theme::amber().opacity(0.14))
+        .bg(color.opacity(0.14))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::amber())
-        .child(label)
+        .text_color(color)
+        .child(label.into())
 }
 
-pub fn mode_label(mode: Mode) -> Option<&'static str> {
+pub fn mode_label(mode: Mode) -> Option<String> {
     if mode.demo {
-        Some("Demo")
+        Some(tr("title_bar.demo"))
     } else if mode.read_only {
-        Some("Read-only")
+        Some(tr("title_bar.read_only"))
     } else {
         None
     }
@@ -107,9 +124,9 @@ pub fn update_button(
             })
             .when(installing, |button| button.opacity(0.7))
             .child(if installing {
-                "Restarting..."
+                tr("shell.restarting")
             } else {
-                "Restart to update"
+                tr("shell.restart_to_update")
             })
             .into_any_element(),
     )
@@ -143,8 +160,10 @@ struct Reserved {
 
 #[derive(IntoElement)]
 struct TitleBarRow {
+    menu: Option<AnyElement>,
     app_icon: AppIcon,
-    mode_label: Option<&'static str>,
+    account: Option<SharedString>,
+    mode_label: Option<String>,
     controls: Vec<AnyElement>,
     on_search: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
     on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
@@ -153,15 +172,20 @@ struct TitleBarRow {
 /// `on_close` runs for the close button the app draws itself on Linux with client-side
 /// decorations. Every other close (the window manager's button, and on Windows the drawn button,
 /// which is a native caption control) goes through `on_window_should_close`.
+/// `menu` leads the row, left of the app icon: the button that opens the folded rail.
 pub fn render_title_bar(
+    menu: Option<AnyElement>,
     app_icon: AppIcon,
-    mode_label: Option<&'static str>,
+    account: Option<SharedString>,
+    mode_label: Option<String>,
     controls: impl IntoIterator<Item = AnyElement>,
     on_search: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     TitleBarRow {
+        menu,
         app_icon,
+        account,
         mode_label,
         controls: controls.into_iter().collect(),
         on_search: Box::new(on_search),
@@ -201,7 +225,13 @@ fn search_box(
                 .flex_none()
                 .child(icon(IconName::Search, 14., theme::text_muted())),
         )
-        .child(div().flex_1().min_w_0().truncate().child(SEARCH_HINT))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(tr("shell.search_hint")),
+        )
         .when(span.width >= SHORTCUT_MIN_WIDTH, |search| {
             search.child(
                 div()
@@ -228,24 +258,30 @@ impl RenderOnce for TitleBarRow {
                 window_width - reserved.trailing_from_right,
             )
         });
+        // The menu button only shows in a narrow window, where the search needs the name's room.
+        let show_name = self.menu.is_none();
         let leading = h_flex()
             .debug_selector(|| "shell/title-bar/leading".into())
             .flex_none()
             .h_full()
             .gap(px(12.))
             .items_center()
+            .children(self.menu.map(outside_caption))
             .child(
                 img(app_icon_image(self.app_icon))
                     .size(px(APP_ICON_SIZE))
                     .flex_none(),
             )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(app_base::APP_NAME),
-            )
+            .when(show_name, |leading| {
+                leading.child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(app_base::APP_NAME),
+                )
+            })
+            .children(self.account.map(account_pill))
             .children(self.mode_label.map(mode_pill));
         let trailing = h_flex()
             .debug_selector(|| "shell/title-bar/trailing".into())
@@ -303,6 +339,7 @@ impl RenderOnce for TitleBarRow {
 
 #[cfg(test)]
 mod tests {
+    use crate::i18n::tr;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -342,8 +379,10 @@ mod tests {
                     .size_full(),
                 )
                 .child(render_title_bar(
+                    None,
                     AppIcon::ALL[0],
-                    Some("Demo"),
+                    Some("work".into()),
+                    Some(tr("title_bar.demo")),
                     [
                         update_button(&UpdateStatus::Ready, move |_, _, _| {
                             restarts.set(restarts.get() + 1)
@@ -379,6 +418,7 @@ mod tests {
             ("shell/title-bar/own-status", false),
             ("shell/title-bar/search", false),
             ("shell/title-bar/leading", true),
+            ("shell/title-bar/account-pill", true),
         ] {
             let Some(bounds) = window_cx.debug_bounds(selector) else {
                 found.push(format!("{selector} was not rendered"));

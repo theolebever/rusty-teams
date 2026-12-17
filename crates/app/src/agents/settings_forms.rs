@@ -1,16 +1,24 @@
 use std::rc::Rc;
 
-use agents::{AgentBackend, Environment, environment_choices, output_choices, same_environment_kind};
+use agents::{
+    AgentBackend, Environment, environment_choices, output_choices, same_environment_kind,
+};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, h_flex, input::Textarea, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::Textarea,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::settings_controls::{
-    Choice, MenuEntry, PAGE_PADDING, boxed, dropdown, field, hint, raised_button, text_field,
-};
+use super::settings_controls::{Choice, MenuEntry, PAGE_PADDING, boxed, dropdown, text_field};
 use super::settings_problems::{agent_problem, command_problem, placeholder_problem};
 use super::settings_section::{AgentsSettings, Probe};
+use crate::i18n::{tr, tr_with};
 use crate::settings::switch;
 use crate::theme;
 use crate::views::widgets::icon;
@@ -27,12 +35,79 @@ const PLACEHOLDER_CHIPS: [&str; 9] = [
     "agent",
 ];
 
-fn host_label() -> &'static str {
+fn host_label() -> String {
     if cfg!(windows) {
-        "Windows"
+        "Windows".to_owned()
     } else {
-        "This computer"
+        tr("agents.settings.host")
     }
+}
+
+fn field(
+    label: String,
+    control: impl IntoElement,
+    hint: Option<AnyElement>,
+    problem: Option<String>,
+) -> Div {
+    v_flex()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_soft())
+                .child(label),
+        )
+        .child(control)
+        .children(hint)
+        .children(problem.map(|problem| {
+            div()
+                .text_size(px(12.))
+                .text_color(theme::red_soft())
+                .child(problem)
+        }))
+}
+
+fn hint(text: String) -> AnyElement {
+    div()
+        .text_size(px(11.))
+        .text_color(theme::text_faint())
+        .child(text)
+        .into_any_element()
+}
+
+fn raised_button(id: &'static str, label: String) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(32.))
+        .px(px(12.))
+        .items_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .bg(theme::surface_raised())
+        .hover(|button| button.bg(theme::popup_hover()))
+        .text_size(px(13.))
+        .child(label)
+}
+
+pub(super) fn link_dropdown(
+    id: &'static str,
+    label: String,
+    entries: Vec<MenuEntry>,
+) -> impl IntoElement {
+    Button::new(id)
+        .link()
+        .label(label)
+        .dropdown_menu(move |menu, _, _| {
+            entries.iter().fold(menu, |menu, entry| {
+                let choose = entry.choose.clone();
+                menu.item(
+                    PopupMenuItem::new(entry.label.clone())
+                        .on_click(move |_, window, cx| choose(window, cx)),
+                )
+            })
+        })
 }
 
 fn back_row(title: String, cx: &mut Context<AgentsSettings>) -> Stateful<Div> {
@@ -87,7 +162,7 @@ impl AgentsSettings {
         let environment_label = environment_choices()
             .into_iter()
             .find(|(_, environment)| same_environment_kind(environment, &profile.environment))
-            .map_or(host_label(), |(label, _)| label);
+            .map_or(host_label(), |(label, _)| label.to_owned());
         let output_entries: Vec<MenuEntry> = output_choices()
             .into_iter()
             .map(|(label, output)| {
@@ -104,7 +179,7 @@ impl AgentsSettings {
         let output_label = output_choices()
             .into_iter()
             .find(|(_, output)| *output == profile.output)
-            .map_or("", |(label, _)| label);
+            .map_or(String::new(), |(label, _)| label.to_owned());
         let command_problem = command_problem(&problems, &profile.id, &profile.command);
         let open_problem =
             placeholder_problem(&problems, &profile.id, &profile.open_session_command);
@@ -114,9 +189,9 @@ impl AgentsSettings {
             Probe::Idle => None,
             Probe::Running => Some((
                 if chat {
-                    "Loading models...".to_owned()
+                    tr("agents.settings.loading_models")
                 } else {
-                    "Testing...".to_owned()
+                    tr("agents.settings.testing")
                 },
                 theme::text_muted(),
             )),
@@ -124,7 +199,7 @@ impl AgentsSettings {
                 if chat {
                     line.clone()
                 } else {
-                    format!("Found: {line}")
+                    tr_with("agents.settings.found", &[("line", line.as_str())])
                 },
                 theme::green(),
             )),
@@ -139,7 +214,7 @@ impl AgentsSettings {
         };
         let model_problem = problems.iter().find_map(|problem| match problem {
             agents::SettingsProblem::EmptyModel { agent_id } if agent_id == &profile.id => {
-                Some("Choose a model".to_owned())
+                Some(tr("agents.settings.choose_model"))
             }
             _ => None,
         });
@@ -167,7 +242,7 @@ impl AgentsSettings {
             })
             .collect();
         let model_label = if current_model.is_empty() {
-            "Choose a model".to_owned()
+            tr("agents.settings.choose_model")
         } else {
             current_model
         };
@@ -178,7 +253,7 @@ impl AgentsSettings {
             .child(back_row(profile.name.clone(), cx))
             .child(form([
                 field(
-                    "Name",
+                    tr("agents.settings.name"),
                     text_field(&form_state.name, false, false, cx),
                     None,
                     None,
@@ -188,9 +263,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(chat && shows_base, |slot| {
                         slot.child(field(
-                            "Base URL",
+                            tr("agents.settings.base_url"),
                             text_field(&form_state.base_url, true, false, cx),
-                            Some(hint("OpenAI-compatible, including /v1.")),
+                            Some(hint(tr("agents.settings.base_url_hint"))),
                             None,
                         ))
                     })
@@ -199,9 +274,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(chat && !model_entries.is_empty(), |slot| {
                         slot.child(field(
-                            "Installed models",
+                            tr("agents.settings.installed_models"),
                             dropdown("agent-model", model_label, model_entries),
-                            Some(hint("Loaded from the endpoint. The choice fills Model.")),
+                            Some(hint(tr("agents.settings.installed_models_hint"))),
                             None,
                         ))
                     })
@@ -210,11 +285,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(chat, |slot| {
                         slot.child(field(
-                            "Model",
+                            tr("agents.settings.model"),
                             text_field(&form_state.model, true, model_problem.is_some(), cx),
-                            Some(hint(
-                                "Pick a loaded model, or type an id. Leave the URL or key field to reload.",
-                            )),
+                            Some(hint(tr("agents.settings.model_hint"))),
                             model_problem.clone(),
                         ))
                     })
@@ -223,30 +296,28 @@ impl AgentsSettings {
                     .w_full()
                     .when(chat, |slot| {
                         slot.child(field(
-                        "API key",
-                        text_field(&form_state.api_key, true, false, cx),
-                        Some(hint(if key_saved {
-                            "A key is saved. Type a new one to replace it. Ollama can stay empty."
-                        } else {
-                            "Stored in the local app database. Ollama can stay empty."
-                        })),
-                        None,
-                    ))
+                            tr("agents.settings.api_key"),
+                            text_field(&form_state.api_key, true, false, cx),
+                            Some(hint(if key_saved {
+                                tr("agents.settings.api_key_saved")
+                            } else {
+                                tr("agents.settings.api_key_stored")
+                            })),
+                            None,
+                        ))
                     })
                     .into_any_element(),
                 div()
                     .w_full()
                     .when(!chat, |slot| {
                         slot.child(field(
-                            "Runs in",
+                            tr("agents.settings.runs_in"),
                             dropdown(
                                 "agent-environment",
                                 environment_label.to_owned(),
                                 environment_entries,
                             ),
-                            Some(hint(
-                                "This computer or a WSL distro. Paths below are in that system.",
-                            )),
+                            Some(hint(tr("agents.settings.runs_in_hint"))),
                             None,
                         ))
                     })
@@ -255,7 +326,7 @@ impl AgentsSettings {
                     .w_full()
                     .when(!chat && named_distro, |slot| {
                         slot.child(field(
-                            "Distro name",
+                            tr("agents.settings.distro_name"),
                             text_field(&form_state.distro, false, false, cx),
                             None,
                             None,
@@ -266,11 +337,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(!chat, |slot| {
                         slot.child(field(
-                            "Command",
+                            tr("agents.settings.command"),
                             text_field(&form_state.command, true, command_problem.is_some(), cx),
-                            Some(hint(
-                                "The prompt goes to stdin unless the command has {prompt}.",
-                            )),
+                            Some(hint(tr("agents.settings.command_hint"))),
                             command_problem,
                         ))
                     })
@@ -279,9 +348,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(!chat, |slot| {
                         slot.child(field(
-                            "Output",
+                            tr("agents.settings.output"),
                             dropdown("agent-output", output_label.to_owned(), output_entries),
-                            Some(hint("Plain text shows only the time and the last line.")),
+                            Some(hint(tr("agents.settings.output_hint"))),
                             None,
                         ))
                     })
@@ -290,11 +359,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(!chat, |slot| {
                         slot.child(field(
-                            "MCP config flag",
+                            tr("agents.settings.mcp_flag"),
                             text_field(&form_state.mcp_flag, true, false, cx),
-                            Some(hint(
-                                "Passes the Teams MCP endpoint to the agent. Empty = none.",
-                            )),
+                            Some(hint(tr("agents.settings.mcp_flag_hint"))),
                             None,
                         ))
                     })
@@ -303,9 +370,9 @@ impl AgentsSettings {
                     .w_full()
                     .when(!chat, |slot| {
                         slot.child(field(
-                            "Open session",
+                            tr("agents.run.open_session"),
                             text_field(&form_state.open_session, true, open_problem.is_some(), cx),
-                            Some(hint("Available: {cwd} and {session_id}.")),
+                            Some(hint(tr("agents.settings.open_session_hint"))),
                             open_problem,
                         ))
                     })
@@ -315,9 +382,9 @@ impl AgentsSettings {
                     .gap(px(8.))
                     .items_center()
                     .child(
-                        raised_button("agent-test", "Test").on_click(move |_, _, cx| {
-                            test_this.update(cx, |this, cx| this.test_agent(cx))
-                        }),
+                        raised_button("agent-test", tr("agents.settings.test")).on_click(
+                            move |_, _, cx| test_this.update(cx, |this, cx| this.test_agent(cx)),
+                        ),
                     )
                     .children(status.map(|(text, color)| {
                         div()
@@ -335,7 +402,7 @@ impl AgentsSettings {
                             .cursor_pointer()
                             .text_size(px(13.))
                             .text_color(theme::red_soft())
-                            .child("Delete")
+                            .child(tr("common.delete"))
                             .on_click(move |_, _, cx| {
                                 delete_this.update(cx, |this, cx| this.delete_agent(cx))
                             }),
@@ -380,7 +447,9 @@ impl AgentsSettings {
             .agents
             .iter()
             .find(|agent| agent.id == action.agent_id)
-            .map_or("Choose an agent".to_owned(), |agent| agent.name.clone());
+            .map_or(tr("agents.settings.choose_agent"), |agent| {
+                agent.name.clone()
+            });
         let agent_problem = agent_problem(&problems, &action.id);
         let prompt_problem = placeholder_problem(&problems, &action.id, &action.prompt_template);
         let args_problem = placeholder_problem(&problems, &action.id, &action.extra_args);
@@ -413,7 +482,7 @@ impl AgentsSettings {
         let (ask_this, delete_this) = (this.clone(), this.clone());
         v_flex()
             .w_full()
-            .child(back_row(action.label.clone(), cx))
+            .child(back_row(super::display_action_label(&action.label), cx))
             .child(form([
                 h_flex()
                     .w_full()
@@ -421,7 +490,7 @@ impl AgentsSettings {
                     .items_start()
                     .child(
                         field(
-                            "Label",
+                            tr("agents.settings.label"),
                             text_field(&form_state.label, false, false, cx),
                             None,
                             None,
@@ -431,7 +500,7 @@ impl AgentsSettings {
                     )
                     .child(
                         field(
-                            "Agent",
+                            tr("agents.settings.agent"),
                             dropdown("action-agent", agent_label, agent_entries),
                             None,
                             agent_problem,
@@ -441,14 +510,14 @@ impl AgentsSettings {
                     )
                     .into_any_element(),
                 field(
-                    "Working dir",
+                    tr("agents.start.working_dir"),
                     text_field(&form_state.working_dir, true, false, cx),
-                    Some(hint("A path inside the system the agent runs in.")),
+                    Some(hint(tr("agents.settings.working_dir_hint"))),
                     None,
                 )
                 .into_any_element(),
                 field(
-                    "Prompt",
+                    tr("agents.settings.prompt"),
                     boxed(
                         Textarea::new(&form_state.prompt)
                             .appearance(false)
@@ -473,13 +542,13 @@ impl AgentsSettings {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Ask for extra instructions"),
+                                    .child(tr("agents.settings.ask_extra")),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
-                                    .child("Dialog before each run"),
+                                    .child(tr("agents.settings.ask_extra_detail")),
                             ),
                     )
                     .child(switch(ask))
@@ -488,9 +557,9 @@ impl AgentsSettings {
                     })
                     .into_any_element(),
                 field(
-                    "Extra args",
+                    tr("agents.settings.extra_args"),
                     text_field(&form_state.extra_args, true, args_problem.is_some(), cx),
-                    Some(hint("Added after the agent command.")),
+                    Some(hint(tr("agents.settings.extra_args_hint"))),
                     args_problem,
                 )
                 .into_any_element(),
@@ -503,7 +572,7 @@ impl AgentsSettings {
                             .cursor_pointer()
                             .text_size(px(13.))
                             .text_color(theme::red_soft())
-                            .child("Delete")
+                            .child(tr("common.delete"))
                             .on_click(move |_, _, cx| {
                                 delete_this.update(cx, |this, cx| this.delete_action(cx))
                             }),
@@ -529,13 +598,13 @@ pub(super) fn resume_toggle(resume: bool, settings: Entity<AgentsSettings>) -> S
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Resume interrupted runs"),
+                        .child(tr("agents.settings.resume")),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
-                        .child("Continue running agents after the app restarts"),
+                        .child(tr("agents.settings.resume_detail")),
                 ),
         )
         .child(switch(resume))

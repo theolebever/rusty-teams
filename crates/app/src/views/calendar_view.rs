@@ -29,8 +29,8 @@ use crate::call::schedule::DEFAULT_LENGTH_MINUTES;
 use crate::call::slot_select::{SlotSelection, minute_at};
 use crate::call::week::CalendarLoadFailure;
 use crate::call::week_grid::{
-    CalendarSpan, EventLook, WeekBlock, WeekDay, WeekLayout, calendar_index, event_look,
-    hour_label, month_shown, week_days,
+    CalendarSpan, EventLook, WeekBlock, WeekDay, WeekLayout, all_day_bars, all_day_lanes,
+    calendar_index, event_look, hour_label, month_shown, week_days,
 };
 use crate::i18n::tr;
 use crate::theme;
@@ -47,6 +47,7 @@ const NOW_ELSEWHERE_OPACITY: f32 = 0.4;
 pub const CALENDAR_HEADER_TAG: &str = "shell/islands/calendar/header";
 pub const CALENDAR_DAY_HEADERS_TAG: &str = "shell/islands/calendar/day-headers";
 pub const CALENDAR_NEW_MEETING_TAG: &str = "shell/islands/calendar/header/new-meeting";
+pub const CALENDAR_SPAN_BUTTON_TAG: &str = "shell/islands/calendar/header/span";
 pub const COMPACT_HEADER_WIDTH: f32 = 960.;
 /// Header widths below which button labels give way to icons (German labels are longest).
 const SECONDARY_LABELS_WIDTH: f32 = 1080.;
@@ -591,10 +592,19 @@ impl CalendarView {
             )))
             .child(
                 Button::new("calendar-span")
+                    .debug_selector(|| CALENDAR_SPAN_BUTTON_TAG.into())
                     .small()
                     .ghost()
                     .icon(IconName::LayoutGrid)
-                    .when(labels.primary, |button| button.label(span.label()))
+                    .map(|button| {
+                        if labels.primary {
+                            button.label(span.label())
+                        } else {
+                            // An icon-only button is a square, which cuts the arrow off.
+                            // It gets the width and padding it has with a label.
+                            button.w_auto().px_2()
+                        }
+                    })
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
                         CalendarSpan::ALL.iter().fold(menu, |menu, &choice| {
@@ -712,57 +722,97 @@ impl CalendarView {
         colors: &[Hsla],
         send_response: bool,
     ) -> Option<Div> {
-        if days.iter().all(|day| day.all_day.is_empty()) {
+        // Each all-day event is one bar over the days it covers, as Outlook draws it.
+        let bars = all_day_bars(days);
+        let lanes = all_day_lanes(&bars);
+        if lanes == 0 {
             return None;
         }
+        let chip_height = ALL_DAY_HEIGHT - 2. * BLOCK_GAP;
+        let pitch = chip_height + BLOCK_GAP;
+        let columns = days.len() as f32;
+        let height = BLOCK_GAP + lanes as f32 * pitch;
         Some(
             h_flex()
                 .flex_none()
                 .border_b_1()
                 .border_color(theme::border())
                 .child(div().w(px(GUTTER_WIDTH)).flex_none())
-                .children(days.iter().map(|day| {
-                    v_flex()
+                .child(
+                    div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(BLOCK_GAP))
-                        .p(px(BLOCK_GAP))
-                        .border_l_1()
-                        .border_color(theme::border())
-                        .children(day.all_day.iter().map(|&index| {
-                            let event = events[index].clone();
-                            let color = colors[index];
+                        .h(px(height))
+                        .child(h_flex().size_full().children(days.iter().map(|_| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .border_l_1()
+                                .border_color(theme::border())
+                        })))
+                        .children(bars.iter().filter_map(|bar| {
+                            let event = events.get(bar.event_index)?.clone();
+                            let color = *colors.get(bar.event_index)?;
+                            let look = event_look(&event);
                             let open_state = self.state.clone();
                             let (menu_state, menu_event) = (self.state.clone(), event.clone());
-                            // Day-qualified id: multi-day all-day chips share object_id.
-                            div()
-                                .id(SharedString::from(format!(
-                                    "calendar-all-day-{}-{}",
-                                    event.object_id, day.date
-                                )))
-                                .h(px(ALL_DAY_HEIGHT - 2. * BLOCK_GAP))
-                                .px(px(6.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .bg(event_fill(event_look(&event), color))
-                                .text_size(px(12.))
-                                .truncate()
-                                .cursor_pointer()
-                                .child(event_title(&event))
-                                .on_click(move |_, window, cx| {
-                                    open_calendar_event(
-                                        open_state.clone(),
-                                        event.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .context_menu(move |menu, _, _| {
-                                    event_menu(menu, &menu_state, &menu_event, send_response)
-                                })
-                        }))
-                })),
+                            // Day-qualified id: a multi-day event has one bar per week.
+                            let id = SharedString::from(format!(
+                                "calendar-all-day-{}-{}",
+                                event.object_id,
+                                days.get(bar.first)?.date
+                            ));
+                            Some(
+                                div()
+                                    .absolute()
+                                    .top(px(BLOCK_GAP + bar.lane as f32 * pitch))
+                                    .left(relative(bar.first as f32 / columns))
+                                    .w(relative((bar.last - bar.first + 1) as f32 / columns))
+                                    .px(px(BLOCK_GAP))
+                                    .child(
+                                        div()
+                                            .id(id)
+                                            .h(px(chip_height))
+                                            .flex()
+                                            .items_center()
+                                            .overflow_hidden()
+                                            .rounded(px(6.))
+                                            .bg(event_fill(look, color))
+                                            .cursor_pointer()
+                                            .when(look == EventLook::OutOfOffice, |chip| {
+                                                chip.child(hatched_bar(theme::out_of_office()))
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .px(px(6.))
+                                                    .text_size(px(12.))
+                                                    .truncate()
+                                                    .child(event_title(&event)),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                open_calendar_event(
+                                                    open_state.clone(),
+                                                    event.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .context_menu(move |menu, _, _| {
+                                                event_menu(
+                                                    menu,
+                                                    &menu_state,
+                                                    &menu_event,
+                                                    send_response,
+                                                )
+                                            }),
+                                    ),
+                            )
+                        })),
+                ),
         )
     }
 
@@ -799,7 +849,7 @@ impl CalendarView {
             event.subject.clone(),
         );
         let (title_color, detail_color) = match look {
-            EventLook::Busy => (theme::text(), theme::text_soft()),
+            EventLook::Busy | EventLook::OutOfOffice => (theme::text(), theme::text_soft()),
             EventLook::Free | EventLook::Tentative => (theme::text_soft(), theme::text_muted()),
         };
         // Day-qualified id: overnight / multi-day spans reuse object_id per column.
@@ -1135,7 +1185,7 @@ fn load_notices(
     rows
 }
 
-fn event_menu(
+pub(super) fn event_menu(
     menu: PopupMenu,
     state: &Entity<AppState>,
     event: &CalendarEvent,
@@ -1180,7 +1230,10 @@ fn event_menu(
                 }),
         );
     }
-    if event.response == ResponseType::Organizer || event.organizer_name.is_none() {
+    if event.source.is_read_only()
+        || event.response == ResponseType::Organizer
+        || event.organizer_name.is_none()
+    {
         return menu;
     }
     rsvp_menu(
@@ -1194,25 +1247,32 @@ fn event_menu(
 
 fn event_fill(look: EventLook, color: Hsla) -> Hsla {
     match look {
-        EventLook::Busy => color.opacity(BUSY_FILL_OPACITY),
+        EventLook::Busy | EventLook::OutOfOffice => color.opacity(BUSY_FILL_OPACITY),
         EventLook::Free | EventLook::Tentative => color.opacity(FREE_FILL_OPACITY),
     }
 }
 
 fn status_bar(look: EventLook, color: Hsla) -> Option<Div> {
-    let bar = div().flex_none().w(px(STATUS_BAR_WIDTH)).h_full();
     match look {
-        EventLook::Busy => Some(bar.bg(color)),
-        EventLook::Tentative => Some(
-            bar.bg(color.opacity(BUSY_FILL_OPACITY))
-                .child(
-                    div()
-                        .size_full()
-                        .bg(pattern_slash(color, HATCH_STRIPE, HATCH_GAP)),
-                ),
-        ),
+        EventLook::Busy => Some(plain_bar().bg(color)),
+        EventLook::Tentative => Some(hatched_bar(color)),
+        EventLook::OutOfOffice => Some(hatched_bar(theme::out_of_office())),
         EventLook::Free => None,
     }
+}
+
+fn plain_bar() -> Div {
+    div().flex_none().w(px(STATUS_BAR_WIDTH)).h_full()
+}
+
+fn hatched_bar(color: Hsla) -> Div {
+    plain_bar()
+        .bg(color.opacity(BUSY_FILL_OPACITY))
+        .child(
+            div()
+                .size_full()
+                .bg(pattern_slash(color, HATCH_STRIPE, HATCH_GAP)),
+        )
 }
 
 /// "Daily Standup Zulal Fouque": bold title, organizer right after it on the same line.
@@ -1246,15 +1306,24 @@ fn event_title(event: &CalendarEvent) -> String {
     }
 }
 
-fn source_label(event: &CalendarEvent) -> String {
+/// What follows the subject: nothing for the default Outlook calendar, the calendar's name for
+/// another Outlook calendar, otherwise the sources ("Google", "Outlook+Google").
+pub(crate) fn source_label(event: &CalendarEvent) -> String {
     let mut sources = event.sources.clone();
     if sources.is_empty() {
         sources.push(event.source);
+    }
+    // A group copy of a meeting already in the default calendar adds nothing to say.
+    if sources.contains(&chatsvc::CalendarSource::Outlook) {
+        sources.retain(|source| *source != chatsvc::CalendarSource::OutlookOther);
     }
     sources.sort_by_key(|source| source.label());
     sources.dedup();
     if sources.len() == 1 && sources[0] == chatsvc::CalendarSource::Outlook {
         return String::new();
+    }
+    if sources.len() == 1 && sources[0] == chatsvc::CalendarSource::OutlookOther {
+        return event.calendar_name.clone().unwrap_or_default();
     }
     sources
         .iter()
@@ -1291,13 +1360,17 @@ impl Render for CalendarView {
         let accounts = state.calendar_accounts();
         let colors: Vec<Hsla> = events
             .iter()
-            .map(|event| theme::calendar_color(calendar_index(event, &accounts)))
+            .map(|event| {
+                crate::call::calendar_settings::category_preset(event, &state.category_presets)
+                    .and_then(theme::category_color)
+                    .unwrap_or_else(|| theme::calendar_color(calendar_index(event, &accounts)))
+            })
             .collect();
         let work_minutes = state.calendar_prefs.work_hours.minute_range();
         let show_picker = !compact && !state.calendar_prefs.pane_hidden;
         // Width left for the header: window minus rail, island gaps and the pane.
         let header_width = window_width
-            - app_ui_kit::layout::RAIL_WIDTH
+            - app_ui_kit::layout::rail_space(window_width)
             - 2. * app_ui_kit::layout::ISLAND_GAP
             - if show_picker {
                 calendar_picker::PICKER_WIDTH
@@ -1336,6 +1409,7 @@ impl Render for CalendarView {
                                 today,
                                 offset,
                                 layout.weekdays(),
+                                send_response,
                             ))
                         } else {
                             calendar
@@ -1360,7 +1434,25 @@ impl Render for CalendarView {
 
 #[cfg(test)]
 mod tests {
-    use super::header_labels;
+    use super::{header_labels, source_label};
+    use chatsvc::{CalendarEvent, CalendarSource};
+
+    #[test]
+    fn another_outlook_calendar_shows_its_name_unless_the_default_has_the_meeting() {
+        let mut event = CalendarEvent {
+            source: CalendarSource::OutlookOther,
+            sources: vec![CalendarSource::OutlookOther],
+            calendar_name: Some("Holidays".into()),
+            ..CalendarEvent::default()
+        };
+        assert_eq!(source_label(&event), "Holidays");
+        // The group copy of a meeting in the default calendar.
+        event.source = CalendarSource::Outlook;
+        event.sources = vec![CalendarSource::Outlook, CalendarSource::OutlookOther];
+        assert_eq!(source_label(&event), "");
+        event.sources = vec![CalendarSource::Google, CalendarSource::Outlook];
+        assert_eq!(source_label(&event), "Google+Outlook");
+    }
 
     #[test]
     fn header_buttons_drop_their_text_as_the_header_narrows() {

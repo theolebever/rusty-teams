@@ -11,69 +11,69 @@ mod agent_settings;
 mod arguments;
 mod avatar;
 mod bridge;
+mod calendar_grid;
+mod call_window;
+mod calls;
+mod calls_backend;
+mod card_state;
+mod cards;
+mod chat_menu;
+mod chat_window;
 mod cloud_picker;
 mod composed;
 mod controls;
-mod formatting;
-mod outbox;
-mod schedule;
-mod slash;
-mod translation;
-mod library;
-mod video;
-mod inline_compose;
-mod meeting_form;
+mod desktop_toast;
 mod emoji_picker;
+mod find;
+mod formatting;
 mod gif_picker;
-mod mentions;
-mod calls;
-mod call_window;
-mod window_icon;
-mod calls_backend;
-mod calendar_grid;
 mod icons;
-mod cards;
-mod card_state;
 mod image_viewer;
+mod inline_compose;
+mod library;
 mod link_preview;
 mod media;
-mod rich_text;
-mod message_menu;
-mod find;
-mod shortcuts;
-mod switcher;
-mod taskbar;
-mod tray;
-mod chat_menu;
-mod chat_window;
+mod meeting_form;
 mod members;
+mod mentions;
+mod message_menu;
 mod new_chat;
-mod voice;
 mod notifications;
-mod desktop_toast;
+mod outbox;
 mod profile;
 mod quick_views;
 mod reactions;
 mod reminders;
+mod rich_text;
+mod schedule;
 mod screens;
 mod search;
 mod settings;
 mod settings_backend;
+mod shortcuts;
+mod slash;
 mod sound;
 mod splash;
 mod status_menu;
-mod teams;
+mod switcher;
+mod taskbar;
 mod team_menu;
+mod teams;
 mod theme;
 mod toast;
+mod translation;
+mod tray;
 mod types;
-mod updates;
-mod view_chatlist;
 mod ui;
+mod updates;
+mod video;
+mod view_chatlist;
 mod view_chrome;
+mod view_composer;
 mod view_header;
 mod view_messages;
-mod view_composer;
+mod voice;
+mod window_icon;
 
 use std::sync::OnceLock;
 
@@ -91,18 +91,28 @@ static WAKER: OnceLock<Waker> = OnceLock::new();
 static ARGUMENTS: OnceLock<Arguments> = OnceLock::new();
 
 fn init() -> UiState<Bridge> {
-    let arguments = ARGUMENTS.get().expect("arguments are parsed before creating the window");
-    let bridge = Bridge::start(arguments.database.clone(), arguments.no_sso, arguments.read_only, arguments.endpoint.clone(), || {
-        if let Some(wake) = WAKER.get() {
-            wake();
-        }
-    });
+    let arguments = ARGUMENTS
+        .get()
+        .expect("arguments are parsed before creating the window");
+    let bridge = Bridge::start(
+        arguments.database.clone(),
+        arguments.no_sso,
+        arguments.read_only,
+        arguments.endpoint.clone(),
+        || {
+            if let Some(wake) = WAKER.get() {
+                wake();
+            }
+        },
+    );
     let mut state = UiState::new(bridge);
     state.starting = true;
     state.from_splash = true;
     state.launch_command = arguments.command.clone();
     // The stored preferences are queued already; startup reads them (tray, close to tray).
-    for update in state.actions.poll() { state.apply(update); }
+    for update in state.actions.poll() {
+        state.apply(update);
+    }
     state.apply(Update::Status("Connecting…".into()));
     state
 }
@@ -115,32 +125,60 @@ fn setup(_: &mut UiState<Bridge>, wake: Waker) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             interval.tick().await;
-            if let Some(wake) = WAKER.get() { wake(); }
+            if let Some(wake) = WAKER.get() {
+                wake();
+            }
         }
     });
 }
 
 fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
     if let Some(bytes) = s.media.clipboard_image.take() {
-        if let Some(image) = ClipboardImage::from_png(bytes) { tx.copy_rich(ClipboardContent::default().with_image(image)); }
-        else { s.toast.show("The image is too large for the clipboard"); }
+        if let Some(image) = ClipboardImage::from_png(bytes) {
+            tx.copy_rich(ClipboardContent::default().with_image(image));
+        } else {
+            s.toast.show("The image is too large for the clipboard");
+        }
     }
-    if s.media.voice.is_playing() { tx.wake_after(std::time::Duration::from_millis(100)); }
+    if s.media.voice.is_playing() {
+        tx.wake_after(std::time::Duration::from_millis(100));
+    }
     let now = std::time::Instant::now();
-    let input = app_backend::user_activity::latest_input(rune::last_input(), app_backend::user_activity::system_idle(), now);
-    s.actions.set_activity(app_backend::user_activity::is_active(input, now, app_backend::user_activity::IDLE_AFTER));
-    let chat = rune_notify::app_focused().then(|| s.foreground_chat()).flatten();
-    s.actions.set_foreground(chat, s.calls.state.as_ref().is_some_and(calling::CallState::is_active));
+    let input = app_backend::user_activity::latest_input(
+        rune::last_input(),
+        app_backend::user_activity::system_idle(),
+        now,
+    );
+    s.actions
+        .set_activity(app_backend::user_activity::is_active(
+            input,
+            now,
+            app_backend::user_activity::IDLE_AFTER,
+        ));
+    let chat = rune_notify::app_focused()
+        .then(|| s.foreground_chat())
+        .flatten();
+    s.actions.set_foreground(
+        chat,
+        s.calls
+            .state
+            .as_ref()
+            .is_some_and(calling::CallState::is_active),
+    );
     view_composer::persist_draft(s);
     chat_window::prune(s);
     let updates = s.actions.poll();
     // Arrivals animate in the one commit that adds them (`view_messages::snappy`).
     s.appearing.clear();
     let before = s.typing.len();
-    s.typing.retain(|_, event| (chrono::Utc::now() - event.received_at).num_seconds() < 8);
+    s.typing
+        .retain(|_, event| (chrono::Utc::now() - event.received_at).num_seconds() < 8);
     let changed = !updates.is_empty() || s.typing.len() != before || s.media.voice.is_playing();
     for update in updates {
-        if let Update::PopOutChat(id) = update { chat_window::open(s, id); continue; }
+        if let Update::PopOutChat(id) = update {
+            chat_window::open(s, id);
+            continue;
+        }
         chat_window::forward(s, &update);
         if let Some(window) = &s.call_window {
             if matches!(&update, Update::VideoReady) {
@@ -156,20 +194,29 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
     }
     s.media.trim(now);
     chat_menu::drain(s, tx);
-    if let Some(link) = s.chatlist.copy_link.take() { tx.copy(link); s.toast.show("Link copied"); }
+    if let Some(link) = s.chatlist.copy_link.take() {
+        tx.copy(link);
+        s.toast.show("Link copied");
+    }
     // Direct writes to `status` (media errors) do not pass through `apply`.
     let status = s.status.clone();
     let noticed = s.toast.observe(&status);
     let ticked = s.toast.tick(now);
-    if let Some(command) = s.launch_command.take() { command.run(s, tx); }
+    if let Some(command) = s.launch_command.take() {
+        command.run(s, tx);
+    }
     let opened = notifications::open_pending(s, tx);
-    if opened { rune_notify::bring_to_front(); }
+    if opened {
+        rune_notify::bring_to_front();
+    }
     let call_changed = calls::poll(s, _now, tx);
     let reminded = reminders::poll(s, chrono::Utc::now());
     let translated = translation::poll(s);
     notifications::ring(s);
     // Every input of the count arrives through `apply`; counting rebuilds the activity feed.
-    if changed || !taskbar::drawn() { taskbar::set_badge(notifications::badge_count(s)); }
+    if changed || !taskbar::drawn() {
+        taskbar::set_badge(notifications::badge_count(s));
+    }
     tray::sync(s);
     let splashed = splash::tick(s, tx);
     changed || noticed || ticked || opened || call_changed || reminded || translated || splashed
@@ -221,7 +268,12 @@ fn main() {
         // ponytail: the running instance only takes links, so a command relaunches this exe
         // with its link (one short-lived extra process per forwarded command).
         if let Some(command) = &arguments.command
-            && let Err(error) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(command.link()).env_remove(app_base::updater::RELAUNCH_ENV).spawn())
+            && let Err(error) = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg(command.link())
+                    .env_remove(app_base::updater::RELAUNCH_ENV)
+                    .spawn()
+            })
         {
             eprintln!("Could not forward {command:?}: {error}");
         }
@@ -243,8 +295,13 @@ fn main() {
             std::process::exit(1);
         }
         app_backend::crash_log::install(directory.join(app_backend::crash_log::CRASH_LOG_FILE));
-        app_backend::diagnostics::install(directory.join(app_backend::diagnostics::DIAGNOSTICS_FILE));
-        if let Err(error) = rune_notify::register(&rune_notify::Identity::new("rusty-teams-rune", TITLE).activation(notifications::ACTIVATION_SCHEME)) {
+        app_backend::diagnostics::install(
+            directory.join(app_backend::diagnostics::DIAGNOSTICS_FILE),
+        );
+        if let Err(error) = rune_notify::register(
+            &rune_notify::Identity::new("rusty-teams-rune", TITLE)
+                .activation(notifications::ACTIVATION_SCHEME),
+        ) {
             app_backend::diagnostics::record(format!("Notifications unavailable: {error}"));
         }
         accounts.touch(&directory, chrono::Utc::now().timestamp());
@@ -252,20 +309,33 @@ fn main() {
             app_backend::diagnostics::record(format!("Could not save the account list: {error}"));
         }
     }
-    ARGUMENTS.set(arguments).expect("arguments are initialized once");
+    ARGUMENTS
+        .set(arguments)
+        .expect("arguments are initialized once");
     if demo {
         App::new(AppSpec {
             poll: Some(demo_poll),
             scenes: &[
-                ("calendar", |s: &mut UiState<DemoActions>| s.screens.screen = screens::Screen::Calendar),
-                ("activity", |s: &mut UiState<DemoActions>| s.screens.screen = screens::Screen::Activity),
+                ("calendar", |s: &mut UiState<DemoActions>| {
+                    s.screens.screen = screens::Screen::Calendar
+                }),
+                ("activity", |s: &mut UiState<DemoActions>| {
+                    s.screens.screen = screens::Screen::Activity
+                }),
                 ("call-active", demo_call),
                 ("call-sharing", |s: &mut UiState<DemoActions>| {
                     demo_call(s);
-                    s.calls.apply_video(vec![(calling::VideoKey::Screen, std::sync::Arc::new(calling::VideoPicture::solid(1280, 720, 75, 55, 45)))]);
+                    s.calls.apply_video(vec![(
+                        calling::VideoKey::Screen,
+                        std::sync::Arc::new(calling::VideoPicture::solid(1280, 720, 75, 55, 45)),
+                    )]);
                 }),
-                ("calls", |s: &mut UiState<DemoActions>| s.screens.screen = screens::Screen::Calls),
-                ("settings", |s: &mut UiState<DemoActions>| s.screens.screen = screens::Screen::Settings),
+                ("calls", |s: &mut UiState<DemoActions>| {
+                    s.screens.screen = screens::Screen::Calls
+                }),
+                ("settings", |s: &mut UiState<DemoActions>| {
+                    s.screens.screen = screens::Screen::Settings
+                }),
             ],
             on_key: Some(shortcuts::on_key::<DemoActions>),
             ..AppSpec::new(TITLE, SIZE, demo_init, demo_view)
@@ -277,8 +347,11 @@ fn main() {
     }
     let mut state = init();
     let prefs = &state.settings.prefs;
-    let hidden = app_backend::autostart::StartupSettings { auto_start: prefs.auto_start, open_in_background: prefs.open_in_background }
-        .starts_hidden(ARGUMENTS.get().is_some_and(|arguments| arguments.autostart));
+    let hidden = app_backend::autostart::StartupSettings {
+        auto_start: prefs.auto_start,
+        open_in_background: prefs.open_in_background,
+    }
+    .starts_hidden(ARGUMENTS.get().is_some_and(|arguments| arguments.autostart));
     let call_actions = state.actions.call_window_actions();
     let mut app = App::new(AppSpec {
         setup: Some(setup),
@@ -293,10 +366,14 @@ fn main() {
     })
     .on_focus(|state, focused, _| {
         state.window_focused = focused;
-        if !focused { view_composer::stop_typing(state); }
+        if !focused {
+            view_composer::stop_typing(state);
+        }
     })
     .on_open_url(|state, url, tx| {
-        if let Some(click) = rune_notify::click_from_url(url) && let Some(update) = notifications::clicked(&click) {
+        if let Some(click) = rune_notify::click_from_url(url)
+            && let Some(update) = notifications::clicked(&click)
+        {
             state.apply(update);
         } else if let Some(command) = arguments::Command::from_link(url) {
             command.run(state, tx);
@@ -305,34 +382,53 @@ fn main() {
     .on_close(|state, tx| {
         view_composer::persist_draft(state);
         let notify = &state.settings.prefs.notify;
-        if !(notify.show_in_tray && notify.close_to_tray) { tx.quit(); }
+        if !(notify.show_in_tray && notify.close_to_tray) {
+            tx.quit();
+        }
     })
     .on_quit(|state, _| {
         state.actions.shutdown();
-        app_backend::presence_link::unregister_on_exit(std::time::Duration::from_millis(800));
+        bridge::PRESENCE.on_exit(std::time::Duration::from_millis(800));
     });
     let call_app = App::new(AppSpec {
         poll: Some(calls::poll::<Bridge>),
         on_key: Some(shortcuts::on_key::<Bridge>),
-        ..AppSpec::new("Rusty Teams - Call", (1180.0, 760.0), init, call_window::view::<Bridge>)
+        ..AppSpec::new(
+            "Rusty Teams - Call",
+            (1180.0, 760.0),
+            init,
+            call_window::view::<Bridge>,
+        )
     })
-        .init(move || {
-            let mut state = UiState::new(call_actions);
-            state.calls.detached = true;
-            state
-        })
-        .windowless()
-        .on_window(window_icon::install)
-        .on_close(call_window::closed::<Bridge>);
-    let (call_handle, _) = app.window(WindowSpec::from_app("call", call_app)
-        .options(WindowOptions { min_size: Some((560.0, 420.0)), ..Default::default() }));
+    .init(move || {
+        let mut state = UiState::new(call_actions);
+        state.calls.detached = true;
+        state
+    })
+    .windowless()
+    .on_window(window_icon::install)
+    .on_close(call_window::closed::<Bridge>);
+    let (call_handle, _) = app.window(WindowSpec::from_app("call", call_app).options(
+        WindowOptions {
+            min_size: Some((560.0, 420.0)),
+            ..Default::default()
+        },
+    ));
     state.call_window = Some(call_window::CallWindow::new(call_handle));
     let has_tray = tray::install(&mut state, app.handle());
     // With the icon turned off it may come back from Settings, so keep running; `on_close` quits.
     let keep_running = has_tray || !state.settings.prefs.notify.show_in_tray;
     let app = app.init(move || state);
-    let app = if hidden && has_tray { app.windowless() } else { app };
-    if keep_running { app.keep_running().run() } else { app.run() }
+    let app = if hidden && has_tray {
+        app.windowless()
+    } else {
+        app
+    };
+    if keep_running {
+        app.keep_running().run()
+    } else {
+        app.run()
+    }
 }
 
 /// Demo only: fake actions and sample data, so the view can be looked at without a backend.
@@ -356,7 +452,8 @@ fn demo_init() -> UiState<DemoActions> {
             cancelled: false,
             all_day: false,
             organizer: Some("Ada Example".into()),
-            ical_uid: None, dial_in: None,
+            ical_uid: None,
+            dial_in: None,
             join_url: None,
             thread_id: Some("c0".into()),
             response: chatsvc::ResponseType::NotResponded,
@@ -425,7 +522,9 @@ fn demo_init() -> UiState<DemoActions> {
     });
     if let Some(arguments) = ARGUMENTS.get() {
         s.launch_command = arguments.command.clone();
-        s.demo_ready_at = arguments.demo_sync.map(|delay| std::time::Instant::now() + delay);
+        s.demo_ready_at = arguments
+            .demo_sync
+            .map(|delay| std::time::Instant::now() + delay);
         s.starting = s.demo_ready_at.is_some();
         s.from_splash = s.starting;
     }
@@ -435,19 +534,35 @@ fn demo_init() -> UiState<DemoActions> {
 fn demo_poll(s: &mut UiState<DemoActions>, _: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(at) = s.demo_ready_at {
-        if let Some(remaining) = at.checked_duration_since(std::time::Instant::now()) { tx.wake_after(remaining); return splash::tick(s, tx); }
+        if let Some(remaining) = at.checked_duration_since(std::time::Instant::now()) {
+            tx.wake_after(remaining);
+            return splash::tick(s, tx);
+        }
         s.demo_ready_at = None;
         s.starting = false;
         changed = true;
     }
-    if let Some(command) = s.launch_command.take() { command.run(s, tx); return true; }
+    if let Some(command) = s.launch_command.take() {
+        command.run(s, tx);
+        return true;
+    }
     changed
 }
 
 fn demo_view(s: &UiState<DemoActions>, cx: &mut Cx<UiState<DemoActions>>) -> El {
-    if s.calls.state.as_ref().is_some_and(calling::CallState::is_active) {
-        col().w_full().h_full()
-            .child(el().w_full().h(view_chrome::TITLE_BAR_HEIGHT).fill(avatar::rgb(0x292929)))
+    if s.calls
+        .state
+        .as_ref()
+        .is_some_and(calling::CallState::is_active)
+    {
+        col()
+            .w_full()
+            .h_full()
+            .child(
+                el().w_full()
+                    .h(view_chrome::TITLE_BAR_HEIGHT)
+                    .fill(avatar::rgb(0x292929)),
+            )
             .child(call_window::view(s, cx).grow(1.0).min_h(0.0))
     } else {
         ui::view(s, cx)
@@ -455,8 +570,24 @@ fn demo_view(s: &UiState<DemoActions>, cx: &mut Cx<UiState<DemoActions>>) -> El 
 }
 
 fn demo_call(s: &mut UiState<DemoActions>) {
-    s.calls.apply(calling::CallUpdate::State(calling::CallState::Connected { since: std::time::Instant::now() }));
-    s.calls.apply(calling::CallUpdate::Roster([("ada", "Ada Example"), ("linus", "Linus Example"), ("grace", "Grace Example")]
-        .into_iter().map(|(mri, name)| calling::RosterEntry { mri: mri.into(), display_name: name.into(), muted: true, ..Default::default() }).collect()));
+    s.calls
+        .apply(calling::CallUpdate::State(calling::CallState::Connected {
+            since: std::time::Instant::now(),
+        }));
+    s.calls.apply(calling::CallUpdate::Roster(
+        [
+            ("ada", "Ada Example"),
+            ("linus", "Linus Example"),
+            ("grace", "Grace Example"),
+        ]
+        .into_iter()
+        .map(|(mri, name)| calling::RosterEntry {
+            mri: mri.into(),
+            display_name: name.into(),
+            muted: true,
+            ..Default::default()
+        })
+        .collect(),
+    ));
     s.calls.apply(calling::CallUpdate::Camera(true));
 }

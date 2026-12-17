@@ -29,7 +29,7 @@ impl Graph {
         let scope = hosted_content_scope(url).ok_or(Error::ForeignNextLink)?;
         let request = Request::binary_get(url);
         let answer = self
-            .session()
+            .media_session()
             .batch(std::slice::from_ref(&request), &scope)
             .await?
             .remove(0);
@@ -38,10 +38,17 @@ impl Graph {
 
     /// Anonymous native GET: WebView fetch is blocked by the Teams page's CDN/CORS policy.
     pub async fn download_external_image(&self, url: &str) -> Result<Photo> {
-        let parsed = reqwest::Url::parse(url).map_err(|error| Error::Download(error.to_string()))?;
+        let parsed =
+            reqwest::Url::parse(url).map_err(|error| Error::Download(error.to_string()))?;
         if !allowed_public_image(&parsed) {
             // Bot partners can host icons elsewhere; retain the browser's network boundary there.
-            let answer = self.session().send(Request::anonymous_binary_get(url, Vec::new()), &Scope::graph("Chat.Read")).await?;
+            let answer = self
+                .media_session()
+                .send(
+                    Request::anonymous_binary_get(url, Vec::new()),
+                    &Scope::graph("Chat.Read"),
+                )
+                .await?;
             return decode_binary(url, answer);
         }
         let failed = |error: reqwest::Error| Error::Download(error.without_url().to_string());

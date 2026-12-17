@@ -42,13 +42,15 @@ impl ActivityCenter {
     }
 
     pub fn mark_read(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.app.update(cx, |state, cx| self.model.mark_read(id, state, cx));
+        self.app
+            .update(cx, |state, cx| self.model.mark_read(id, state, cx));
         cx.notify();
     }
 
     pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         agent_api::mark_all_proposals_seen(cx);
-        self.app.update(cx, |state, cx| self.model.mark_all_read(state, cx));
+        self.app
+            .update(cx, |state, cx| self.model.mark_all_read(state, cx));
         cx.notify();
     }
 
@@ -60,7 +62,8 @@ impl ActivityCenter {
     fn on_app_event(&mut self, event: &AppEvent, cx: &mut Context<Self>) {
         match event {
             AppEvent::Activity => {
-                self.app.update(cx, |state, cx| self.model.reload(state, cx));
+                self.app
+                    .update(cx, |state, cx| self.model.reload(state, cx));
                 cx.notify();
             }
             AppEvent::Selection => {
@@ -79,7 +82,8 @@ impl ActivityCenter {
 
     fn mark_conversation_read(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
         self.app.update(cx, |state, cx| {
-            self.model.mark_conversation_read(conversation_id, state, cx)
+            self.model
+                .mark_conversation_read(conversation_id, state, cx)
         });
         cx.notify();
     }

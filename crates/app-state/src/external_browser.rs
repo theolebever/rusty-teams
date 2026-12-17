@@ -59,19 +59,32 @@ pub fn open_system(cx: &mut dyn Host, url: &str) {
 }
 
 pub fn open_url(cx: &mut dyn Host, store: &Store, url: &str) {
+    open_url_for_browser(cx, &load(store), url);
+}
+
+/// Open `url` using a pre-loaded browser choice — useful when the store is not
+/// available at the call site (e.g. from a global link handler).
+pub fn open_url_for_browser(cx: &mut dyn Host, browser: &ExternalBrowser, url: &str) {
     // Same gate as app_base::open_link: a refused link never reaches the OS.
     let Some(url) = app_base::open_link::openable_url(url) else {
         crate::diagnostics::record("refused to open a link".to_owned());
         return;
     };
     let url = url.as_str();
-    match load(store) {
+    // Only web URLs go to the chosen browser; other schemes (mailto:, tel:,
+    // msteams:, ms-word:, etc.) must stay with the system so they open the
+    // right native handler.
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        cx.open_url(url);
+        return;
+    }
+    match browser {
         ExternalBrowser::System => cx.open_url(url),
         ExternalBrowser::Program(program) => {
             let known = available_choices()
                 .iter()
-                .any(|choice| choice.id == program);
-            if !known || launch_program(&program, url).is_err() {
+                .any(|choice| choice.id == *program);
+            if !known || launch_program(program, url).is_err() {
                 cx.open_url(url);
             }
         }
@@ -86,7 +99,11 @@ fn launch_program(program: &str, url: &str) -> std::io::Result<()> {
             return Ok(());
         }
     }
-    Command::new(program).arg(url).spawn()?;
+    let mut command = Command::new(program);
+    command.arg(url);
+    #[cfg(target_os = "linux")]
+    app_base::linux_gpu::keep_from(&mut command);
+    command.spawn()?;
     Ok(())
 }
 
@@ -139,11 +156,16 @@ fn discover_browsers() -> Vec<(String, String)> {
     #[cfg(target_os = "macos")]
     {
         let mut found = Vec::new();
-        const APPS: [(&str, &str); 4] = [
+        const APPS: [(&str, &str); 9] = [
             ("Google Chrome", "Google Chrome"),
             ("Chromium", "Chromium"),
             ("Firefox", "Firefox"),
             ("Safari", "Safari"),
+            ("Arc", "Arc"),
+            ("Brave Browser", "Brave"),
+            ("Microsoft Edge", "Microsoft Edge"),
+            ("Orion", "Orion"),
+            ("Vivaldi", "Vivaldi"),
         ];
         let mut roots = vec![PathBuf::from("/Applications")];
         if let Some(home) = dirs_home() {
@@ -168,7 +190,9 @@ fn discover_browsers() -> Vec<(String, String)> {
 #[cfg(target_os = "linux")]
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(target_os = "macos")]

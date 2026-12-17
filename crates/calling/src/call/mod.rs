@@ -3,8 +3,10 @@ mod bots;
 mod commands;
 mod escalation;
 mod media_ticks;
+mod mic_start;
 mod peer_sdp;
 mod setup;
+mod share_carry;
 mod signaling_loop;
 mod stats;
 mod teardown;
@@ -15,6 +17,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use self::share_carry::{
+    ShareCarry, carry_share_to_own_line, share_carry_failed, stop_carried_share,
+};
 use self::{audio_switch::*, bots::*, escalation::*, peer_sdp::*, stats::*, teardown::*};
 
 use chatsvc::TrouterCallback;
@@ -63,21 +68,22 @@ use crate::mic_processing::MicSettings;
 use crate::mute::{MuteCommand, MuteEffect, sync_server_mute};
 use crate::notices::{
     ADMIT_ALL_FAILED_NOTICE, ADMIT_FAILED_NOTICE, ATTENDEE_SETTINGS_FAILED_NOTICE,
-    BACKGROUND_IMAGE_FAILED_NOTICE, CALL_TRANSFERRED_NOTICE, CAMERA_RESTART_NOTICE,
-    CAMERA_SETTING_FAILED_NOTICE, CAMERA_START_NOTICE, CAPTION_LANGUAGE_FAILED_NOTICE,
-    CAPTIONS_JOIN_FAILED_NOTICE, CAPTIONS_START_FAILED_NOTICE, CHANGE_ROLE_FAILED_NOTICE,
-    CHANGE_RUNNING_NOTICE, CONFIRM_RECORDING_FAILED_NOTICE, CONSENT_FIRST_NOTICE,
-    DENY_FAILED_NOTICE, ECHO_TEST_FAILED_NOTICE, HOLD_CHANGE_FAILED_NOTICE, HOLD_FAILED_NOTICE,
-    INVITE_PERSON_FAILED_NOTICE, LOWER_ALL_HANDS_FAILED_NOTICE, LOWER_HAND_FAILED_NOTICE,
-    LOWER_THAT_HAND_FAILED_NOTICE, MEETING_LOCK_FAILED_NOTICE, MIC_SETTING_FAILED_NOTICE,
-    MUTE_ALL_FAILED_NOTICE, MUTE_PARTICIPANT_FAILED_NOTICE, NOT_CONNECTED_FOR_VIDEO,
-    ON_HOLD_NOTICE, RAISE_HAND_FAILED_NOTICE, REACTION_FAILED_NOTICE, RECORDING_JOIN_FAILED_NOTICE,
-    RECORDING_NOT_STARTED_NOTICE, RECORDING_START_FAILED_NOTICE, RECORDING_STOP_FAILED_NOTICE,
-    REMOVE_PARTICIPANT_FAILED_NOTICE, RESUME_FAILED_NOTICE, SHARE_QUEUED_NOTICE,
-    SHARE_REFUSED_NOTICE, SHARING_START_NOTICE, SPOTLIGHT_FAILED_NOTICE,
-    STOP_SPOTLIGHT_FAILED_NOTICE, TRANSFER_CALL_FAILED_NOTICE, TRANSFER_FAILED_NOTICE,
-    TRANSFER_NOT_ALLOWED_NOTICE, TRANSFERRING_NOTICE, VIDEO_FAILED_NOTICE,
-    WHITEBOARD_OPEN_FAILED_NOTICE, WHITEBOARDS_MEETINGS_ONLY_NOTICE, notice_with_detail,
+    BACKGROUND_IMAGE_FAILED_NOTICE, CALL_TRANSFERRED_NOTICE, CAMERA_EFFECTS_FAILED_NOTICE,
+    CAMERA_RESTART_NOTICE, CAMERA_SETTING_FAILED_NOTICE, CAMERA_START_NOTICE,
+    CAPTION_LANGUAGE_FAILED_NOTICE, CAPTIONS_JOIN_FAILED_NOTICE, CAPTIONS_START_FAILED_NOTICE,
+    CHANGE_ROLE_FAILED_NOTICE, CHANGE_RUNNING_NOTICE, CONFIRM_RECORDING_FAILED_NOTICE,
+    CONSENT_FIRST_NOTICE, DENY_FAILED_NOTICE, ECHO_TEST_FAILED_NOTICE, HOLD_CHANGE_FAILED_NOTICE,
+    HOLD_FAILED_NOTICE, INVITE_PERSON_FAILED_NOTICE, LOWER_ALL_HANDS_FAILED_NOTICE,
+    LOWER_HAND_FAILED_NOTICE, LOWER_THAT_HAND_FAILED_NOTICE, MEETING_LOCK_FAILED_NOTICE,
+    MIC_SETTING_FAILED_NOTICE, MUTE_ALL_FAILED_NOTICE, MUTE_PARTICIPANT_FAILED_NOTICE,
+    NOT_CONNECTED_FOR_VIDEO, ON_HOLD_NOTICE, RAISE_HAND_FAILED_NOTICE, REACTION_FAILED_NOTICE,
+    RECORDING_JOIN_FAILED_NOTICE, RECORDING_NOT_STARTED_NOTICE, RECORDING_START_FAILED_NOTICE,
+    RECORDING_STOP_FAILED_NOTICE, REMOVE_PARTICIPANT_FAILED_NOTICE, RESUME_FAILED_NOTICE,
+    SHARE_QUEUED_NOTICE, SHARE_REFUSED_NOTICE, SHARE_STOPPED_GROUP_CALL_NOTICE,
+    SHARING_START_NOTICE, SPOTLIGHT_FAILED_NOTICE, STOP_SPOTLIGHT_FAILED_NOTICE,
+    TRANSFER_CALL_FAILED_NOTICE, TRANSFER_FAILED_NOTICE, TRANSFER_NOT_ALLOWED_NOTICE,
+    TRANSFERRING_NOTICE, VIDEO_FAILED_NOTICE, WHITEBOARD_OPEN_FAILED_NOTICE,
+    WHITEBOARDS_MEETINGS_ONLY_NOTICE, notice_with_detail,
 };
 use crate::organizer::{MeetingCapability, Modality, StateStep, Target, modality_steps};
 use crate::outcome::{embedded_end, failed_participant_count, outcome_summary};
@@ -117,7 +123,7 @@ use crate::video_layout::{
 use crate::video_receive::{
     ReceiveChange, SourceRequester, VideoCounters, VideoReceive, spawn_video_pump,
 };
-use crate::video_send::{LocalVideo, SendSource, VideoMode};
+use crate::video_send::{LocalVideo, SendSource, VideoMode, line_sends};
 use crate::whiteboard;
 
 const END_CALLBACK_WAIT: Duration = Duration::from_secs(4);
@@ -127,8 +133,6 @@ const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 const OUTGOING_TIMEOUT: Duration = Duration::from_secs(90);
 const BROKER_IDLE_WAIT: Duration = Duration::from_millis(500);
 const BROKER_RETRY_WAIT: Duration = Duration::from_secs(3);
-const CAMERA_EFFECTS_FAILED_NOTICE: &str =
-    "Background effects could not start, your camera is sent without them";
 const SETUP_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const DIRECT_OUTGOING_TIMEOUT: Duration = Duration::from_secs(185);
 const FAR_FUTURE: Duration = Duration::from_secs(60 * 60 * 24 * 365);
@@ -355,6 +359,29 @@ fn advance(state: &mut CallState, signal: CallSignal, control: &CallControl) -> 
     true
 }
 
+const LOCAL_PUBLISH_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Ends the call for the app first, so its window closes at once, then switches publishing off
+/// (`publish_off`) before the engine leaves the call on the server. A slow publish-off is cut off
+/// after a second, so the leave is not held up and the next call is not blocked.
+pub(super) async fn leave_then(
+    state: &mut CallState,
+    control: &CallControl,
+    timeline: &Timeline,
+    publish_off: impl std::future::Future<Output = ()>,
+) {
+    advance(state, CallSignal::LocalLeave, control);
+    if tokio::time::timeout(LOCAL_PUBLISH_STOP_TIMEOUT, publish_off)
+        .await
+        .is_err()
+    {
+        timeline.record(
+            "updateMediaDescriptions",
+            "publish-off timed out; leaving anyway",
+        );
+    }
+}
+
 /// Places the Echo test call on its own non-ringable Trouter instance; the app uses a shared engine instead.
 pub async fn run_test_call(
     session: &Session,
@@ -364,6 +391,7 @@ pub async fn run_test_call(
 ) -> Result<CallReport> {
     let config = EngineConfig {
         ringable: false,
+        wait_for_background: false,
         routing: options.routing.clone(),
         relay_host: options.relay_host.clone(),
         trace: options.trace,
@@ -540,8 +568,11 @@ async fn drive(
     state: &mut CallState,
     report: &mut CallReport,
 ) -> Result<()> {
-    let mut session = setup::prepare(inner, options, timeline, plan, live, control).await?;
+    let mut resolved = options.clone();
+    let mut session = setup::prepare(inner, &mut resolved, timeline, plan, live, control).await?;
+    let options = &resolved;
     loop {
+        mic_start::settle_microphone(&mut session, options, live, control, state, timeline);
         match signaling_loop::promote_escalation(
             &mut session,
             inner,
@@ -565,21 +596,33 @@ async fn drive(
         let echo_add_pending = session.echo_add_pending;
         let device_deadline = session.device_debounce.deadline();
         let reconnect_deadline = session.reconnect_deadline;
+        let restart_at = session.restart_at;
         let leave_at = session.leave_at;
         let same_peer_deadline = session.same_peer_deadline;
         let same_peer_grace_until = session.same_peer_grace_until;
         let outgoing_deadline = session.outgoing_deadline;
         let keep_alive_at = session.keep_alive_at;
+        let share_carry_at = session.share_carry.deadline();
+        let restart_ready = session.restart_requested
+            && session.same_peer.is_none()
+            && session.next.is_none()
+            && session.glare_resend.is_none()
+            && reconnect_deadline.is_some_and(|end| end > Instant::now());
         let wake = tokio::select! {
             Some(callback) = session.callbacks.recv() => DriveWake::Callback(callback),
             Some(result) = session.echo_add_rx.recv(), if echo_add_pending => DriveWake::EchoAdd(result),
             Some(event) = session.current.events.recv() => DriveWake::Peer(event),
             Some(event) = next_peer_event(&mut session.next) => DriveWake::NextPeer(event),
             command = control.recv() => DriveWake::Command(command),
+            opened = session.mic.opened() => DriveWake::MicrophoneOpened(opened),
             _ = session.stats_tick.tick(), if remote_set => DriveWake::Stats,
             Some(device_id) = session.device_changes.recv() => DriveWake::Device(device_id),
             _ = sleep_until(device_deadline.unwrap_or_else(far_future)), if device_deadline.is_some() => {
                 DriveWake::DeviceSettle
+            }
+            _ = std::future::ready(()), if restart_ready => DriveWake::RestartIce,
+            _ = sleep_until(restart_at.unwrap_or_else(far_future)), if restart_at.is_some() => {
+                DriveWake::RestartDue
             }
             _ = sleep_until(reconnect_deadline.unwrap_or_else(far_future)), if reconnect_deadline.is_some() => {
                 DriveWake::Reconnect
@@ -600,6 +643,9 @@ async fn drive(
             }
             _ = sleep_until(keep_alive_at.unwrap_or_else(far_future)), if keep_alive_at.is_some() => {
                 DriveWake::KeepAlive
+            }
+            _ = sleep_until(share_carry_at.unwrap_or_else(far_future)), if share_carry_at.is_some() => {
+                DriveWake::ShareCarry
             }
         };
         let step = match wake {
@@ -678,6 +724,10 @@ async fn drive(
                 )
                 .await?
             }
+            DriveWake::MicrophoneOpened(opened) => {
+                session.mic.note_opened(&opened, timeline);
+                setup::DriveStep::Stay
+            }
             DriveWake::Stats => {
                 media_ticks::on_stats(
                     &mut session,
@@ -720,6 +770,17 @@ async fn drive(
                     report,
                 )
                 .await?
+            }
+            DriveWake::RestartIce => {
+                media_ticks::restart_ice(&mut session, live, state, control, timeline).await
+            }
+            DriveWake::RestartDue => {
+                session.restart_at = None;
+                session.restart_requested = session.reconnect_deadline.is_some();
+                if session.restart_requested {
+                    timeline.record("ICE restart", "due, the peer is still not connected");
+                }
+                setup::DriveStep::Stay
             }
             DriveWake::Reconnect => {
                 media_ticks::on_reconnect_timeout(
@@ -833,6 +894,10 @@ async fn drive(
                 )
                 .await?
             }
+            DriveWake::ShareCarry => {
+                carry_share_to_own_line(&mut session, options, live, control, timeline).await;
+                setup::DriveStep::Stay
+            }
         };
         match step {
             setup::DriveStep::Stop => break,
@@ -854,9 +919,12 @@ enum DriveWake {
     Peer(PeerEvent),
     NextPeer(PeerEvent),
     Command(Option<CallCommand>),
+    MicrophoneOpened(Result<Duration>),
     Stats,
     Device(Option<String>),
     DeviceSettle,
+    RestartIce,
+    RestartDue,
     Reconnect,
     Leave,
     NextPeerTimeout,
@@ -865,6 +933,7 @@ enum DriveWake {
     SamePeerGrace,
     OutgoingTimeout,
     KeepAlive,
+    ShareCarry,
 }
 
 fn far_future() -> Instant {
@@ -914,6 +983,48 @@ mod tests {
         assert!(!gathering_settled(false, Some(Duration::from_millis(50))));
         assert!(gathering_settled(false, Some(RELAY_SETTLE)));
         assert!(gathering_settled(true, None));
+    }
+
+    #[tokio::test]
+    async fn hanging_up_leaves_after_the_publish_off_limit_when_publishing_never_stops() {
+        let (_handle, control) = crate::control::call_channel();
+        let mut state = CallState::Connected {
+            since: std::time::Instant::now(),
+        };
+        let timeline = Timeline::new(false);
+        let hang_up = leave_then(
+            &mut state,
+            &control,
+            &timeline,
+            std::future::pending::<()>(),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), hang_up)
+                .await
+                .is_ok()
+        );
+        assert!(
+            timeline
+                .entries()
+                .iter()
+                .any(|entry| entry.detail == "publish-off timed out; leaving anyway")
+        );
+    }
+
+    #[tokio::test]
+    async fn hanging_up_ends_the_call_before_publishing_stops() {
+        let (mut handle, control) = crate::control::call_channel();
+        let mut state = CallState::Connected {
+            since: std::time::Instant::now(),
+        };
+        let slow_publish_off = std::future::pending::<()>();
+        let timeline = Timeline::new(false);
+        let hang_up = leave_then(&mut state, &control, &timeline, slow_publish_off);
+        let _ = tokio::time::timeout(Duration::from_millis(20), hang_up).await;
+        assert!(matches!(
+            handle.updates.try_recv(),
+            Ok(CallUpdate::State(CallState::Ended { .. }))
+        ));
     }
 
     #[tokio::test]
@@ -1088,7 +1199,14 @@ mod tests {
         let hub = crate::VideoHub::new(updates.clone());
         let mut local_video = LocalVideo::new(&factory, VideoMode::Pattern, hub, updates);
 
-        attach_share_line(&caller, &factory, &mut local_video, Some(CAMERA_MID)).unwrap();
+        attach_share_line(
+            &caller,
+            &factory,
+            &mut local_video,
+            &OfferPlan::default(),
+            Some(CAMERA_MID),
+        )
+        .unwrap();
 
         let share = caller
             .transceivers()
@@ -1127,6 +1245,300 @@ mod tests {
         callee.close();
     }
 
+    #[tokio::test]
+    async fn an_incoming_direct_presentation_mid_is_reused_after_remote_stops_sharing() {
+        use libwebrtc::audio_source::native::NativeAudioSource;
+        use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+
+        let factory = devices::shared_factory();
+        let presenter = factory
+            .create_peer_connection(RtcConfiguration::default())
+            .unwrap();
+        let receiver = factory
+            .create_peer_connection(RtcConfiguration::default())
+            .unwrap();
+        let audio_source =
+            NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+        let audio_track = factory.create_audio_track("microphone", audio_source);
+        presenter
+            .add_track(MediaStreamTrack::Audio(audio_track), &["microphone"])
+            .unwrap();
+
+        let (presenter_updates, _presenter_updates_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut presenter_video = crate::video_send::LocalVideo::new(
+            &factory,
+            crate::video_send::VideoMode::Pattern,
+            crate::VideoHub::new(presenter_updates.clone()),
+            presenter_updates,
+        );
+        let presenter_lines =
+            crate::video_layout::add_one_to_one_lines(&presenter, &factory).unwrap();
+        presenter_lines
+            .share
+            .as_ref()
+            .expect("reserved presentation line")
+            .set_direction(RtpTransceiverDirection::SendOnly)
+            .unwrap();
+        presenter_video.set_lines(presenter_lines).unwrap();
+        presenter_video
+            .start_share(&crate::screen::ShareSource {
+                id: 1,
+                kind: crate::screen::ShareKind::Screen,
+                title: "Synthetic screen".into(),
+            })
+            .unwrap();
+
+        let offer = presenter
+            .create_offer(OfferOptions::default())
+            .await
+            .unwrap();
+        let presenter_offer = offer.to_string();
+        presenter.set_local_description(offer).await.unwrap();
+        let offered_share_mid = presenter_video
+            .share_mid()
+            .expect("the presentation MID is assigned by the offer");
+        let plan = crate::video_layout::one_to_one_plan();
+        assert!(plan.screen_share_mids.contains(&offered_share_mid));
+
+        let mut next_number = 1000u32;
+        let mut numbers = || {
+            next_number += 1;
+            next_number
+        };
+        let signaled = crate::sdp::to_teams_offer(&presenter_offer, &plan, &mut numbers).unwrap();
+        let answered = super::peer_sdp::answer_offer_with(
+            &receiver,
+            None,
+            &signaled.sdp,
+            super::peer_sdp::AnswerVideo::Receive,
+            None,
+            None,
+            false,
+            None,
+            true,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let layout_plan = answered.remote.plan();
+        let share_mid = layout_plan
+            .screen_share_mids
+            .first()
+            .cloned()
+            .expect("incoming offer reserves its presentation MID");
+        assert_eq!(share_mid, offered_share_mid);
+        let camera_mid = answered.camera_mid.expect("incoming camera MID");
+        presenter
+            .set_remote_description(
+                receiver
+                    .current_local_description()
+                    .expect("receiver's local answer"),
+            )
+            .await
+            .unwrap();
+        let incoming_share = receiver
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(share_mid.as_str()))
+            .expect("receiver's reserved presentation transceiver");
+        assert_eq!(
+            incoming_share.current_direction(),
+            Some(RtpTransceiverDirection::RecvOnly)
+        );
+
+        presenter_video.stop_share();
+        let presenter_share = presenter
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(share_mid.as_str()))
+            .expect("presenter's reserved share transceiver");
+        presenter_share
+            .set_direction(RtpTransceiverDirection::Inactive)
+            .unwrap();
+        let stop_offer = presenter
+            .create_offer(OfferOptions::default())
+            .await
+            .unwrap();
+        let stop_offer_sdp = stop_offer.to_string();
+        presenter.set_local_description(stop_offer).await.unwrap();
+        receiver
+            .set_remote_description(
+                SessionDescription::parse(&stop_offer_sdp, SdpType::Offer).unwrap(),
+            )
+            .await
+            .unwrap();
+        let stop_answer = receiver
+            .create_answer(AnswerOptions::default())
+            .await
+            .unwrap();
+        receiver.set_local_description(stop_answer).await.unwrap();
+        presenter
+            .set_remote_description(
+                receiver
+                    .current_local_description()
+                    .expect("answer to the stopped-share offer"),
+            )
+            .await
+            .unwrap();
+        let stopped_remote_sdp = receiver.current_remote_description().unwrap().to_string();
+        assert_eq!(
+            super::direction_of(&stopped_remote_sdp, &share_mid).as_deref(),
+            Some("inactive")
+        );
+
+        let (updates, _updates_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut local_video = crate::video_send::LocalVideo::new(
+            &factory,
+            crate::video_send::VideoMode::Pattern,
+            crate::VideoHub::new(updates.clone()),
+            updates,
+        );
+        let camera = receiver
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(camera_mid.as_str()))
+            .expect("receiver's camera transceiver");
+        local_video
+            .set_lines(crate::video_layout::VideoLines {
+                camera,
+                share: None,
+            })
+            .unwrap();
+        local_video
+            .start_camera(&crate::devices::DeviceChoice::SystemDefault)
+            .unwrap();
+
+        let camera_track_id = receiver
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(camera_mid.as_str()))
+            .and_then(|line| line.sender().track())
+            .expect("camera sender track was attached")
+            .id();
+
+        let negotiated_lines = receiver.transceivers().len();
+        super::attach_share_line(
+            &receiver,
+            &factory,
+            &mut local_video,
+            &layout_plan,
+            Some(&camera_mid),
+        )
+        .unwrap();
+        assert_eq!(local_video.share_mid().as_deref(), Some(share_mid.as_str()));
+        assert_eq!(receiver.transceivers().len(), negotiated_lines);
+
+        local_video
+            .start_share(&crate::screen::ShareSource {
+                id: 2,
+                kind: crate::screen::ShareKind::Screen,
+                title: "Synthetic local screen".into(),
+            })
+            .unwrap();
+        let local_share_mid = local_video.share_mid().unwrap();
+        let (browser_offer, teams_offer) = super::peer_sdp::build_same_peer_offer(
+            &receiver,
+            &layout_plan,
+            Layout::OneToOne,
+            false,
+            true,
+            true,
+            &camera_mid,
+            None,
+            Some(local_share_mid.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(local_share_mid, share_mid);
+        assert_eq!(
+            super::direction_of(&browser_offer, &share_mid).as_deref(),
+            Some("sendonly")
+        );
+        assert_eq!(
+            super::direction_of(&browser_offer, &camera_mid).as_deref(),
+            Some("sendrecv")
+        );
+        assert!(teams_offer.lines.iter().any(|line| {
+            line.role == crate::sdp::LineRole::ScreenShare
+                && line.browser_mids.len() == 1
+                && line.browser_mids.first() == Some(&share_mid)
+        }));
+        assert_eq!(receiver.transceivers().len(), negotiated_lines);
+
+        presenter
+            .set_remote_description(
+                SessionDescription::parse(&browser_offer, SdpType::Offer).unwrap(),
+            )
+            .await
+            .unwrap();
+        let remote_share = presenter
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(share_mid.as_str()))
+            .expect("presenter's reserved share transceiver");
+        remote_share
+            .set_direction(RtpTransceiverDirection::RecvOnly)
+            .unwrap();
+        let answer = presenter
+            .create_answer(AnswerOptions::default())
+            .await
+            .unwrap();
+        presenter.set_local_description(answer).await.unwrap();
+        receiver
+            .set_remote_description(
+                presenter
+                    .current_local_description()
+                    .expect("presenter's answer"),
+            )
+            .await
+            .unwrap();
+
+        let local_share = receiver
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(share_mid.as_str()))
+            .expect("receiver's reused share transceiver");
+        assert_eq!(
+            local_share.current_direction(),
+            Some(RtpTransceiverDirection::SendOnly)
+        );
+        let camera = receiver
+            .transceivers()
+            .into_iter()
+            .find(|line| line.mid().as_deref() == Some(camera_mid.as_str()))
+            .expect("receiver's camera transceiver");
+        assert_eq!(camera.mid().as_deref(), Some(camera_mid.as_str()));
+        assert_eq!(
+            camera
+                .sender()
+                .track()
+                .expect("camera sender track remains")
+                .id(),
+            camera_track_id
+        );
+        assert_ne!(
+            local_share
+                .sender()
+                .track()
+                .expect("local share sender track")
+                .id(),
+            camera_track_id
+        );
+        assert_eq!(
+            local_video.camera_mid().as_deref(),
+            Some(camera_mid.as_str())
+        );
+        assert!(local_video.camera_on());
+        assert!(!presenter_video.share_sending());
+        assert_eq!(receiver.transceivers().len(), negotiated_lines);
+
+        local_video.stop_all();
+        presenter_video.stop_all();
+        receiver.close();
+        presenter.close();
+    }
     #[test]
     fn a_queued_share_waits_for_a_running_same_peer_change() {
         assert!(share_may_start(true, false, false, true));
@@ -1252,6 +1664,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ice_restart_rotates_credentials_on_established_media_legs() {
+        use libwebrtc::audio_source::native::NativeAudioSource;
+        use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+        async fn exchange(
+            layout: Layout,
+            caller: &PeerConnection,
+            receiver: &PeerConnection,
+            browser: &str,
+            wire: &SignaledOffer,
+        ) {
+            if layout == Layout::Conference {
+                // A native peer can answer the underlying WebRTC layout. Only the
+                // Teams mixer can answer the folded conference wire format.
+                receiver
+                    .set_remote_description(parse_sdp(browser, SdpType::Offer).unwrap())
+                    .await
+                    .unwrap();
+                let answer = receiver
+                    .create_answer(AnswerOptions::default())
+                    .await
+                    .unwrap();
+                let text = answer.to_string();
+                receiver.set_local_description(answer).await.unwrap();
+                set_browser_answer(caller, &text).await.unwrap();
+            } else {
+                let answer = answer_offer(
+                    receiver,
+                    None,
+                    &wire.sdp,
+                    AnswerVideo::Receive,
+                    None,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+                apply_answer(caller, &answer.answer_sdp, wire, browser)
+                    .await
+                    .unwrap();
+            }
+        }
+        let factory = devices::shared_factory();
+        for layout in [Layout::OneToOne, Layout::Conference] {
+            let new_peer = || {
+                factory
+                    .create_peer_connection(RtcConfiguration::default())
+                    .unwrap()
+            };
+            let caller = new_peer();
+            let receiver = new_peer();
+            let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+            let mic = factory.create_audio_track("microphone", source);
+            let initial = create_offer(&caller, &factory, &mic, layout, None)
+                .await
+                .unwrap();
+            exchange(
+                layout,
+                &caller,
+                &receiver,
+                &initial.browser_offer,
+                &initial.signaled,
+            )
+            .await;
+
+            Gathered::default().restart(&caller);
+            let (browser, restart) = build_same_peer_offer(
+                &caller,
+                &initial.plan,
+                layout,
+                false,
+                false,
+                false,
+                CAMERA_MID,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            for field in ["a=ice-ufrag:", "a=ice-pwd:"] {
+                let previous = initial
+                    .signaled
+                    .sdp
+                    .lines()
+                    .find(|line| line.starts_with(field))
+                    .unwrap();
+                let fresh = restart
+                    .sdp
+                    .lines()
+                    .find(|line| line.starts_with(field))
+                    .unwrap();
+                assert!(
+                    previous != fresh,
+                    "{layout:?} restart should rotate {field}"
+                );
+            }
+            exchange(layout, &caller, &receiver, &browser, &restart).await;
+            caller.close();
+            receiver.close();
+        }
+    }
+
+    #[tokio::test]
     async fn a_peer_to_peer_offer_from_the_teams_client_gets_an_answer() {
         use libwebrtc::audio_source::native::NativeAudioSource;
         use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
@@ -1288,7 +1803,7 @@ mod tests {
                 false,
                 CAMERA_MID,
                 Some(ONE_TO_ONE_SHARE_MID),
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             )),
             vec!["sendrecv", "inactive", "inactive"]
@@ -1301,7 +1816,7 @@ mod tests {
                 false,
                 CAMERA_MID,
                 Some(ONE_TO_ONE_SHARE_MID),
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             )),
             vec!["sendrecv", "sendrecv", "inactive"]
@@ -1314,10 +1829,30 @@ mod tests {
                 true,
                 CAMERA_MID,
                 Some(ONE_TO_ONE_SHARE_MID),
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             )),
             vec!["sendrecv", "inactive", "sendonly"]
+        );
+    }
+
+    #[test]
+    fn a_share_offer_keeps_receiving_the_other_camera() {
+        assert_eq!(
+            directions(&directions_for(
+                Layout::OneToOne,
+                false,
+                false,
+                true,
+                CAMERA_MID,
+                Some(ONE_TO_ONE_SHARE_MID),
+                RemoteSends {
+                    camera: true,
+                    share: false,
+                },
+                BROWSER_OFFER
+            )),
+            vec!["sendrecv", "recvonly", "sendonly"]
         );
     }
 
@@ -1332,7 +1867,7 @@ mod tests {
                     false,
                     CAMERA_MID,
                     None,
-                    false,
+                    RemoteSends::default(),
                     BROWSER_OFFER
                 )),
                 vec!["inactive", "inactive", "inactive"]
@@ -1346,7 +1881,7 @@ mod tests {
                 false,
                 CAMERA_MID,
                 None,
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             ),
             BROWSER_OFFER
@@ -1362,7 +1897,7 @@ mod tests {
             false,
             CAMERA_MID,
             None,
-            false,
+            RemoteSends::default(),
             BROWSER_OFFER,
         );
         let mut numbers = || 7;
@@ -1380,6 +1915,7 @@ mod tests {
     fn a_move_into_the_meeting_you_are_already_in_is_ignored() {
         let target = |thread: &str| MeetingTarget {
             thread_id: thread.into(),
+            message_id: None,
             tenant_id: "t".into(),
             organizer_id: "o".into(),
             meeting_data: None,
@@ -1420,10 +1956,247 @@ mod tests {
         );
         let meeting = CallSpec::Meeting(MeetingTarget {
             thread_id: "19:meeting@thread.v2".into(),
+            message_id: None,
             tenant_id: "t".into(),
             organizer_id: "o".into(),
             meeting_data: None,
         });
         assert!(meeting.is_meeting() && !meeting.is_people());
+    }
+
+    #[tokio::test]
+    async fn a_camera_switch_that_fails_at_once_stops_the_camera_and_reports_it() {
+        let (mut handle, control) = crate::control::call_channel();
+        let factory = crate::devices::shared_factory();
+        let mut local_video = LocalVideo::new(
+            &factory,
+            VideoMode::Pattern,
+            control.video.clone(),
+            control.updates(),
+        );
+        let timeline = Timeline::new(false);
+        local_video.attach_timeline(timeline.clone());
+        local_video
+            .preview_camera(&DeviceChoice::SystemDefault)
+            .unwrap();
+        assert!(local_video.camera_previewing());
+
+        camera_switch_failed(&mut local_video, &control, "device busy", false);
+
+        assert!(!local_video.camera_previewing() && !local_video.camera_on());
+        assert_eq!(local_video.camera_capture_summary(), None);
+        let mut updates = Vec::new();
+        while let Ok(update) = handle.updates.try_recv() {
+            updates.push(update);
+        }
+        assert!(updates.iter().any(
+            |update| matches!(update, CallUpdate::Notice(text) if text.contains("device busy"))
+        ));
+        assert!(matches!(updates.last(), Some(CallUpdate::Camera(false))));
+        assert!(timeline.entries().iter().any(|entry| {
+            entry.label == crate::video_send::CAMERA_FAILED_EVENT && entry.detail == "device busy"
+        }));
+        let mut control = control;
+        assert!(
+            control.try_recv_command().is_none(),
+            "a preview was never announced, so nothing goes to the server"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sent_camera_that_fails_to_switch_goes_off_for_the_others_too() {
+        let (mut handle, mut control) = crate::control::call_channel();
+        let factory = crate::devices::shared_factory();
+        let mut local_video = LocalVideo::new(
+            &factory,
+            VideoMode::Pattern,
+            control.video.clone(),
+            control.updates(),
+        );
+
+        camera_switch_failed(&mut local_video, &control, "device busy", true);
+
+        assert!(!local_video.camera_previewing() && !local_video.camera_on());
+        let mut updates = Vec::new();
+        while let Ok(update) = handle.updates.try_recv() {
+            updates.push(update);
+        }
+        assert!(matches!(updates.last(), Some(CallUpdate::Camera(false))));
+        assert!(
+            matches!(
+                control.try_recv_command(),
+                Some(CallCommand::SetCamera(false))
+            ),
+            "the full off path tells the server the camera line is off"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_camera_switch_without_video_lines_keeps_the_running_camera() {
+        use libwebrtc::MediaType;
+        use libwebrtc::peer_connection_factory::RtcConfiguration;
+        use libwebrtc::rtp_transceiver::RtpTransceiverInit;
+        let (mut handle, control) = crate::control::call_channel();
+        let factory = crate::devices::shared_factory();
+        let peer = factory
+            .create_peer_connection(RtcConfiguration::default())
+            .expect("peer");
+        let camera = peer
+            .add_transceiver_for_media(
+                MediaType::Video,
+                RtpTransceiverInit {
+                    direction: RtpTransceiverDirection::SendRecv,
+                    stream_ids: vec!["camera".into()],
+                    send_encodings: Vec::new(),
+                },
+            )
+            .expect("transceiver");
+        let mut local_video = LocalVideo::new(
+            &factory,
+            VideoMode::Pattern,
+            control.video.clone(),
+            control.updates(),
+        );
+        local_video
+            .set_lines(crate::video_layout::VideoLines {
+                camera,
+                share: None,
+            })
+            .expect("lines");
+        local_video
+            .start_camera(&DeviceChoice::SystemDefault)
+            .expect("camera");
+        // A peer escalation clears the lines for a moment.
+        local_video.clear_lines();
+
+        select_camera(
+            &mut local_video,
+            &DeviceChoice::Device("1".into()),
+            &control,
+        )
+        .await;
+
+        assert!(local_video.camera_on(), "the running camera stays");
+        let mut updates = Vec::new();
+        while let Ok(update) = handle.updates.try_recv() {
+            updates.push(update);
+        }
+        assert!(
+            !updates
+                .iter()
+                .any(|update| matches!(update, CallUpdate::Camera(false)))
+        );
+        assert!(
+            updates
+                .iter()
+                .any(|update| matches!(update, CallUpdate::Notice(_)))
+        );
+        peer.close();
+    }
+
+    #[tokio::test]
+    async fn selecting_a_camera_while_it_is_off_changes_nothing() {
+        let (mut handle, control) = crate::control::call_channel();
+        let factory = crate::devices::shared_factory();
+        let mut local_video = LocalVideo::new(
+            &factory,
+            VideoMode::Pattern,
+            control.video.clone(),
+            control.updates(),
+        );
+        select_camera(
+            &mut local_video,
+            &DeviceChoice::Device("1".into()),
+            &control,
+        )
+        .await;
+        assert!(!local_video.camera_previewing() && !local_video.camera_on());
+        assert!(handle.updates.try_recv().is_err());
+    }
+
+    fn platform_video_with_default_camera_running() -> LocalVideo {
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        let factory = crate::devices::shared_factory();
+        let mut local_video = LocalVideo::new(
+            &factory,
+            VideoMode::Platform,
+            crate::video_frame::VideoHub::new(sender.clone()),
+            sender,
+        );
+        local_video.fake_running_camera(DeviceChoice::SystemDefault);
+        local_video
+    }
+
+    fn camera(key: &str) -> CameraDevice {
+        CameraDevice {
+            key: key.into(),
+            name: "Camera".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_camera_pick_restarts_the_capture_when_the_camera_list_hangs() {
+        let local_video = platform_video_with_default_camera_running();
+        let gone = DeviceChoice::Device("0x1100000046d0892".into());
+        let started = std::time::Instant::now();
+        let kept = camera_kept_for(
+            &local_video,
+            &gone,
+            || {
+                // Stands for a /dev/video* driver that hangs.
+                std::thread::sleep(Duration::from_millis(600));
+                vec![camera("0x8020000005ac8514")]
+            },
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(!kept, "without a list in time the capture restarts");
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "the call loop does not wait for the driver"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_camera_pick_keeps_the_default_camera_listed_off_the_loop_thread() {
+        let local_video = platform_video_with_default_camera_running();
+        let gone = DeviceChoice::Device("0x1100000046d0892".into());
+        let caller = std::thread::current().id();
+        let (listed_on, listed) = std::sync::mpsc::channel();
+        let kept = camera_kept_for(
+            &local_video,
+            &gone,
+            move || {
+                let _ = listed_on.send(std::thread::current().id());
+                vec![camera("0x8020000005ac8514")]
+            },
+            CAMERA_PICK_LIST_LIMIT,
+        )
+        .await;
+        assert!(kept, "a missing camera resolves to the default that runs");
+        assert_ne!(listed.recv().unwrap(), caller);
+        // A camera that is listed and does not run needs a restart.
+        let present = DeviceChoice::Device("0x8020000005ac8514".into());
+        let kept = camera_kept_for(
+            &local_video,
+            &present,
+            || vec![camera("0x8020000005ac8514")],
+            CAMERA_PICK_LIST_LIMIT,
+        )
+        .await;
+        assert!(!kept);
+    }
+
+    #[tokio::test]
+    async fn picking_the_default_camera_while_it_runs_lists_nothing() {
+        let local_video = platform_video_with_default_camera_running();
+        let kept = camera_kept_for(
+            &local_video,
+            &DeviceChoice::SystemDefault,
+            || panic!("the default camera needs no list"),
+            CAMERA_PICK_LIST_LIMIT,
+        )
+        .await;
+        assert!(kept);
     }
 }

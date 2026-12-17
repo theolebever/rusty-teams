@@ -1,5 +1,7 @@
 use crate::Host;
 use app_base::ui_locale::{tr, tr_args};
+
+use crate::notice::errors::describe_store;
 use chrono::Utc;
 use store::{
     CalendarAccounts, CalendarRef, GoogleAccount, GoogleCalendarInfo, GoogleTokenSet,
@@ -27,8 +29,12 @@ impl AppState {
     pub fn disconnect_google_account(&mut self, account_id: &str, cx: &mut dyn Host) {
         let mut accounts = load_calendar_accounts(&self.store);
         accounts.disconnect_google(account_id);
-        let _ = save_calendar_accounts(&self.store, &accounts);
+        if let Err(error) = save_calendar_accounts(&self.store, &accounts) {
+            self.raise_notice(describe_store(&error), None, cx);
+            return;
+        }
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -45,7 +51,7 @@ impl AppState {
             let mut accounts = load_calendar_accounts(&store);
             let id = crate::caldav_sync::connect_caldav(&mut accounts, &url, &username, &password)
                 .await?;
-            save_calendar_accounts(&store, &accounts).map_err(|error| error.to_string())?;
+            save_calendar_accounts(&store, &accounts).map_err(|error| describe_store(&error))?;
             Ok::<_, String>(id)
         });
         let this = cx.handle();
@@ -55,6 +61,7 @@ impl AppState {
                     this.update(move |state, cx| {
                         state.raise_notice(tr("settings.calendar.caldav_connected"), None, cx);
                         state.refresh_calendar(cx);
+                        state.forget_calendar_cache();
                         state.load_calendar_week(cx);
                         state.changed(cx);
                     })
@@ -88,6 +95,7 @@ impl AppState {
         }
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -109,6 +117,7 @@ impl AppState {
         }
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -118,7 +127,7 @@ impl AppState {
         let connecting = runtime::spawn(async move {
             let mut accounts = load_calendar_accounts(&store);
             let id = crate::ics_sync::add_ics_subscription(&mut accounts, &url, &summary).await?;
-            save_calendar_accounts(&store, &accounts).map_err(|error| error.to_string())?;
+            save_calendar_accounts(&store, &accounts).map_err(|error| describe_store(&error))?;
             Ok::<_, String>(id)
         });
         let this = cx.handle();
@@ -128,6 +137,7 @@ impl AppState {
                     this.update(move |state, cx| {
                         state.raise_notice(tr("settings.calendar.ics_connected"), None, cx);
                         state.refresh_calendar(cx);
+                        state.forget_calendar_cache();
                         state.load_calendar_week(cx);
                         state.changed(cx);
                     })
@@ -152,6 +162,7 @@ impl AppState {
         accounts.disconnect_ics(subscription_id);
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -167,6 +178,7 @@ impl AppState {
         }
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -210,6 +222,7 @@ impl AppState {
         }
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -233,6 +246,53 @@ impl AppState {
         accounts.outlook_selected = !accounts.outlook_selected;
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
+        self.forget_calendar_cache();
+        self.load_calendar_week(cx);
+        self.changed(cx);
+    }
+
+    /// One of the mailbox's other calendars, or a group calendar.
+    pub fn toggle_other_outlook_calendar(
+        &mut self,
+        calendar_id: &str,
+        group: bool,
+        cx: &mut dyn Host,
+    ) {
+        let mut accounts = load_calendar_accounts(&self.store);
+        if let Some(calendar) = accounts
+            .outlook_calendars
+            .iter_mut()
+            .find(|calendar| calendar.id == calendar_id && calendar.group == group)
+        {
+            calendar.selected = !calendar.selected;
+        }
+        self.save_outlook_selection(&accounts, cx);
+    }
+
+    /// Group check box: "My calendars" turns the default calendar and the mailbox's other
+    /// calendars on or off; "Groups" turns every group calendar on or off.
+    pub fn set_outlook_calendars_selected(
+        &mut self,
+        group: bool,
+        selected: bool,
+        cx: &mut dyn Host,
+    ) {
+        let mut accounts = load_calendar_accounts(&self.store);
+        if !group {
+            accounts.outlook_selected = selected;
+        }
+        for calendar in &mut accounts.outlook_calendars {
+            if calendar.group == group {
+                calendar.selected = selected;
+            }
+        }
+        self.save_outlook_selection(&accounts, cx);
+    }
+
+    fn save_outlook_selection(&mut self, accounts: &CalendarAccounts, cx: &mut dyn Host) {
+        let _ = save_calendar_accounts(&self.store, accounts);
+        self.refresh_calendar(cx);
+        self.forget_calendar_cache();
         self.load_calendar_week(cx);
         self.changed(cx);
     }
@@ -255,6 +315,7 @@ impl AppState {
             self.reopen_google_connect(cx);
             return;
         }
+        let teams_account = self.account.clone();
         let store = self.store.clone();
         self.google_connect_generation = self.google_connect_generation.wrapping_add(1);
         let generation = self.google_connect_generation;
@@ -262,8 +323,9 @@ impl AppState {
         cx.spawn(Box::pin(async move {
             let prepared = runtime::spawn({
                 let store = store.clone();
+                let teams_account = teams_account.clone();
                 async move {
-                    let oauth = crate::google_oauth_client::resolve(&store)
+                    let oauth = crate::google_oauth_client::resolve(&teams_account, &store)
                         .await
                         .ok_or_else(|| tr("settings.calendar.not_in_build"))?;
                     let (redirect_uri, listener) = allocate_redirect_uri()
@@ -388,7 +450,7 @@ async fn finish_google_connect(
     if calendars.is_empty() {
         calendars.push(GoogleCalendarInfo {
             id: "primary".into(),
-            summary: "Primary".into(),
+            summary: tr("settings.calendar.primary"),
             selected: true,
             primary: true,
         });
@@ -410,6 +472,6 @@ async fn finish_google_connect(
     };
     let mut accounts = load_calendar_accounts(&store);
     accounts.connect_google(account);
-    save_calendar_accounts(&store, &accounts).map_err(|error| error.to_string())?;
+    save_calendar_accounts(&store, &accounts).map_err(|error| describe_store(&error))?;
     Ok(email)
 }

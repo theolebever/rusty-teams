@@ -7,7 +7,6 @@ use teams_core::GroupMentionKind;
 use super::rules::{ChannelSignals, ChatKind, ChatSignals, Incoming, Preview};
 
 const RECENT_WINDOW: usize = 20;
-const FILE_FALLBACK: &str = "File";
 const LATE_ARRIVALS_KEPT: usize = 500;
 
 #[derive(Default)]
@@ -40,6 +39,9 @@ impl LateArrivals {
 pub struct IncomingTracker {
     started: DateTime<Utc>,
     watermarks: HashMap<String, DateTime<Utc>>,
+    /// My user ids in the account's other loaded orgs. A chat that a guest org lists can carry
+    /// what I wrote under my home id, and the other way round.
+    own_elsewhere: Vec<String>,
 }
 
 impl IncomingTracker {
@@ -47,7 +49,12 @@ impl IncomingTracker {
         IncomingTracker {
             started,
             watermarks: HashMap::new(),
+            own_elsewhere: Vec::new(),
         }
+    }
+
+    pub fn set_own_elsewhere(&mut self, user_ids: Vec<String>) {
+        self.own_elsewhere = user_ids;
     }
 
     pub fn collect(
@@ -76,7 +83,7 @@ impl IncomingTracker {
         my_user_id: Option<&str>,
     ) -> Vec<Incoming> {
         let mut incoming = Vec::new();
-        let newest_own = newest_own_message(&records, my_user_id);
+        let newest_own = newest_own_message(&records, my_user_id, &self.own_elsewhere);
         for record in records {
             let watermark = self
                 .watermarks
@@ -91,8 +98,14 @@ impl IncomingTracker {
                 .insert(record.conversation_id.clone(), record.created_at);
             if record.deleted
                 || record.call_event_json.is_some()
-                || is_own(&record, my_user_id)
-                || seen_elsewhere(&record, sidebar, my_user_id, &newest_own)
+                || is_own(&record, my_user_id, &self.own_elsewhere)
+                || seen_elsewhere(
+                    &record,
+                    sidebar,
+                    my_user_id,
+                    &self.own_elsewhere,
+                    &newest_own,
+                )
             {
                 continue;
             }
@@ -104,16 +117,37 @@ impl IncomingTracker {
     }
 }
 
-fn is_own(record: &MessageRecord, my_user_id: Option<&str>) -> bool {
-    matches!((record.sender_id.as_deref(), my_user_id), (Some(sender), Some(me)) if sender == me)
+fn is_own(record: &MessageRecord, my_user_id: Option<&str>, own_elsewhere: &[String]) -> bool {
+    record.sender_id.as_deref().is_some_and(|sender| {
+        my_user_id == Some(sender) || own_elsewhere.iter().any(|mine| mine == sender)
+    })
+}
+
+/// Teams' "Mute until I join or send a message": a message of mine anywhere in the cached
+/// chat, or a call in it that I was in. A join is known once that call has ended.
+fn took_part(store: &Store, conversation_id: &str, my_user_id: Option<&str>) -> bool {
+    let Some(me) = my_user_id else {
+        return false;
+    };
+    store.has_message_from(conversation_id, me).unwrap_or(false)
+        || store
+            .call_events_naming(conversation_id, me)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|json| teams_core::CallEvent::from_json(json))
+            .any(|event| event.joined_by(me))
 }
 
 fn newest_own_message(
     records: &[MessageRecord],
     my_user_id: Option<&str>,
+    own_elsewhere: &[String],
 ) -> HashMap<String, DateTime<Utc>> {
     let mut newest = HashMap::new();
-    for record in records.iter().filter(|record| is_own(record, my_user_id)) {
+    for record in records
+        .iter()
+        .filter(|record| is_own(record, my_user_id, own_elsewhere))
+    {
         let entry = newest
             .entry(record.conversation_id.clone())
             .or_insert(record.created_at);
@@ -126,6 +160,7 @@ fn seen_elsewhere(
     record: &MessageRecord,
     sidebar: &Sidebar,
     my_user_id: Option<&str>,
+    own_elsewhere: &[String],
     newest_own: &HashMap<String, DateTime<Utc>>,
 ) -> bool {
     let read_on_another_device = sidebar
@@ -137,16 +172,19 @@ fn seen_elsewhere(
     let answered_later = newest_own
         .get(&record.conversation_id)
         .is_some_and(|own_at| *own_at >= record.created_at);
-    read_on_another_device || answered_later || reacted_by_me(record, my_user_id)
+    read_on_another_device || answered_later || reacted_by_me(record, my_user_id, own_elsewhere)
 }
 
-fn reacted_by_me(record: &MessageRecord, my_user_id: Option<&str>) -> bool {
-    let Some(me) = my_user_id else {
-        return false;
-    };
-    teams_core::reactions(record)
-        .iter()
-        .any(|reaction| reaction.user_id.as_deref() == Some(me))
+fn reacted_by_me(
+    record: &MessageRecord,
+    my_user_id: Option<&str>,
+    own_elsewhere: &[String],
+) -> bool {
+    teams_core::reactions(record).iter().any(|reaction| {
+        reaction.user_id.as_deref().is_some_and(|user_id| {
+            my_user_id == Some(user_id) || own_elsewhere.iter().any(|mine| mine == user_id)
+        })
+    })
 }
 
 pub fn build_incoming(
@@ -190,10 +228,7 @@ fn chat_signals(
         .chats
         .iter()
         .any(|chat| chat.id == conversation_id && chat.kind.eq_ignore_ascii_case("meeting"));
-    let participated = meeting
-        && store
-            .messages(conversation_id, None, RECENT_WINDOW)
-            .is_ok_and(|records| records.iter().any(|record| is_own(record, my_user_id)));
+    let participated = meeting && took_part(store, conversation_id, my_user_id);
     ChatSignals {
         meeting,
         participated,
@@ -310,7 +345,7 @@ pub fn preview_of(record: &MessageRecord) -> Preview {
     let file_name = teams_core::attachments(record)
         .into_iter()
         .find_map(|attachment| attachment.name);
-    Preview::Text(file_name.unwrap_or_else(|| FILE_FALLBACK.to_owned()))
+    Preview::Text(file_name.unwrap_or_else(|| crate::ui_locale::tr("state.notify.file")))
 }
 
 #[cfg(test)]
@@ -445,6 +480,84 @@ mod tests {
     }
 
     #[test]
+    fn joining_the_meeting_counts_as_taking_part_without_writing() {
+        let mut with_meeting = sidebar();
+        with_meeting.chats[1].kind = "meeting".into();
+        let store = Store::open_in_memory().unwrap();
+        let call = |id: &str, participants: &[&str], minutes: i64| {
+            let mut event = record("group", "", Utc::now() - Duration::minutes(minutes), "");
+            event.message_id = format!("call-{id}");
+            event.sender_id = None;
+            event.call_event_json = Some(
+                teams_core::CallEvent {
+                    phase: teams_core::CallPhase::Ended,
+                    call_type: teams_core::CallType::Meeting,
+                    call_id: id.to_owned(),
+                    duration_seconds: Some(1800),
+                    initiator_id: Some("u1".to_owned()),
+                    initiator_name: None,
+                    participant_ids: participants.iter().map(|id| (*id).to_owned()).collect(),
+                    participant_names: Vec::new(),
+                    recording: None,
+                }
+                .to_json(),
+            );
+            event
+        };
+        let message = record("group", "u1", Utc::now(), "hi");
+        store
+            .upsert_messages(&[call("a", &["u1", "u2"], 90)])
+            .unwrap();
+        // A started call lists nobody yet, so it does not count.
+        let mut started = call("s", &[], 30);
+        started.call_event_json = started.call_event_json.map(|json| {
+            let mut event = teams_core::CallEvent::from_json(&json).unwrap();
+            event.phase = teams_core::CallPhase::Started;
+            event.to_json()
+        });
+        store.upsert_messages(&[started]).unwrap();
+        let without_me = build_incoming(&message, &store, &with_meeting, Some("me")).unwrap();
+        assert!(!without_me.chat.participated);
+        store
+            .upsert_messages(&[call("b", &["u1", "me"], 60)])
+            .unwrap();
+        let joined = build_incoming(&message, &store, &with_meeting, Some("me")).unwrap();
+        assert!(joined.chat.participated);
+    }
+
+    #[test]
+    fn a_join_counts_however_much_was_written_after_it() {
+        let mut with_meeting = sidebar();
+        with_meeting.chats[1].kind = "meeting".into();
+        let store = Store::open_in_memory().unwrap();
+        let mut joined = record("group", "", Utc::now() - Duration::days(7), "");
+        joined.message_id = "call-last-week".into();
+        joined.sender_id = None;
+        joined.call_event_json = Some(
+            teams_core::CallEvent {
+                phase: teams_core::CallPhase::Ended,
+                call_type: teams_core::CallType::Meeting,
+                call_id: "last-week".into(),
+                duration_seconds: Some(1800),
+                initiator_id: Some("u1".into()),
+                initiator_name: None,
+                participant_ids: vec!["u1".into(), "me".into()],
+                participant_names: Vec::new(),
+                recording: None,
+            }
+            .to_json(),
+        );
+        let chatter: Vec<_> = (1..=40)
+            .map(|minutes| record("group", "u1", Utc::now() - Duration::minutes(minutes), "hi"))
+            .collect();
+        store.upsert_messages(&[joined]).unwrap();
+        store.upsert_messages(&chatter).unwrap();
+        let message = record("group", "u1", Utc::now(), "hi");
+        let incoming = build_incoming(&message, &store, &with_meeting, Some("me")).unwrap();
+        assert!(incoming.chat.participated);
+    }
+
+    #[test]
     fn history_before_start_is_ignored() {
         let start = Utc::now();
         let mut tracker = IncomingTracker::new(start);
@@ -483,6 +596,47 @@ mod tests {
         let own = record("direct", "me", start + Duration::seconds(5), "ich");
         let store = Store::open_in_memory().unwrap();
         let found = tracker.fresh(vec![own], &store, &sidebar(), Some("me"));
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn what_i_wrote_under_my_id_in_another_org_is_skipped() {
+        let start = Utc::now();
+        let store = Store::open_in_memory().unwrap();
+        let theirs = record("group", "them", start + Duration::seconds(5), "hello");
+        let own = record(
+            "group",
+            "me-at-home",
+            start + Duration::seconds(6),
+            "answer",
+        );
+        let later = record("group", "them", start + Duration::seconds(7), "thanks");
+
+        let mut unaware = IncomingTracker::new(start);
+        let found = unaware.fresh(
+            vec![theirs.clone(), own.clone(), later.clone()],
+            &store,
+            &sidebar(),
+            Some("me-as-guest"),
+        );
+        assert_eq!(found.len(), 3);
+
+        let mut tracker = IncomingTracker::new(start);
+        tracker.set_own_elsewhere(vec!["me-at-home".to_owned()]);
+        let found = tracker.fresh(
+            vec![theirs, own, later.clone()],
+            &store,
+            &sidebar(),
+            Some("me-as-guest"),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].message_id, later.message_id);
+
+        let mut reacted = record("direct", "them", start + Duration::seconds(8), "link");
+        reacted.reactions_json =
+            r#"[{"reaction_type":"👍","user_id":"me-at-home","user_name":null,"created_at":null}]"#
+                .into();
+        let found = tracker.fresh(vec![reacted], &store, &sidebar(), Some("me-as-guest"));
         assert!(found.is_empty());
     }
 
@@ -640,7 +794,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(found.preview, Preview::Text(FILE_FALLBACK.into()));
+        assert_eq!(
+            found.preview,
+            Preview::Text(crate::ui_locale::tr("state.notify.file"))
+        );
     }
 
     #[test]

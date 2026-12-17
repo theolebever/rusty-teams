@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use app_backend::launcher::CallLauncher;
 use calling::{
-    AcceptMode, CallCommand, CallHandle, CallSpec, CallState, CallUpdate, MeetingTarget, VideoKey,
-    VideoPicture,
+    AcceptMode, CallCommand, CallHandle, CallSpec, CallState, CallUpdate, VideoKey, VideoPicture,
 };
 use teams_core::{MeetingLink, parse_meeting_link};
 
@@ -58,7 +57,10 @@ impl Calls {
     }
 
     pub fn set_launcher(&self, launcher: Arc<CallLauncher>) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).launcher = Some(launcher);
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .launcher = Some(launcher);
     }
 
     pub fn start(&self, spec: CallSpec) {
@@ -66,7 +68,11 @@ impl Calls {
     }
 
     pub fn retry(&self) -> Option<(CallSpec, bool)> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).retry.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retry
+            .clone()
     }
 
     pub fn start_with_video(&self, spec: CallSpec, video: bool) {
@@ -106,7 +112,11 @@ impl Calls {
             return;
         }
         let Some(link) = parse_meeting_link(url) else {
-            self.state.lock().unwrap_or_else(PoisonError::into_inner).prejoin.clear();
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .prejoin
+                .clear();
             (self.publish)(CallUpdate::Notice("Could not find that meeting".into()));
             return;
         };
@@ -129,12 +139,7 @@ impl Calls {
         let intro = self.intro.clone();
         app_backend::runtime::handle().spawn(async move {
             let target = match link {
-                MeetingLink::Thread(meeting) => Ok(MeetingTarget {
-                    thread_id: meeting.thread_id,
-                    tenant_id: meeting.tenant_id,
-                    organizer_id: meeting.organizer_id,
-                    meeting_data: None,
-                }),
+                MeetingLink::Thread(meeting) => Ok(state::call::join::meeting_target(&meeting)),
                 MeetingLink::Code(code) => launcher.resolve_meeting(&code.meeting_data()).await,
             };
             let target = match target {
@@ -232,7 +237,12 @@ impl Calls {
         if self.read_only {
             return;
         }
-        if let Some(launcher) = &self.state.lock().unwrap_or_else(PoisonError::into_inner).launcher {
+        if let Some(launcher) = &self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .launcher
+        {
             launcher.decline_ring(ring_id);
         }
     }
@@ -309,7 +319,11 @@ async fn forward(
             continue;
         }
         if let CallUpdate::VideoStopped(key) = &update {
-            state.lock().unwrap_or_else(PoisonError::into_inner).frames.remove(key);
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .frames
+                .remove(key);
         }
         let ended = matches!(update, CallUpdate::State(CallState::Ended { .. }));
         if ended {
@@ -387,7 +401,13 @@ mod tests {
             received.recv().await,
             Some(CallUpdate::State(CallState::Connecting))
         ));
-        assert!(state.lock().unwrap_or_else(PoisonError::into_inner).commands.is_some());
+        assert!(
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .commands
+                .is_some()
+        );
         control.send(CallUpdate::Muted(false));
         assert!(matches!(
             received.recv().await,
@@ -404,7 +424,13 @@ mod tests {
             received.recv().await,
             Some(CallUpdate::VideoStopped(key)) if key == peer
         ));
-        assert!(state.lock().unwrap_or_else(PoisonError::into_inner).frames.is_empty());
+        assert!(
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .frames
+                .is_empty()
+        );
         control.send(CallUpdate::State(CallState::Ended {
             reason: calling::EndReason::LocalHangup,
         }));
@@ -413,7 +439,13 @@ mod tests {
             Some(CallUpdate::State(CallState::Ended { .. }))
         ));
         task.await.expect("forward task completes");
-        assert!(state.lock().unwrap_or_else(PoisonError::into_inner).commands.is_none());
+        assert!(
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .commands
+                .is_none()
+        );
     }
 
     #[tokio::test]

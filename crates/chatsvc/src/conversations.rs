@@ -316,7 +316,9 @@ fn states_in_page(body: &Value) -> Result<Vec<ConversationState>> {
                     .map(str::to_owned),
                 history_cleared_ms: history_cleared_ms(conversation),
                 hidden_at_ms: hidden_at_ms(conversation),
-                picture: conversation["threadProperties"]["picture"].as_str().and_then(picture_url),
+                picture: conversation["threadProperties"]["picture"]
+                    .as_str()
+                    .and_then(picture_url),
             })
         })
         .collect())
@@ -329,13 +331,22 @@ mod picture_tests {
     #[test]
     fn group_pictures_go_through_the_ams_proxy_only() {
         assert_eq!(
-            picture_url("URL@https://api.asm.skype.com/v1/objects/0-weu-d1-abc/views/avatar_fullsize").as_deref(),
-            Some("https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-weu-d1-abc/views/avatar_fullsize")
+            picture_url(
+                "URL@https://api.asm.skype.com/v1/objects/0-weu-d1-abc/views/avatar_fullsize"
+            )
+            .as_deref(),
+            Some(
+                "https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-weu-d1-abc/views/avatar_fullsize"
+            )
         );
-        let proxied = "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/0-neu/views/imgpsh_fullsize";
+        let proxied =
+            "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/0-neu/views/imgpsh_fullsize";
         assert_eq!(picture_url(proxied).as_deref(), Some(proxied));
         assert_eq!(picture_url("URL@https://evil.example/v1/objects/x"), None);
-        assert_eq!(picture_url("URL@https://evil.example/?a.asm.skype.com/v1/objects/x"), None);
+        assert_eq!(
+            picture_url("URL@https://evil.example/?a.asm.skype.com/v1/objects/x"),
+            None
+        );
         assert_eq!(picture_url("http://api.asm.skype.com/v1/objects/x"), None);
         assert_eq!(picture_url(""), None);
     }

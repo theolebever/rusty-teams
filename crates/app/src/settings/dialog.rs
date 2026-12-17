@@ -16,11 +16,13 @@ use super::rows::ROW_INSET;
 use super::{about, appearance, calendar, calls, chats, general, notifications};
 use crate::agents::AgentsSettings;
 use crate::app_state::AppState;
+use crate::i18n::tr;
 use crate::notify::NotificationCenter;
 use crate::settings_section::SettingsSection;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::scroll_edge::with_top_edge;
 use crate::views::widgets::icon;
+use crate::window_corners::WindowCorners as _;
 
 pub const BODY_SCROLL_DIVIDER: &str = "settings/main/body/divider-scroll";
 const BACKDROP_OPACITY: f32 = 0.55;
@@ -32,7 +34,6 @@ const COMPACT_BELOW_HEIGHT: f32 = 720.;
 const NAV_WIDTH: f32 = 280.;
 const PADDING: f32 = 24.;
 const SEARCH_HEIGHT: f32 = 32.;
-const SEARCH_PLACEHOLDER: &str = "Find in Settings";
 
 pub enum SettingsDialogEvent {
     Close,
@@ -89,7 +90,8 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings.search_placeholder")));
         let subscriptions = [
             cx.observe(&center, |_, _, cx| cx.notify()),
             cx.observe(&app, |_, _, cx| cx.notify()),
@@ -376,6 +378,7 @@ impl Render for SettingsDialog {
             .child(
                 div()
                     .id("settings-backdrop")
+                    .window_corners(window, cx)
                     .absolute()
                     .top_0()
                     .left_0()

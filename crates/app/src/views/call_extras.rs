@@ -1,4 +1,4 @@
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{tr, tr_args, tr_with};
 use crate::views::image_memory::bounded;
 use std::path::PathBuf;
 
@@ -61,9 +61,16 @@ pub fn return_button(app: &Entity<AppState>, model: &CallModel) -> Option<AnyEle
     model.breakout.as_ref().filter(|room| room.main.is_some())?;
     let app = app.clone();
     Some(
-        Button::new("call-return-main")
-            .label(tr("calls.chrome.return_main"))
-            .on_click(move |_, _, cx| app.update(cx, |state, cx| state.return_to_main_meeting(cx)))
+        div()
+            .flex_none()
+            .debug_selector(|| "shell/islands/main/call-header/return-main".into())
+            .child(
+                Button::new("call-return-main")
+                    .label(tr("calls.chrome.return_main"))
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |state, cx| state.return_to_main_meeting(cx))
+                    }),
+            )
             .into_any_element(),
     )
 }
@@ -85,14 +92,11 @@ pub fn hold_panel(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElemen
         HoldState::Active => return None,
         HoldState::Local => (
             tr("calls.chrome.on_hold"),
-            format!(
-                "{} cannot hear you and you cannot hear them.",
-                model.peer_name
-            ),
+            tr_with("calls.hold.local_detail", &[("name", &model.peer_name)]),
         ),
         HoldState::Remote => (
             tr("calls.chrome.you_on_hold"),
-            format!("{} put the call on hold.", model.peer_name),
+            tr_with("calls.hold.remote_detail", &[("name", &model.peer_name)]),
         ),
     };
     let resume = (model.hold == HoldState::Local).then(|| {
@@ -182,7 +186,7 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
         .to_owned();
     let (transfer_app, resume_app) = (app.clone(), app.clone());
     let transfer = pill("call-consult-transfer", tr("calls.chrome.transfer"), true)
-        .debug_selector(|| "shell/islands/main/call-header/call-consult/transfer".into());
+        .debug_selector(|| "shell/islands/main/call-banners/call-consult/transfer".into());
     let transfer = if ready {
         transfer.on_click(move |_, _, cx| {
             transfer_app.update(cx, |state, cx| state.transfer_consulted(cx))
@@ -199,12 +203,12 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
             false,
         )
     }
-    .debug_selector(|| "shell/islands/main/call-header/call-consult/resume".into())
+    .debug_selector(|| "shell/islands/main/call-banners/call-consult/resume".into())
     .on_click(move |_, _, cx| resume_app.update(cx, |state, cx| state.resume_held_call(cx)));
     Some(
         h_flex()
             .id("call-consult-banner")
-            .debug_selector(|| "shell/islands/main/call-header/call-consult".into())
+            .debug_selector(|| "shell/islands/main/call-banners/call-consult".into())
             .w_full()
             .h(px(BANNER_HEIGHT))
             .flex_none()
@@ -304,14 +308,19 @@ pub fn confirm_record_action(
     let app = app.clone();
     window.open_alert_dialog(cx, move |alert, _, _| {
         let app = app.clone();
-        let cancel = Button::new("recording-cancel").label(tr("common.cancel")).on_click(|_, window, cx| window.close_dialog(cx));
-        let stop = Button::new("recording-stop").label(tr("common.stop")).danger().on_click(move |_, window, cx| {
-            app.update(cx, |state, cx| state.run_call_record_action(action, cx));
-            window.close_dialog(cx);
-        });
+        let cancel = Button::new("recording-cancel")
+            .label(tr("common.cancel"))
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        let stop = Button::new("recording-stop")
+            .label(tr("common.stop"))
+            .danger()
+            .on_click(move |_, window, cx| {
+                app.update(cx, |state, cx| state.run_call_record_action(action, cx));
+                window.close_dialog(cx);
+            });
         alert
             .title(title)
-            .description("The file is saved to the organizer's OneDrive and the link arrives in the meeting chat.")
+            .description(tr("calls.record.stop_detail"))
             .footer(DialogFooter::new().child(cancel).child(stop))
             .on_ok(|_, _, _| false)
     });
@@ -329,7 +338,8 @@ impl Global for CallPanels {}
 pub fn open_transfer_picker(app: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     let candidates = app.read(cx).transfer_candidates();
     let picker_app = app.clone();
-    let picker = cx.new(|cx| TransferPicker::new(picker_app, candidates, PickerMode::Transfer, window, cx));
+    let picker =
+        cx.new(|cx| TransferPicker::new(picker_app, candidates, PickerMode::Transfer, window, cx));
     cx.default_global::<CallPanels>().transfer_picker = Some(picker.into());
     app.update(cx, |state, cx| state.open_transfer_picker(cx));
 }
@@ -337,7 +347,8 @@ pub fn open_transfer_picker(app: &Entity<AppState>, window: &mut Window, cx: &mu
 pub fn open_invite_picker(app: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     let candidates = app.read(cx).invite_candidates();
     let picker_app = app.clone();
-    let picker = cx.new(|cx| TransferPicker::new(picker_app, candidates, PickerMode::Invite, window, cx));
+    let picker =
+        cx.new(|cx| TransferPicker::new(picker_app, candidates, PickerMode::Invite, window, cx));
     cx.default_global::<CallPanels>().transfer_picker = Some(picker.into());
     app.update(cx, |state, cx| state.open_invite_picker(cx));
 }
@@ -351,6 +362,25 @@ pub struct CameraMenu {
 }
 
 impl CameraMenu {
+    /// The chosen background's name, in the words the menu uses.
+    pub fn label(&self) -> String {
+        match &self.pick {
+            BackgroundPick::None => tr("calls.chrome.background_none"),
+            BackgroundPick::Blur => tr("calls.chrome.background_blur"),
+            BackgroundPick::Default(id) => self
+                .images
+                .iter()
+                .find(|(known, _, _)| known == id)
+                .map_or_else(
+                    || tr("calls.chrome.background"),
+                    |(_, name, _)| name.clone(),
+                ),
+            BackgroundPick::Custom(path) => path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+        }
+    }
+
     pub fn of(state: &AppState) -> Self {
         let library = &state.call_backgrounds;
         CameraMenu {
@@ -366,7 +396,13 @@ impl CameraMenu {
                     )
                 })
                 .collect(),
-            customs: library.customs.clone(),
+            // A picture deleted since it was added would be an empty tile.
+            customs: library
+                .customs
+                .iter()
+                .filter(|path| path.exists())
+                .cloned()
+                .collect(),
             quality: state.call_video_quality,
         }
     }

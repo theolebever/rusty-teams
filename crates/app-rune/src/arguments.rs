@@ -39,8 +39,14 @@ const COMMAND_PREFIX: &str = "rusty-teams-rune://command/";
 
 impl Command {
     pub fn link(&self) -> String {
-        if matches!(self, Self::Batch(_) | Self::Query(_) | Self::Type(_) | Self::ReplyLast | Self::ChannelsTab) {
-            return format!("{COMMAND_PREFIX}batch/{}", serde_json::to_string(self).expect("command serializes"));
+        if matches!(
+            self,
+            Self::Batch(_) | Self::Query(_) | Self::Type(_) | Self::ReplyLast | Self::ChannelsTab
+        ) {
+            return format!(
+                "{COMMAND_PREFIX}batch/{}",
+                serde_json::to_string(self).expect("command serializes")
+            );
         }
         let (verb, value) = match self {
             Self::Open(id) => ("open", id.as_str()),
@@ -66,18 +72,33 @@ impl Command {
     }
 
     pub fn run<A: crate::types::Actions>(self, s: &mut crate::ui::UiState<A>, tx: &mut rune::Tx) {
-        use crate::screens::{navigate, Screen};
+        use crate::screens::{Screen, navigate};
         match self {
-            Self::Batch(commands) => { for command in commands { command.run(s, tx); } }
+            Self::Batch(commands) => {
+                for command in commands {
+                    command.run(s, tx);
+                }
+            }
             Self::Query(query) => {
                 crate::switcher::open(s, tx);
-                if let Some(switcher) = &mut s.nav.switcher { switcher.edit = rune::TextEdit::new(&query); }
+                if let Some(switcher) = &mut s.nav.switcher {
+                    switcher.edit = rune::TextEdit::new(&query);
+                }
                 crate::switcher::search(s);
             }
-            Self::Type(text) => { if !s.read_only { s.composer = rune::TextEdit::new(&text); tx.focus("composer", false); } }
+            Self::Type(text) => {
+                if !s.read_only {
+                    s.composer = rune::TextEdit::new(&text);
+                    tx.focus("composer", false);
+                }
+            }
             Self::ReplyLast => {
                 if !s.read_only {
-                    if s.messages.is_empty() { s.launch_reply_last = s.selected.clone(); } else { reply_last(s); }
+                    if s.messages.is_empty() {
+                        s.launch_reply_last = s.selected.clone();
+                    } else {
+                        reply_last(s);
+                    }
                 }
             }
             Self::ChannelsTab => navigate(s, Screen::Teams),
@@ -91,29 +112,46 @@ impl Command {
             }
             Self::Switcher => crate::switcher::open(s, tx),
             // A cold start parses `--join` before calling connects; retry each frame until it does.
-            Self::Join(url) if !s.actions.calling_ready() => s.launch_command = Some(Self::Join(url)),
+            Self::Join(url) if !s.actions.calling_ready() => {
+                s.launch_command = Some(Self::Join(url))
+            }
             Self::Join(url) => {
-                if !s.read_only { s.actions.join_call(&url, false); }
+                if !s.read_only {
+                    s.actions.join_call(&url, false);
+                }
             }
         }
     }
 }
 
 pub fn reply_last<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>) {
-    if let Some(message) = s.messages.iter().rev().find(|message| !message.deleted && !message.system) {
-        s.compose.reply = Some(crate::types::ReplyReference { message_id: message.id.clone(), sender: message.sender.clone(), text: message.text.clone() });
+    if let Some(message) = s
+        .messages
+        .iter()
+        .rev()
+        .find(|message| !message.deleted && !message.system)
+    {
+        s.compose.reply = Some(crate::types::ReplyReference {
+            message_id: message.id.clone(),
+            sender: message.sender.clone(),
+            text: message.text.clone(),
+        });
     }
 }
 
 impl Arguments {
     pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Self, String> {
-        let mut parsed = Self { no_sso: true, ..Self::default() };
+        let mut parsed = Self {
+            no_sso: true,
+            ..Self::default()
+        };
         let mut input = input.into_iter();
         let mut extra = Vec::new();
         while let Some(flag) = input.next() {
             match flag.as_str() {
                 // Links (notification clicks, forwarded commands) go to `App::on_open_url`.
-                url if url.starts_with(crate::notifications::ACTIVATION_PREFIX) || url.starts_with(COMMAND_PREFIX) => {},
+                url if url.starts_with(crate::notifications::ACTIVATION_PREFIX)
+                    || url.starts_with(COMMAND_PREFIX) => {}
                 "--switcher" => parsed.command = Some(Command::Switcher),
                 "--no-sso" => parsed.no_sso = true,
                 "--sso" => parsed.no_sso = false,
@@ -123,7 +161,8 @@ impl Arguments {
                 "--reply-last" => extra.push(Command::ReplyLast),
                 app_backend::autostart::AUTOSTART_FLAG => parsed.autostart = true,
                 "--help" | "-h" => parsed.help = true,
-                "--database" | "--endpoint" | "--open" | "--open-channel" | "--join" | "--query" | "--type" | "--demo-sync" => {
+                "--database" | "--endpoint" | "--open" | "--open-channel" | "--join"
+                | "--query" | "--type" | "--demo-sync" => {
                     let value = input
                         .next()
                         .filter(|value| !value.is_empty() && !value.starts_with("--"))
@@ -135,7 +174,14 @@ impl Arguments {
                         "--open-channel" => parsed.command = Some(Command::OpenChannel(value)),
                         "--query" => extra.push(Command::Query(value)),
                         "--type" => extra.push(Command::Type(value)),
-                        "--demo-sync" => parsed.demo_sync = Some(std::time::Duration::try_from_secs_f32(value.parse().map_err(|_| "--demo-sync requires seconds")?).map_err(|_| "--demo-sync requires finite nonnegative seconds")?),
+                        "--demo-sync" => {
+                            parsed.demo_sync = Some(
+                                std::time::Duration::try_from_secs_f32(
+                                    value.parse().map_err(|_| "--demo-sync requires seconds")?,
+                                )
+                                .map_err(|_| "--demo-sync requires finite nonnegative seconds")?,
+                            )
+                        }
                         _ => parsed.command = Some(Command::Join(value)),
                     }
                 }
@@ -161,27 +207,57 @@ mod tests {
 
     #[test]
     fn combined_launch_options_survive_forwarding_and_reject_invalid_delays() {
-        let args = parse(&["--open", "chat", "--query", "Ada", "--type", "Hello", "--reply-last", "--channels-tab", "--demo-sync", "0.5"]).unwrap();
+        let args = parse(&[
+            "--open",
+            "chat",
+            "--query",
+            "Ada",
+            "--type",
+            "Hello",
+            "--reply-last",
+            "--channels-tab",
+            "--demo-sync",
+            "0.5",
+        ])
+        .unwrap();
         let command = args.command.unwrap();
         assert_eq!(Command::from_link(&command.link()), Some(command));
         assert_eq!(args.demo_sync, Some(std::time::Duration::from_millis(500)));
-        for value in ["NaN", "inf", "-1", "invalid"] { assert!(parse(&["--demo-sync", value]).is_err()); }
+        for value in ["NaN", "inf", "-1", "invalid"] {
+            assert!(parse(&["--demo-sync", value]).is_err());
+        }
     }
 
     #[test]
     fn notification_activation_is_left_for_runes_url_handler() {
-        assert_eq!(parse(&["rusty-teams-rune://notification/message?conversation_id=chat"]).unwrap(), parse(&[]).unwrap());
+        assert_eq!(
+            parse(&["rusty-teams-rune://notification/message?conversation_id=chat"]).unwrap(),
+            parse(&[]).unwrap()
+        );
         assert!(parse(&["unknown://notification/message"]).is_err());
     }
 
     #[test]
     fn launch_commands_round_trip_through_a_link() {
-        let open = parse(&["--open", "19:abc@thread.v2"]).unwrap().command.unwrap();
+        let open = parse(&["--open", "19:abc@thread.v2"])
+            .unwrap()
+            .command
+            .unwrap();
         assert_eq!(open, Command::Open("19:abc@thread.v2".into()));
-        let join = Command::Join("https://teams.microsoft.com/l/meetup-join/x?context=%7B%7D".into());
-        for command in [open, join, Command::Switcher, Command::OpenChannel("19:c@thread.tacv2".into())] {
+        let join =
+            Command::Join("https://teams.microsoft.com/l/meetup-join/x?context=%7B%7D".into());
+        for command in [
+            open,
+            join,
+            Command::Switcher,
+            Command::OpenChannel("19:c@thread.tacv2".into()),
+        ] {
             assert_eq!(Command::from_link(&command.link()), Some(command.clone()));
-            assert_eq!(parse(&[&command.link()]).unwrap(), parse(&[]).unwrap(), "a forwarded link is left for on_open_url");
+            assert_eq!(
+                parse(&[&command.link()]).unwrap(),
+                parse(&[]).unwrap(),
+                "a forwarded link is left for on_open_url"
+            );
         }
         assert_eq!(Command::from_link("rusty-teams-rune://command/open/"), None);
         assert!(parse(&["--join"]).is_err());
@@ -199,9 +275,14 @@ mod tests {
     #[test]
     fn account_options_reach_startup() {
         let args = parse(&[
-            "--database", "other account/cache.db", "--no-sso", "--read-only",
-            "--endpoint", "http://127.0.0.1:9222",
-        ]).unwrap();
+            "--database",
+            "other account/cache.db",
+            "--no-sso",
+            "--read-only",
+            "--endpoint",
+            "http://127.0.0.1:9222",
+        ])
+        .unwrap();
         assert_eq!(args.database, Some(PathBuf::from("other account/cache.db")));
         assert!(args.no_sso && args.read_only);
         assert!(parse(&["--autostart"]).unwrap().autostart);
@@ -210,8 +291,16 @@ mod tests {
 
     #[test]
     fn invalid_options_cannot_silently_use_the_default_account() {
-        for values in [&["--database"][..], &["--database", "--no-sso"], &["--endpoint", ""], &["--databse", "cache.db"]] {
-            assert!(parse(values).is_err(), "accepted invalid arguments {values:?}");
+        for values in [
+            &["--database"][..],
+            &["--database", "--no-sso"],
+            &["--endpoint", ""],
+            &["--databse", "cache.db"],
+        ] {
+            assert!(
+                parse(values).is_err(),
+                "accepted invalid arguments {values:?}"
+            );
         }
     }
 }

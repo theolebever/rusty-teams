@@ -17,7 +17,7 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 |---|---|
 | Name the model | Every pull request names the tool and model that wrote the change. It tells the reviewer how closely to look. "None" is a valid answer. |
 | Review before the PR | At least two independent reviews of the local diff, each by a reviewer that did not write the change (a fresh agent session or subagent, or a review command). Fix or answer every valid finding and list them in the PR. Details in [AGENTS.md](AGENTS.md#before-the-pr-leaves-draft). |
-| Report only what ran | Say what you tested and what you could not run. No "works" without a run. A change under `crates/` or `vendor/` in a pull request opened on or after 2026-11-30 names the app version and the OS (`Tested: 0.6.1 on Linux`). A bug report names the same version and OS where it happens. |
+| Report only what ran | Say what you tested and what you could not run. No "works" without a run. A change under `crates/` or `vendor/` names the app version and the OS (`Tested: 0.6.1 on Linux`). A bug report names the same version and OS where it happens. |
 | Keep it short | A summary of a few sentences. Long generated descriptions get sent back. |
 | No real data | Nothing from a real Teams account in code, tests, logs or screenshots: no names, chats, ids or tokens. Use `--demo`. |
 
@@ -38,10 +38,10 @@ A bot check (`PR gate`) runs on every PR that is not a draft. Until it passes, t
 |---|---|
 | Title | `type(scope): message`, from the user's view |
 | Template | Summary, AI model, Tests and Review filled in, not just the hints |
-| Problem | No `Closes #123`: a Problem section says what is wrong or missing, when a user hits it (steps or when/then) and what should happen instead |
-| Issue first | A `feat` PR links an issue labelled `status: accepted` |
+| Problem | No link to an issue (`#123`, `Closes #123`, `Part of #123` or the issue URL): a Problem section says what is wrong or missing, when a user hits it (steps or when/then) and what should happen instead |
+| Issue first | A `feat` PR links an issue labelled `status: accepted`. Any link counts, `Closes` is not needed |
 | Screenshot | A change to UI code (`crates/app/src/views/`, `settings/`, `components/`, `widgets/`, `*_view.rs`, `locales/`) shows the changed area with demo data, or ticks "No visible change" with a reason |
-| Tests | What ran and what did not. A change under `crates/` or `vendor/` in a pull request opened on or after 2026-11-30 names the app version and the OS (`Tested: 0.6.1 on Linux`). A change to Windows-only code says whether it was built on Windows |
+| Tests | What ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS (`Tested: 0.6.1 on Linux`). A change to Windows-only code says whether it was built on Windows |
 | Review | At least two independent reviews, each finding fixed or answered |
 | Scope | No planning folders (`openspec/`, `.specify/`, `.kiro/`). A change to `vendor/` says why in the description |
 | Open PRs | At most 5 open PRs, drafts included |
@@ -50,7 +50,11 @@ A PR that passes gets `status: needs review` and goes into the review queue. `ga
 
 ## Build and test
 
-Build setup is in the [README](README.md#quick-start), the Windows cross build in [docs/build-windows.md](docs/build-windows.md). The everyday commands (demo run, format, tests, UI check) are in [AGENTS.md](AGENTS.md#commands).
+Build setup is in the [README](README.md#build-from-source), the Windows cross build in [docs/build-windows.md](docs/build-windows.md). The everyday commands (demo run, format, tests, UI check) are in [AGENTS.md](AGENTS.md#commands).
+
+## Translations
+
+App strings are `crates/app-base/locales/<code>.yml`. `en.yml` is the source. Copy it to a new code, translate the values, and leave the keys and `%{placeholders}` as they are. Keep each value on one line. A missing key stays English. Set `meta.native_name` to the language's own name (`Français`, not `French` and not `English`). Settings lists every language file compiled into the app, under that name, after the next build. German in this repository uses Swiss spelling (`ss`, never `ß`).
 
 ## Code
 

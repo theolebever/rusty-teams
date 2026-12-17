@@ -22,7 +22,7 @@ use teams_core::{
 
 use crate::app_state::{AppHandle, AppState};
 use crate::card_inputs::{
-    SEARCH_FAILED, SearchAnswer, inline_action_key, length_pattern, uses_select,
+    SearchAnswer, inline_action_key, length_pattern, search_failed, uses_select,
 };
 use crate::card_state::CardScope;
 
@@ -126,7 +126,7 @@ impl SearchableListDelegate for ChoiceList {
                 })
                 .ok();
             let answer = match receiver {
-                Some(receiver) => receiver.await.unwrap_or_else(|_| Err(SEARCH_FAILED.into())),
+                Some(receiver) => receiver.await.unwrap_or_else(|_| Err(search_failed())),
                 None => return,
             };
             cx.update(|window, cx| {

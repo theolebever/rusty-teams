@@ -11,9 +11,15 @@ use crate::card_actions::CardTask;
 use crate::card_state::{CardScope, Surface, short_reason};
 use crate::runtime;
 
-const NOT_CONNECTED: &str = "Not connected";
-const READ_ONLY: &str = "Read-only mode";
-pub const SEARCH_FAILED: &str = "Search failed";
+fn not_connected() -> String {
+    app_base::ui_locale::tr("state.card.not_connected")
+}
+fn read_only() -> String {
+    app_base::ui_locale::tr("state.card.read_only")
+}
+pub fn search_failed() -> String {
+    app_base::ui_locale::tr("state.card.search_failed")
+}
 const INLINE_ACTION_SUFFIX: &str = "inline";
 
 pub type SearchAnswer = Result<Vec<InputChoice>, String>;
@@ -79,10 +85,10 @@ impl AppState {
             });
         }
         if self.mode.read_only {
-            return runtime::spawn(async { Err(READ_ONLY.to_owned()) });
+            return runtime::spawn(async { Err(read_only()) });
         }
         let Some(engine) = self.engine.clone() else {
-            return runtime::spawn(async { Err(NOT_CONNECTED.to_owned()) });
+            return runtime::spawn(async { Err(not_connected()) });
         };
         let (conversation_id, message_id) =
             (scope.conversation_id.clone(), scope.message_id.clone());
@@ -105,7 +111,7 @@ impl AppState {
     ) -> Option<Vec<InputChoice>> {
         match answer {
             Ok(choices) => {
-                if self.cards.input_error(key) == Some(SEARCH_FAILED) {
+                if self.cards.input_error(key) == Some(search_failed().as_str()) {
                     self.cards.clear_input_errors(&[key.to_owned()]);
                     self.announce_cards(scope, cx);
                 }
@@ -114,7 +120,7 @@ impl AppState {
                 Some(choices)
             }
             Err(_) => {
-                self.cards.set_input_error(key, SEARCH_FAILED.to_owned());
+                self.cards.set_input_error(key, search_failed());
                 self.announce_cards(scope, cx);
                 None
             }

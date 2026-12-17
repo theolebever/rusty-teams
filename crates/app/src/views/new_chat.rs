@@ -10,14 +10,15 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use store::ChatRecord;
-use teams_core::substrate_search::{SearchPerson, SearchSession};
 use teams_core::MentionCandidate;
+use teams_core::substrate_search::{SearchPerson, SearchSession};
 
 use super::avatar::person_avatar;
 use super::switcher::clamp_highlight;
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::data::{self, Directory, Person};
+use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::theme::{self, ElevatedSurface as _};
 
@@ -27,13 +28,13 @@ const RESULT_LIMIT: usize = 8;
 const POPUP_WIDTH: f32 = 300.;
 const POPUP_ROW_HEIGHT: f32 = 44.;
 const CHIP_NAME_MAX_WIDTH: f32 = 180.;
+/// Side of the button that removes a picked person.
+pub const CHIP_REMOVE_SIZE: f32 = 18.;
 const FIELD_MIN_HEIGHT: f32 = 36.;
 const FIELD_PADDING: f32 = 8.;
+/// Below this width the input wraps under "To:" and the chips.
+pub const INPUT_MIN_WIDTH: f32 = 160.;
 const EMPTY_ICON_SIZE: f32 = 72.;
-const NEW_CONVERSATION_TITLE: &str = "You're starting a new conversation";
-const NEW_CONVERSATION_HINT: &str = "Type your first message below.";
-const TO_PLACEHOLDER: &str = "Enter name or email";
-const DEFAULT_PLACEHOLDER: &str = "Type a message";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pick {
@@ -41,6 +42,28 @@ pub struct Pick {
     pub name: String,
     pub mail: Option<String>,
     pub organization: Option<String>,
+}
+
+/// Debug selector of a picked person's chip.
+pub fn chip_selector(index: usize) -> String {
+    format!("people-field/chip/{index}")
+}
+
+/// Debug selector of the button that removes a picked person.
+pub fn chip_remove_selector(index: usize) -> String {
+    format!("{}/remove", chip_selector(index))
+}
+
+/// How a people field lays out in a window narrower than `below_window_width`, where
+/// its column is narrower. "To:" and the first chip then share a line: a chip wider than
+/// the rest of the line is cut short there.
+#[derive(Debug, Clone, Copy)]
+pub struct NarrowField {
+    pub below_window_width: f32,
+    /// The input's minimum width before anyone is picked.
+    pub empty_input_min_width: f32,
+    /// The input's minimum width beside a picked person.
+    pub input_min_width: f32,
 }
 
 pub enum NewChatEvent {
@@ -140,9 +163,11 @@ pub fn search_results(
 
 pub fn composer_placeholder(chips: &[Pick], group_name: &str) -> String {
     match chips {
-        [chip] => format!("Message {}", chip.name),
-        [_, _, ..] if !group_name.trim().is_empty() => format!("Message {}", group_name.trim()),
-        _ => DEFAULT_PLACEHOLDER.to_owned(),
+        [chip] => tr_with("composer.message_to", &[("name", chip.name.as_str())]),
+        [_, _, ..] if !group_name.trim().is_empty() => {
+            tr_with("composer.message_to", &[("name", group_name.trim())])
+        }
+        _ => tr("composer.placeholder"),
     }
 }
 
@@ -168,6 +193,15 @@ fn pick_from_user(user: graph::User) -> Option<Pick> {
         mail,
         organization,
     })
+}
+
+fn pick_from_personal(person: chatsvc::personal::PersonalPerson) -> Pick {
+    Pick {
+        user_id: person.user_id,
+        name: person.display_name,
+        mail: person.email,
+        organization: person.organization,
+    }
 }
 
 fn pick_from_search_person(person: &SearchPerson) -> Option<Pick> {
@@ -219,6 +253,7 @@ pub struct NewChatDraft {
     chips: Vec<Pick>,
     excluded: Vec<String>,
     form_field: bool,
+    narrow: Option<NarrowField>,
     remote: Vec<Pick>,
     highlighted: usize,
     popup_open: bool,
@@ -234,8 +269,11 @@ impl EventEmitter<NewChatEvent> for NewChatDraft {}
 
 impl NewChatDraft {
     pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(TO_PLACEHOLDER));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Group name (optional)"));
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("new_chat.to_placeholder")));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("new_chat.group_name_placeholder"))
+        });
         let subscriptions = vec![
             cx.subscribe_in(&query, window, Self::on_query_event),
             cx.subscribe_in(&name, window, Self::on_name_event),
@@ -247,6 +285,7 @@ impl NewChatDraft {
             chips: Vec::new(),
             excluded: Vec::new(),
             form_field: false,
+            narrow: None,
             remote: Vec::new(),
             highlighted: 0,
             popup_open: true,
@@ -262,6 +301,12 @@ impl NewChatDraft {
     pub fn compact(mut self) -> Self {
         self.form_field = true;
         self.popup_open = false;
+        self
+    }
+
+    /// For a field whose column is narrower in a small window.
+    pub fn narrow(mut self, narrow: NarrowField) -> Self {
+        self.narrow = Some(narrow);
         self
     }
 
@@ -421,6 +466,21 @@ impl NewChatDraft {
                     this.update(cx, |this, cx| this.apply_search(generation, result, cx))
                         .ok();
                 }));
+            } else if let Some(session) = self.app.read(cx).personal_session.clone() {
+                // Personal path: middle-tier searchUsers (no Graph engine).
+                self.searching = true;
+                let generation = self.generation;
+                self.search = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+                    let receiver = runtime::spawn(async move {
+                        chatsvc::personal::search_people(&session, &query).await
+                    });
+                    let result = receiver.await;
+                    this.update(cx, |this, cx| {
+                        this.apply_personal_search(generation, result, cx)
+                    })
+                    .ok();
+                }));
             }
         }
         cx.notify();
@@ -461,6 +521,41 @@ impl NewChatDraft {
                     .iter()
                     .filter_map(pick_from_search_person)
                     .collect();
+            }
+            _ => self.search_failed = true,
+        }
+        self.highlighted = held
+            .and_then(|user_id| {
+                self.results(cx)
+                    .iter()
+                    .position(|pick| pick.user_id == user_id)
+            })
+            .unwrap_or(0);
+        cx.notify();
+    }
+
+    fn apply_personal_search(
+        &mut self,
+        generation: u64,
+        result: Result<
+            chatsvc::Result<Vec<chatsvc::personal::PersonalPerson>>,
+            tokio::sync::oneshot::error::RecvError,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        self.searching = false;
+        let held = self
+            .results(cx)
+            .into_iter()
+            .nth(self.highlighted)
+            .map(|pick| pick.user_id);
+        match result {
+            Ok(Ok(people)) => {
+                self.search_failed = false;
+                self.remote = people.into_iter().map(pick_from_personal).collect();
             }
             _ => self.search_failed = true,
         }
@@ -537,7 +632,11 @@ impl NewChatDraft {
         let directory = &self.app.read(cx).directory;
         h_flex()
             .id(ElementId::Name(format!("new-chat-chip-{index}").into()))
+            .debug_selector(move || chip_selector(index))
             .h(px(26.))
+            // A long name is cut short in a field narrower than the chip.
+            .max_w_full()
+            .min_w_0()
             .pl(px(3.))
             .pr(px(4.))
             .gap(px(6.))
@@ -563,7 +662,10 @@ impl NewChatDraft {
                     .id(ElementId::Name(
                         format!("new-chat-chip-remove-{index}").into(),
                     ))
-                    .size(px(18.))
+                    .debug_selector(move || chip_remove_selector(index))
+                    .size(px(CHIP_REMOVE_SIZE))
+                    // In a chip cut short only the name gives way.
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -583,9 +685,9 @@ impl NewChatDraft {
         let query = self.query_text(cx);
         let directory = &self.app.read(cx).directory;
         let label = if query.is_empty() {
-            "Suggested"
+            tr("new_chat.suggested")
         } else {
-            "People"
+            tr("new_chat.people")
         };
         let rows = results.into_iter().enumerate().map(|(index, pick)| {
             let detail = pick_detail(&pick);
@@ -663,16 +765,16 @@ impl NewChatDraft {
             })
             .children(rows)
             .when(self.search_failed, |popup| {
-                popup.child(note("Search failed".to_owned(), theme::red_soft()))
+                popup.child(note(tr("new_chat.search_failed"), theme::red_soft()))
             })
             .when(self.searching && results_empty, |popup| {
-                popup.child(note("Searching ...".to_owned(), theme::text_muted()))
+                popup.child(note(tr("new_chat.searching"), theme::text_muted()))
             })
             .when(
                 !self.searching && !self.search_failed && results_empty,
                 |popup| {
                     popup.child(note(
-                        format!("No people found for \"{query}\""),
+                        tr_with("new_chat.no_people", &[("query", &query)]),
                         theme::text_muted(),
                     ))
                 },
@@ -693,13 +795,40 @@ impl NewChatDraft {
         )
     }
 
-    fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chips: Vec<AnyElement> = self
+    fn render_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut chips = self
             .chips
             .iter()
             .enumerate()
             .map(|(index, chip)| self.render_chip(index, chip, cx).into_any_element())
-            .collect();
+            .collect::<Vec<_>>()
+            .into_iter();
+        let window_width = f32::from(window.viewport_size().width);
+        let narrow = self
+            .narrow
+            .filter(|narrow| window_width < narrow.below_window_width);
+        let input_min_width = match narrow {
+            Some(narrow) if self.chips.is_empty() => narrow.empty_input_min_width,
+            Some(narrow) => narrow.input_min_width,
+            None => INPUT_MIN_WIDTH,
+        };
+        let label = div()
+            .text_size(px(14.))
+            .text_color(theme::text_muted())
+            .child(tr("new_chat.to_label"));
+        let lead = if narrow.is_some() {
+            // One item of the wrapping row, so the chip is cut short beside "To:" and
+            // takes no line of its own.
+            h_flex()
+                .max_w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(label.flex_none())
+                .children(chips.next())
+                .into_any_element()
+        } else {
+            label.into_any_element()
+        };
         h_flex()
             .relative()
             .w_full()
@@ -714,17 +843,12 @@ impl NewChatDraft {
             .gap(px(8.))
             .flex_wrap()
             .items_center()
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(theme::text_muted())
-                    .child("To:"),
-            )
+            .child(lead)
             .children(chips)
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(160.))
+                    .min_w(px(input_min_width))
                     .child(Input::new(&self.query).appearance(false).bordered(false)),
             )
             .children(if self.form_field {
@@ -751,7 +875,7 @@ impl NewChatDraft {
                     div()
                         .text_size(px(14.))
                         .text_color(theme::text_muted())
-                        .child("Name"),
+                        .child(tr("new_chat.name")),
                 )
                 .child(
                     div()
@@ -801,13 +925,13 @@ impl NewChatDraft {
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
-                        .child(NEW_CONVERSATION_TITLE),
+                        .child(tr("new_chat.starting_title")),
                 )
                 .child(
                     div()
                         .text_size(px(13.))
                         .text_color(theme::text_muted())
-                        .child(NEW_CONVERSATION_HINT),
+                        .child(tr("new_chat.starting_hint")),
                 )
                 .into_any_element(),
             [chip] => column
@@ -828,7 +952,7 @@ impl NewChatDraft {
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
-                        .child("No messages yet. Say hi."),
+                        .child(tr("new_chat.no_messages")),
                 )
                 .into_any_element(),
             chips => {
@@ -847,9 +971,9 @@ impl NewChatDraft {
                         div()
                             .text_size(px(13.))
                             .text_color(theme::text_muted())
-                            .child(format!(
-                                "New group chat with you and {} people",
-                                chips.len()
+                            .child(tr_with(
+                                "new_chat.new_group",
+                                &[("count", &chips.len().to_string())],
                             )),
                     )
                     .into_any_element()
@@ -896,7 +1020,7 @@ impl Render for NewChatDraft {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.render_bar(cx))
+            .child(self.render_bar(window, cx))
             .children(if self.form_field {
                 self.render_popup(cx)
             } else {
@@ -915,7 +1039,7 @@ mod tests {
         EnterAction, Pick, composer_placeholder, enter_action, merge_remote, pick_detail,
         search_results, suggested_people,
     };
-    use crate::data::{existing_one_on_one, Person};
+    use crate::data::{Person, existing_one_on_one};
 
     fn me() -> Person {
         Person {
@@ -1035,6 +1159,8 @@ mod tests {
     fn placeholder_follows_the_recipients() {
         let one = [pick("ann", "Ann", None)];
         let two = [pick("ann", "Ann", None), pick("bob", "Bob", None)];
+        let _guard = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
         assert_eq!(composer_placeholder(&[], ""), "Type a message");
         assert_eq!(composer_placeholder(&one, "ignored"), "Message Ann");
         assert_eq!(composer_placeholder(&two, " "), "Type a message");
@@ -1075,6 +1201,7 @@ mod tests {
                 demo: true,
                 read_only: false,
                 demo_sync: None,
+                ..Default::default()
             };
             cx.update(|cx| {
                 let app = cx.new(|_| {

@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
+use app_base::ui_locale::{tr, tr_with};
+
 use crate::format::first_name;
 use crate::sidebar_model::Face;
 
 pub const SEND_INTERVAL: Duration = Duration::from_secs(20);
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(22);
-const UNKNOWN_NAME: &str = "Someone";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Typer {
@@ -100,7 +101,7 @@ impl TypingState {
             .map(|typer| Face {
                 user_id: Some(typer.user_id.clone()),
                 name: match typer.name.trim() {
-                    "" => UNKNOWN_NAME.to_owned(),
+                    "" => app_base::ui_locale::tr("state.someone"),
                     name => name.to_owned(),
                 },
             })
@@ -128,18 +129,21 @@ impl TypingState {
 pub fn typing_tooltip(names: &[String]) -> String {
     match names {
         [] => String::new(),
-        [only] => format!("{only} is typing"),
-        [first, second] => format!("{first} and {second} are typing"),
-        _ => format!("Typing\n{}", names.join("\n")),
+        [only] => tr_with("typing.tooltip_one", &[("name", only.as_str())]),
+        [first, second] => tr_with(
+            "typing.tooltip_two",
+            &[("first", first.as_str()), ("second", second.as_str())],
+        ),
+        _ => format!("{}\n{}", tr("typing.tooltip_many"), names.join("\n")),
     }
 }
 
 pub fn preview_label(names: &[String], one_on_one: bool) -> String {
     match names {
         [] => String::new(),
-        [_] if one_on_one => "typing...".to_owned(),
-        [only] => format!("{} is typing...", first_name(only)),
-        _ => format!("{} people are typing...", names.len()),
+        [_] if one_on_one => tr("typing.one_on_one"),
+        [only] => tr_with("typing.named", &[("name", first_name(only))]),
+        _ => tr_with("typing.many", &[("count", &names.len().to_string())]),
     }
 }
 

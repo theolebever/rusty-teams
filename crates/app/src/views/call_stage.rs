@@ -7,6 +7,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::tr;
+use crate::window_corners::WindowCorners as _;
+
 use gpui_kit::component::tooltip::Tooltip;
 
 use super::widgets::icon;
@@ -18,10 +21,6 @@ const STAGE_RADIUS: f32 = 12.;
 const LABEL_OFFSET: f32 = 14.;
 const STAGE_BACKGROUND: f32 = 0.04;
 const LABEL_BACKGROUND: f32 = 0.6;
-pub const WAITING_TEXT: &str = "Loading the shared screen...";
-pub const FULL_WINDOW_HINT: &str = "Double-click or press Esc to leave full window";
-pub const POP_OUT_TOOLTIP: &str = "Pop out";
-pub const POPPED_TEXT: &str = "Shared content is open in its own window";
 const LINE_HEIGHT: f32 = 20.;
 const CHIP_HEIGHT: f32 = 30.;
 const SHARE_FRAME_SELECTOR: &str = "call-stage-share-frame";
@@ -68,15 +67,12 @@ fn picture(image: Option<Arc<RenderImage>>, stage: &ShareStage) -> AnyElement {
             .justify_center()
             .text_size(px(14.))
             .text_color(theme::text_muted())
-            .child(WAITING_TEXT)
+            .child(tr("calls.stage.waiting"))
             .into_any_element();
     };
     let size = stage.size();
     let pixels = image.size(0);
-    let image_size = fitted_picture_size(
-        size,
-        (pixels.width.0 as f32, pixels.height.0 as f32),
-    );
+    let image_size = fitted_picture_size(size, (pixels.width.0 as f32, pixels.height.0 as f32));
     let (offset_x, offset_y) = stage.view.offset(size);
     let zoom = stage.view.zoom();
     div()
@@ -159,7 +155,9 @@ fn zoom_chip(app: &Entity<AppState>, stage: &ShareStage) -> Option<AnyElement> {
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .hover(|chip| chip.opacity(0.85))
-                    .tooltip(|window, cx| Tooltip::new("Reset zoom").build(window, cx))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(tr("calls.stage.reset_zoom")).build(window, cx)
+                    })
                     .child(icon(IconName::Search, 15., theme::white()))
                     .child(format!("{}%", stage.view.percent()))
                     .on_click(move |_, _, cx| {
@@ -185,7 +183,7 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
         .bg(stage_black())
         .text_size(px(14.))
         .text_color(theme::text_muted())
-        .child(POPPED_TEXT)
+        .child(tr("calls.stage.popped"))
         .child(
             h_flex()
                 .id("call-stage-bring-back")
@@ -198,7 +196,7 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|button| button.opacity(0.9))
-                .child("Bring back")
+                .child(tr("calls.stage.bring_back"))
                 .on_click(move |_, _, cx| {
                     app.update(cx, |state, cx| state.return_stage_from_pop_out(cx))
                 }),
@@ -206,17 +204,23 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
         .into_any_element()
 }
 
+/// `corners` rounds a stage that fills its window (pop-out, fullscreen overlay) like the window.
 pub fn render_stage(
     app: &Entity<AppState>,
     state: &AppState,
     mode: StageMode,
+    corners: Corners<Pixels>,
 ) -> Option<AnyElement> {
     if mode == StageMode::Docked && state.stage_fullscreen() {
         return None;
     }
     let call = state.call.as_ref()?;
     let label = call.model.sharing_label()?;
-    let image = crate::views::video_texture::call_texture(&call.pictures, &VideoKey::Screen, Instant::now());
+    let image = crate::views::video_texture::call_texture(
+        &call.pictures,
+        &VideoKey::Screen,
+        Instant::now(),
+    );
     let share_stage = &call.share_stage;
     let toggle_app = app.clone();
     let wheel_app = app.clone();
@@ -243,6 +247,7 @@ pub fn render_stage(
                     .rounded(px(STAGE_RADIUS))
                     .debug_selector(|| "shell/islands/main/call-stage/share-content".into())
             })
+            .when(mode != StageMode::Docked, |stage| stage.corners(corners))
             .map(|stage| {
                 if share_stage.view.is_zoomed() {
                     stage.cursor_grab()
@@ -266,7 +271,9 @@ pub fn render_stage(
                 });
             })
             .on_mouse_move(move |event, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
+                // A drag that crosses the share, such as the side panel
+                // edge, does not pan it.
+                if event.pressed_button == Some(MouseButton::Left) && !cx.has_active_drag() {
                     move_app.update(cx, |state, cx| {
                         state.pan_share_to(position(event.position), cx)
                     });
@@ -304,7 +311,7 @@ pub fn render_stage(
                                 .bg(hsla(0., 0., 0., LABEL_BACKGROUND))
                                 .text_size(px(12.))
                                 .text_color(theme::white())
-                                .child(FULL_WINDOW_HINT),
+                                .child(tr("calls.stage.full_window_hint")),
                         ),
                 )
             })
@@ -312,7 +319,11 @@ pub fn render_stage(
     )
 }
 
-pub fn render_stage_overlay(app: &Entity<AppState>, state: &AppState) -> Option<AnyElement> {
+pub fn render_stage_overlay(
+    app: &Entity<AppState>,
+    state: &AppState,
+    corners: Corners<Pixels>,
+) -> Option<AnyElement> {
     if !state.stage_fullscreen()
         || state
             .call
@@ -321,7 +332,7 @@ pub fn render_stage_overlay(app: &Entity<AppState>, state: &AppState) -> Option<
     {
         return None;
     }
-    let stage = render_stage(app, state, StageMode::Fullscreen)?;
+    let stage = render_stage(app, state, StageMode::Fullscreen, corners)?;
     Some(
         v_flex()
             .id("call-stage-overlay")
@@ -331,6 +342,7 @@ pub fn render_stage_overlay(app: &Entity<AppState>, state: &AppState) -> Option<
             .left_0()
             .size_full()
             .bg(stage_black())
+            .corners(corners)
             .child(stage)
             .into_any_element(),
     )

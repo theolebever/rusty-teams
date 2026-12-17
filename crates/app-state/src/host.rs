@@ -98,8 +98,10 @@ mod gpui_host {
     /// Carries out the events that need GPUI-only parts: the agent API and hosted
     /// task dialogs.
     pub fn follow_state(state: &Entity<AppState>, cx: &mut App) {
-        cx.subscribe(state, |state, event: &AppEvent, cx| forward(state, event, cx))
-            .detach();
+        cx.subscribe(state, |state, event: &AppEvent, cx| {
+            forward(state, event, cx)
+        })
+        .detach();
     }
 
     fn forward(state: Entity<AppState>, event: &AppEvent, cx: &mut App) {
@@ -118,6 +120,12 @@ mod gpui_host {
             }
             AppEvent::UrlDialog(dialog) => {
                 let engine = state.read(cx).engine.clone();
+                #[cfg(windows)]
+                {
+                    let host = state.read(cx).task_dialog_host.clone();
+                    task_dialog::open_url_dialog(dialog.clone(), host, engine, cx);
+                }
+                #[cfg(not(windows))]
                 task_dialog::open_url_dialog(dialog.clone(), engine, cx);
             }
             _ => {}

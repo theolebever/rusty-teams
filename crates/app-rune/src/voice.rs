@@ -4,9 +4,9 @@ use std::io::Cursor;
 
 use crate::avatar::rgb;
 use crate::types::Actions;
+use crate::ui::text;
 use crate::ui::{UiState, ts};
 use rune::*;
-use crate::ui::text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clip {
@@ -135,7 +135,10 @@ impl State {
 /// Teams voice messages are AAC in MP4; the demuxer needs a known length to seek to `moov`.
 fn decode(bytes: Vec<u8>) -> Result<rodio::Decoder<Cursor<Vec<u8>>>, rodio::decoder::DecoderError> {
     let len = bytes.len() as u64;
-    rodio::Decoder::builder().with_data(Cursor::new(bytes)).with_byte_len(len).build()
+    rodio::Decoder::builder()
+        .with_data(Cursor::new(bytes))
+        .with_byte_len(len)
+        .build()
 }
 
 fn clock(seconds: u64) -> String {

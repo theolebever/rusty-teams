@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use app_base::ui_locale::localize_notice;
+use app_base::ui_locale::{localize_notice, tr, tr_with};
 use calling::meeting::LiveMeeting;
 use calling::{
     AcceptMode, CallCommand, CallHandle, CallSpec, CallState, CallUpdate, Callee, CameraEffects,
@@ -10,7 +10,8 @@ use calling::{
 };
 
 use super::background::{
-    BACKGROUND_META_KEY, BackgroundPick, SHOWN_IMAGES, is_image_file, save_custom_backgrounds,
+    BACKGROUND_META_KEY, BackgroundPick, SHOWN_IMAGES, SelectionAfterRefresh, is_image_file,
+    save_custom_backgrounds,
 };
 use super::demo::{
     DemoCall, DemoScene, demo_caller, demo_guests, demo_ring, demo_video_ring, start_demo_call,
@@ -33,12 +34,6 @@ use crate::app_state::{AgentNote, AppEvent, AppState, Selection, chat_title, sel
 const LOBBY_TONE_THROTTLE: Duration = Duration::from_secs(30);
 const TIMER_REFRESH: Duration = Duration::from_millis(500);
 const SHARE_SOURCES_EVERY_TICKS: u32 = 10;
-pub(super) const NOT_CONNECTED_NOTICE: &str = "Not connected to Teams yet";
-const READ_ONLY_NOTICE: &str = "Calls are off in read-only mode";
-const NOT_CALLABLE_NOTICE: &str = "This chat cannot be called";
-pub(super) const MEETING_UNAVAILABLE_NOTICE: &str = "This meeting cannot be joined";
-const ANSWER_FAILED_NOTICE: &str = "Could not answer the call";
-const CONSULT_ENDED_NOTICE: &str = "The consultation ended";
 const DEMO_CONSULT_TARGET: (&str, &str) = ("8:orgid:demo-guest-1", "Jonas Ortega");
 const MEETING_KIND: &str = "meeting";
 const DEMO_LOBBY_MEETING: &str = "demo-chat-meeting-retro";
@@ -50,6 +45,42 @@ pub const SHARE_SOUND_META_KEY: &str = "call_share_sound";
 const CAMERA_META_KEY: &str = "call_camera";
 const VIDEO_QUALITY_META_KEY: &str = "call_video_quality";
 const INPUT_META_KEY: &str = "call_input";
+
+pub struct CallChatTarget<'a> {
+    pub conversation_id: &'a str,
+    pub thread_root: Option<&'a str>,
+}
+
+impl<'a> CallChatTarget<'a> {
+    pub(super) fn resolve(call: &'a ActiveCall, sidebar: &store::Sidebar) -> Option<Self> {
+        let id = call.chat_thread()?;
+        // Signaling can replace the channel with a separate, flat meeting chat.
+        let channel = !id.starts_with("19:meeting_")
+            && (id.ends_with("@thread.tacv2")
+                || sidebar
+                    .teams
+                    .iter()
+                    .flat_map(|team| &team.channels)
+                    .any(|channel| channel.id == id));
+        let thread_root = if channel {
+            let target = call
+                .meeting_target
+                .as_ref()
+                .filter(|target| target.thread_id == id)?;
+            let root = target.message_id.as_deref()?.trim();
+            if root.is_empty() || root == "0" {
+                return None;
+            }
+            Some(root)
+        } else {
+            None
+        };
+        Some(Self {
+            conversation_id: id,
+            thread_root,
+        })
+    }
+}
 
 /// The real report folder for the app. Tests of this crate get a temporary folder,
 /// so a test call never lands among the user's reports.
@@ -196,8 +227,48 @@ fn demo_consult_target() -> TransferCandidate {
     }
 }
 
+/// Clears the pictures and share stage of a share or camera that is no longer on.
+pub(super) fn drop_stopped_media(call: &mut ActiveCall) {
+    if call.model.local_share_source.is_none() {
+        call.pictures.forget(&VideoKey::LocalScreen);
+    }
+    if call.model.screen_sharer.is_none() {
+        call.stage_fullscreen = false;
+        call.share_stage.end();
+        call.pictures.forget(&VideoKey::Screen);
+    }
+    if !call.model.camera_on {
+        call.pictures.forget(&VideoKey::LocalCamera);
+    }
+}
+
 fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+/// Resolves a call notice payload: a catalog key with up to two details (`%{detail}`,
+/// `%{detail2}`). A detail that is itself a `calls.notice.` key is translated first.
+pub(super) fn localize_call_notice(payload: &str) -> String {
+    use app_base::ui_locale::{NOTICE_DETAIL_SEP, tr, tr_with};
+    let mut parts = payload.split(NOTICE_DETAIL_SEP);
+    let key = parts.next().unwrap_or_default();
+    let details: Vec<String> = parts
+        .map(|detail| {
+            if detail.starts_with("calls.notice.") && !detail.contains(' ') {
+                tr(detail)
+            } else {
+                detail.to_owned()
+            }
+        })
+        .collect();
+    match details.as_slice() {
+        [] => localize_notice(payload),
+        [first] => tr_with(key, &[("detail", first.as_str())]),
+        [first, second, ..] => tr_with(
+            key,
+            &[("detail", first.as_str()), ("detail2", second.as_str())],
+        ),
+    }
 }
 
 impl AppState {
@@ -241,7 +312,11 @@ impl AppState {
             .find(|chat| chat.id == conversation_id);
         let plan = chat.and_then(|chat| plan_for_chat(chat, self.directory.me.as_ref()));
         let Some(plan) = plan else {
-            self.raise_notice(NOT_CALLABLE_NOTICE.to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.not_callable"),
+                None,
+                cx,
+            );
             return;
         };
         let spec = CallSpec::People {
@@ -279,11 +354,19 @@ impl AppState {
             return;
         }
         let Some(meeting) = self.running_meeting(conversation_id).cloned() else {
-            self.raise_notice(MEETING_UNAVAILABLE_NOTICE.to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.meeting_unavailable"),
+                None,
+                cx,
+            );
             return;
         };
         let Some(target) = meeting.target() else {
-            self.raise_notice(MEETING_UNAVAILABLE_NOTICE.to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.meeting_unavailable"),
+                None,
+                cx,
+            );
             return;
         };
         let demo = DemoMeeting {
@@ -315,18 +398,30 @@ impl AppState {
         with_video: bool,
         cx: &mut dyn Host,
     ) -> Option<CallHandle> {
+        if self.call_elsewhere {
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.call_elsewhere"),
+                None,
+                cx,
+            );
+            return None;
+        }
         if self.mode.demo {
             return Some(start_demo_call(demo));
         }
         if self.mode.read_only {
-            self.raise_notice(READ_ONLY_NOTICE.to_owned(), None, cx);
+            self.raise_notice(app_base::ui_locale::tr("calls.notice.read_only"), None, cx);
             return None;
         }
         match self.call_launcher.clone() {
             Some(launcher) if with_video => Some(launcher.start_video_call(spec)),
             Some(launcher) => Some(launcher.start_call(spec)),
             None => {
-                self.raise_notice(NOT_CONNECTED_NOTICE.to_owned(), None, cx);
+                self.raise_notice(
+                    app_base::ui_locale::tr("calls.notice.not_connected"),
+                    None,
+                    cx,
+                );
                 None
             }
         }
@@ -391,9 +486,7 @@ impl AppState {
         if self.call_output != DeviceChoice::SystemDefault {
             self.send_call_command(CallCommand::SelectOutput(self.call_output.clone()));
         }
-        if self.call_background != BackgroundPick::None {
-            self.send_background_command(cx);
-        }
+        self.send_background_command(cx);
         self.send_call_command(CallCommand::SetCameraEffects(self.call_effects));
         self.refresh_call_backgrounds(cx);
         self.new_chat = false;
@@ -401,12 +494,9 @@ impl AppState {
         if let Some(call) = self.call.as_mut() {
             call.report.clone_from(&report);
         }
-        let rights_conversation = self
-            .call
-            .as_ref()
-            .and_then(|call| call.conversation_id.clone());
-        self.apply_recording_rights(rights_conversation.as_deref(), cx);
+        self.apply_recording_rights();
         self.follow_call(call_id, updates, report, cx);
+        self.follow_system_mic(cx);
         cx.emit(AppEvent::Call);
         cx.notify();
     }
@@ -549,7 +639,7 @@ impl AppState {
                         let visible = state.call.as_ref().is_some_and(|call| call.id == call_id);
                         if visible {
                             if ticks.is_multiple_of(SHARE_SOURCES_EVERY_TICKS) {
-                                state.refresh_share_sources();
+                                state.list_share_sources_while_empty();
                             }
                             state.tick_call_layout(cx);
                             cx.emit(AppEvent::CallMedia);
@@ -609,9 +699,15 @@ impl AppState {
         cx: &mut dyn Host,
     ) {
         let update = self.with_known_names(update);
+        if let CallUpdate::Cameras(cameras) = &update {
+            self.adopt_camera_list(cameras);
+        }
         if self.is_held_call(call_id) {
             self.apply_held_call_update(update, cx);
             return;
+        }
+        if matches!(update, CallUpdate::Muted(false)) {
+            self.system_mic_saw_unmute();
         }
         let Some(call) = self.call.as_mut().filter(|call| call.id == call_id) else {
             return;
@@ -629,15 +725,17 @@ impl AppState {
             }
             CallUpdate::Stats { .. } => return,
             CallUpdate::Levels { local, remote } => {
-                let before = (call.model.local_speaking, call.model.remote_speaking);
+                let rings = |model: &CallModel| (model.local_speaking, model.remote_speaking);
+                let (rings_before, level_before) = (rings(&call.model), call.model.mic_level);
                 call.model.apply(CallUpdate::Levels { local, remote });
-                if before != (call.model.local_speaking, call.model.remote_speaking) {
+                // Views redraw only when a ring or a mic level segment changes.
+                if rings_before != rings(&call.model) || level_before != call.model.mic_level {
                     cx.emit(AppEvent::CallMedia);
                 }
                 return;
             }
             CallUpdate::Notice(text) => {
-                self.raise_notice(localize_notice(&text), None, cx);
+                self.raise_notice(localize_call_notice(&text), None, cx);
                 return;
             }
             CallUpdate::WhiteboardUrl(url) => {
@@ -702,16 +800,18 @@ impl AppState {
                 chatsvc::sounds::CallTone::MeetingReminder,
             ));
         }
+        // The banner goes when nobody waits or the user may no longer admit; its guest list
+        // closes with it, so it does not open by itself when the next guest knocks.
+        if !call.model.can_admit() || call.model.lobby_guests().is_empty() {
+            call.lobby_list_open = false;
+        }
         if !local_share_before
             && call.model.local_share_source.is_some()
-            && call.chat_thread().is_some()
+            && CallChatTarget::resolve(call, &self.sidebar).is_some()
         {
             call.chat_open = true;
             call.transcript_open = false;
             call.people_open = false;
-        }
-        if call.model.local_share_source.is_none() {
-            call.pictures.forget(&VideoKey::LocalScreen);
         }
         if call.model.screen_sharer != sharer_before {
             call.pictures.forget(&VideoKey::Screen);
@@ -721,14 +821,7 @@ impl AppState {
                 .commands
                 .send(CallCommand::SetCaptionLanguage(language));
         }
-        if call.model.screen_sharer.is_none() {
-            call.stage_fullscreen = false;
-            call.share_stage.end();
-            call.pictures.forget(&VideoKey::Screen);
-        }
-        if !call.model.camera_on {
-            call.pictures.forget(&VideoKey::LocalCamera);
-        }
+        drop_stopped_media(call);
         let Some(reason) = call.model.ended_reason().cloned() else {
             cx.emit(AppEvent::Call);
             cx.notify();
@@ -742,10 +835,13 @@ impl AppState {
         ));
         let consult = call.consult.take();
         let notice = match &consult {
-            Some(consult) if consult.transfer == ConsultTransfer::Done => {
-                format!("Call transferred to {}", consult.target.1)
+            Some(consult) if consult.transfer == ConsultTransfer::Done => tr_with(
+                "calls.notice.call_transferred_to",
+                &[("name", &consult.target.1)],
+            ),
+            Some(_) if self.held_call.is_some() => {
+                app_base::ui_locale::tr("calls.notice.consult_ended")
             }
-            Some(_) if self.held_call.is_some() => CONSULT_ENDED_NOTICE.to_owned(),
             _ => ended_notice(&reason, elapsed, &call.model.peer_name),
         };
         let back_to_held = consult
@@ -767,10 +863,21 @@ impl AppState {
                 thread.to_owned(),
             )));
         }
+        // A drag that was still going when the call ended never saw its
+        // mouse-up.
+        self.save_call_side_panel_width();
         self.call = None;
         if back_to_held {
             self.call = self.held_call.take();
+            // Frames that came while the call was held were never drained, and
+            // the hub sends no `VideoReady` again until they are.
+            // Shares and the camera that stopped while held were never cleared.
+            if let Some(call) = self.call.as_mut() {
+                call.pictures.apply(&call.video);
+                drop_stopped_media(call);
+            }
         }
+        self.stop_system_mic();
         match (next_move, end_screen) {
             (Some(next_move), _) => self.join_moved_call(next_move, cx),
             (None, Some(end_screen)) => self.call_end = Some(end_screen),
@@ -822,11 +929,7 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn set_call_video_quality(
-        &mut self,
-        quality: calling::VideoQuality,
-        cx: &mut dyn Host,
-    ) {
+    pub fn set_call_video_quality(&mut self, quality: calling::VideoQuality, cx: &mut dyn Host) {
         self.call_video_quality = quality;
         save_video_quality(&self.store, quality);
         self.send_call_command(CallCommand::SetVideoQuality(quality));
@@ -867,6 +970,22 @@ impl AppState {
         self.send_call_command(CallCommand::SelectCamera(choice));
     }
 
+    /// A camera saved as a list index ("1") is saved again as the stable key
+    /// of the camera at that index, so the pickers find it. Runs once: the
+    /// stable key is then in the list.
+    pub fn adopt_camera_list(&mut self, cameras: &[calling::CameraDevice]) -> Option<DeviceChoice> {
+        let migrated = calling::camera::migrated_camera_choice(&self.call_camera, cameras)?;
+        let _ = self.store.set_meta(CAMERA_META_KEY, device_meta(&migrated));
+        self.call_camera = migrated.clone();
+        if let Some(launcher) = &self.call_launcher {
+            launcher.set_default_camera(migrated.clone());
+        }
+        if let Some(call) = self.call.as_mut() {
+            call.model.camera = migrated.clone();
+        }
+        Some(migrated)
+    }
+
     pub fn start_call_share(&mut self, source: ShareSource, _cx: &mut dyn Host) {
         self.send_call_command(CallCommand::StartShare(source));
     }
@@ -879,14 +998,30 @@ impl AppState {
         self.send_call_command(CallCommand::StopShare);
     }
 
+    /// Captures a thumbnail of every screen and window for the Share menu. Only when the menu
+    /// opens, or while nothing is listed: on Windows each capture draws the yellow capture border
+    /// around its window, and Windows 10 cannot turn that border off.
     pub fn refresh_share_sources(&self) {
-        let idle = self
-            .call
-            .as_ref()
-            .is_some_and(|call| call.model.local_share_source.is_none());
-        if idle {
+        if self.share_idle() {
             self.send_call_command(CallCommand::RefreshShareSources);
         }
+    }
+
+    /// Lists the share sources, without thumbnails, while none is known, so the Share button
+    /// does not stay disabled when the first listing of the call came back empty.
+    pub(crate) fn list_share_sources_while_empty(&self) {
+        let empty = self.call.as_ref().is_some_and(|call| {
+            !call.model.uses_portal_picker() && call.model.share_sources.is_empty()
+        });
+        if empty && self.share_idle() {
+            self.send_call_command(CallCommand::ListShareSources);
+        }
+    }
+
+    fn share_idle(&self) -> bool {
+        self.call
+            .as_ref()
+            .is_some_and(|call| call.model.local_share_source.is_none())
     }
 
     pub fn leave_call(&mut self, _cx: &mut dyn Host) {
@@ -949,7 +1084,7 @@ impl AppState {
         let Some(call) = self
             .call
             .as_mut()
-            .filter(|call| call.chat_thread().is_some())
+            .filter(|call| CallChatTarget::resolve(call, &self.sidebar).is_some())
         else {
             return;
         };
@@ -964,17 +1099,24 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn call_chat_target(&self) -> Option<CallChatTarget<'_>> {
+        CallChatTarget::resolve(self.call.as_ref()?, &self.sidebar)
+    }
+
     pub fn call_chat_thread(&self) -> Option<String> {
-        let call = self.call.as_ref().filter(|call| call.chat_open)?;
-        call.chat_thread().map(str::to_owned)
+        self.call.as_ref().filter(|call| call.chat_open)?;
+        Some(self.call_chat_target()?.conversation_id.to_owned())
     }
 
     pub fn call_chat_unread(&self) -> u32 {
+        // A channel-wide count says nothing about the meeting's post.
         let Some(thread) = self
             .call
             .as_ref()
             .filter(|call| !call.chat_open)
-            .and_then(|call| call.chat_thread())
+            .and_then(|call| CallChatTarget::resolve(call, &self.sidebar))
+            .filter(|target| target.thread_root.is_none())
+            .map(|target| target.conversation_id)
         else {
             return 0;
         };
@@ -1001,7 +1143,7 @@ impl AppState {
         call.model.own_hand = raised.then_some(u64::MAX);
         self.send_call_command(CallCommand::SetHand(raised));
         if raised {
-            self.raise_notice("Your hand is raised".to_owned(), None, cx);
+            self.raise_notice(tr("calls.notice.hand_raised"), None, cx);
         }
         cx.emit(AppEvent::Call);
         cx.notify();
@@ -1164,6 +1306,8 @@ impl AppState {
 
     pub fn set_call_background(&mut self, pick: BackgroundPick, cx: &mut dyn Host) {
         let _ = self.store.set_meta(BACKGROUND_META_KEY, &pick.to_meta());
+        // Reselecting the same picture retries a failed preview decode.
+        self.call_backgrounds.selection_revision += 1;
         self.call_background = pick.clone();
         if let Some(call) = self.call.as_mut() {
             call.model.background = pick;
@@ -1185,20 +1329,37 @@ impl AppState {
     }
 
     pub(super) fn send_background_command(&mut self, cx: &mut dyn Host) {
-        let pick = self.call_background.clone();
-        if let Some(choice) = self.call_backgrounds.choice_for(&pick) {
+        if let Some(choice) = self.call_backgrounds.choice_for(&self.call_background) {
             self.send_call_command(CallCommand::SetBackground(choice));
             return;
         }
-        let BackgroundPick::Default(id) = pick else {
+        self.send_call_command(CallCommand::SetBackground(
+            calling::BackgroundChoice::Pending,
+        ));
+        self.download_selected_background(cx);
+    }
+
+    pub fn prepare_preview_backgrounds(&mut self, cx: &mut dyn Host) {
+        if self.mode.demo {
             return;
-        };
-        let Some(image) = self.call_backgrounds.find(&id).cloned() else {
+        }
+        // Devices and prejoin can open before the backend delivers the launcher.
+        self.preview_backgrounds_pending = self.call_launcher.is_none();
+        if self.preview_backgrounds_pending {
             return;
-        };
+        }
+        self.download_selected_background(cx);
+        self.refresh_call_backgrounds(cx);
+    }
+
+    fn download_selected_background(&mut self, cx: &mut dyn Host) {
         let Some(launcher) = self.call_launcher.clone() else {
             return;
         };
+        let Some(image) = self.call_backgrounds.begin_download(&self.call_background) else {
+            return;
+        };
+        let id = image.id.clone();
         let cache = self.call_backgrounds.cache.clone();
         let receiver =
             crate::runtime::spawn(
@@ -1207,31 +1368,40 @@ impl AppState {
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
             let path = receiver.await.ok().flatten();
-            this.update(move |state, cx| match path {
-                Some(path) if state.call_background == BackgroundPick::Default(id) => {
+            this.update(move |state, cx| {
+                state.call_backgrounds.finish_download(&id);
+                if state.call_background != BackgroundPick::Default(id) {
+                    return;
+                }
+                if let Some(path) = path {
                     state.send_call_command(CallCommand::SetBackground(
                         calling::BackgroundChoice::Image(path),
                     ));
+                    // The camera previews in settings and before joining wait for the picture too.
+                    cx.notify();
+                } else {
+                    state.background_image_failed(cx);
                 }
-                Some(_) => {}
-                None => state.raise_notice(
-                    "That background could not be downloaded".to_owned(),
-                    None,
-                    cx,
-                ),
             })
             .await;
         }));
     }
 
+    fn background_image_failed(&mut self, cx: &mut dyn Host) {
+        self.raise_notice(
+            app_base::ui_locale::tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE),
+            None,
+            cx,
+        );
+    }
+
     pub fn refresh_call_backgrounds(&mut self, cx: &mut dyn Host) {
-        if self.mode.demo || !self.call_backgrounds.needs_refresh() {
-            return;
-        }
         let Some(launcher) = self.call_launcher.clone() else {
             return;
         };
-        self.call_backgrounds.refreshing = true;
+        if self.mode.demo || !self.call_backgrounds.begin_refresh(&self.call_background) {
+            return;
+        }
         let cache = self.call_backgrounds.cache.clone();
         let wanted = SHOWN_IMAGES;
         let receiver =
@@ -1241,21 +1411,31 @@ impl AppState {
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
             let catalog = receiver.await.ok().flatten();
-            this.update(move |state, cx| {
-                state.call_backgrounds.refreshing = false;
-                if let Some(catalog) = catalog {
-                    state.call_backgrounds.images = catalog;
-                }
-                cx.notify();
-            })
-            .await;
+            this.update(move |state, cx| state.finish_background_refresh(catalog, cx))
+                .await;
         }));
+    }
+
+    fn finish_background_refresh(
+        &mut self,
+        catalog: Option<Vec<calling::DefaultBackground>>,
+        cx: &mut dyn Host,
+    ) {
+        match self
+            .call_backgrounds
+            .finish_refresh(&self.call_background, catalog)
+        {
+            SelectionAfterRefresh::NewlyAvailable => self.send_background_command(cx),
+            SelectionAfterRefresh::Missing => self.background_image_failed(cx),
+            SelectionAfterRefresh::Unchanged => {}
+        }
+        cx.notify();
     }
 
     /// Adds a picture the user picked as a custom call background.
     pub fn add_call_background_path(&mut self, path: std::path::PathBuf, cx: &mut dyn Host) {
         if !is_image_file(&path) {
-            self.raise_notice("Pick a JPG or PNG picture".to_owned(), None, cx);
+            self.raise_notice(tr("calls.notice.pick_background_picture"), None, cx);
             return;
         }
         self.call_backgrounds.add_custom(path.clone());
@@ -1303,6 +1483,10 @@ impl AppState {
             EngineEvent::RingEnded { ring_id, kind, .. } => {
                 self.signal_ring(ring_id, RingSignal::Remote(kind), cx);
             }
+            EngineEvent::CallbackSocket(status) => crate::diagnostics::record(format!(
+                "calls: trouter {:?} {}",
+                status.kind, status.detail
+            )),
         }
     }
 
@@ -1359,6 +1543,7 @@ impl AppState {
         if let Some(call) = self.call.as_mut().filter(|_| !scene.is_one_to_one()) {
             call.meeting_target = Some(calling::MeetingTarget {
                 thread_id: conversation_id.to_owned(),
+                message_id: None,
                 tenant_id: "demo-tenant".to_owned(),
                 organizer_id: "demo-me".to_owned(),
                 meeting_data: None,
@@ -1426,6 +1611,11 @@ impl AppState {
         let Some(entry) = self.rings.get(ring_id).cloned() else {
             return;
         };
+        if self.call_elsewhere {
+            cx.emit(crate::app_state::AppEvent::Org(
+                crate::org_actions::OrgRequest::HangUpElsewhere,
+            ));
+        }
         if self.call.is_some() {
             self.leave_call(cx);
         }
@@ -1450,7 +1640,11 @@ impl AppState {
             return;
         }
         let Some(launcher) = self.call_launcher.clone() else {
-            self.raise_notice(ANSWER_FAILED_NOTICE.to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.answer_failed"),
+                None,
+                cx,
+            );
             return;
         };
         let receiver =
@@ -1460,7 +1654,11 @@ impl AppState {
             let handle = receiver.await.ok().flatten();
             this.update(move |state, cx| match handle {
                 Some(handle) => state.begin_call(handle, model, conversation_id, cx),
-                None => state.raise_notice(ANSWER_FAILED_NOTICE.to_owned(), None, cx),
+                None => state.raise_notice(
+                    app_base::ui_locale::tr("calls.notice.answer_failed"),
+                    None,
+                    cx,
+                ),
             })
             .await;
         }));
@@ -1514,6 +1712,7 @@ impl AppState {
                 conversation_id.to_owned(),
                 LiveMeeting {
                     thread_id: conversation_id.to_owned(),
+                    message_id: None,
                     conversation_url: None,
                     expiration: Some(now_unix() + DEMO_LIVE_MINUTES * 60),
                     organizer_id: Some("demo-jonas".to_owned()),
@@ -1613,7 +1812,7 @@ mod tests {
     };
     use crate::app_state::{AppEvent, AppState, Mode, Selection};
     use crate::call::TransferCandidate;
-    use crate::call::background::BackgroundPick;
+    use crate::call::background::{BackgroundLibrary, BackgroundPick};
     use crate::call::demo::demo_ring;
     use crate::call::features::room_closed_move;
     use crate::call::model::BreakoutState;
@@ -2128,10 +2327,43 @@ mod tests {
             )))
         );
         assert!(commands.contains(&CallCommand::SetVideoQuality(VideoQuality::Auto)));
+        assert!(commands.contains(&CallCommand::SetBackground(BackgroundChoice::None)));
         assert_eq!(
             load_input(&store),
             DeviceChoice::Device("unplugged-mic".into())
         );
+    }
+
+    #[gpui_kit::test]
+    fn an_old_camera_index_is_saved_as_the_stable_key_once_the_list_is_known(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, _control) = app_with_commands(cx, live_meeting(false), None);
+        let store = cx.update(|cx| app.read(cx).store.clone());
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.select_call_camera(DeviceChoice::Device("1".into()), cx)
+            })
+        });
+        let cameras = [
+            calling::CameraDevice {
+                key: "BUILT-IN-UID".into(),
+                name: "Built-in".into(),
+            },
+            calling::CameraDevice {
+                key: "OBS-UID".into(),
+                name: "OBS Virtual Camera".into(),
+            },
+        ];
+        let migrated = cx.update(|cx| app.update(cx, |state, _| state.adopt_camera_list(&cameras)));
+        assert_eq!(migrated, Some(DeviceChoice::Device("OBS-UID".into())));
+        assert_eq!(load_camera(&store), DeviceChoice::Device("OBS-UID".into()));
+        assert_eq!(
+            cx.update(|cx| app.read(cx).call_camera.clone()),
+            DeviceChoice::Device("OBS-UID".into())
+        );
+        let again = cx.update(|cx| app.update(cx, |state, _| state.adopt_camera_list(&cameras)));
+        assert_eq!(again, None, "the migration runs once");
     }
 
     #[gpui_kit::test]
@@ -2347,6 +2579,69 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_presenter_admits_and_denies_but_gets_no_organizer_controls(cx: &mut TestAppContext) {
+        let (presenter, mut control) = app_with_commands(cx, live_meeting(false), None);
+        cx.update(|cx| {
+            presenter.update(cx, |state, cx| {
+                state.apply_call_update(
+                    7,
+                    CallUpdate::Roster(vec![
+                        calling::RosterEntry {
+                            role: Some(calling::MeetingRole::Presenter),
+                            ..guest("8:orgid:me", "Me", false, false)
+                        },
+                        guest("8:orgid:a", "Ana", false, false),
+                        guest("8:orgid:g", "Gast", true, false),
+                    ]),
+                    cx,
+                );
+                state.admit_call_guest("8:orgid:g".into(), cx);
+                state.admit_all_call_guests(cx);
+                state.deny_call_guest("8:orgid:g".into(), cx);
+                state.mute_call_participant("8:orgid:a".into(), cx);
+                state.mute_all_call(cx);
+                state.remove_call_participant("8:orgid:a".into(), cx);
+                state.toggle_call_spotlight("8:orgid:a".into(), cx);
+            })
+        });
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::Admit {
+                mri: "8:orgid:g".into()
+            })
+        );
+        assert_eq!(control.try_recv_command(), Some(CallCommand::AdmitAll));
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::Deny {
+                mri: "8:orgid:g".into()
+            })
+        );
+        assert_eq!(control.try_recv_command(), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_lobby_list_closes_when_nobody_waits_any_more(cx: &mut TestAppContext) {
+        let (organizer, _control) = app_with_commands(cx, live_meeting(true), None);
+        cx.update(|cx| {
+            organizer.update(cx, |state, cx| {
+                state.apply_call_update(
+                    7,
+                    CallUpdate::Roster(vec![guest("8:orgid:g", "Gast", true, false)]),
+                    cx,
+                );
+                state.call.as_mut().unwrap().lobby_list_open = true;
+                state.apply_call_update(
+                    7,
+                    CallUpdate::Roster(vec![guest("8:orgid:g", "Gast", false, false)]),
+                    cx,
+                );
+                assert!(!state.call.as_ref().unwrap().lobby_list_open);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
     fn the_spotlight_button_stops_an_existing_spotlight_and_pinning_stays_local(
         cx: &mut TestAppContext,
     ) {
@@ -2454,14 +2749,72 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_default_image_that_is_not_downloaded_yet_sends_nothing(cx: &mut TestAppContext) {
+    fn a_default_image_that_is_not_downloaded_yet_keeps_the_camera_covered(
+        cx: &mut TestAppContext,
+    ) {
         let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.set_call_background(BackgroundPick::Default("office_01".into()), cx)
             })
         });
-        assert_eq!(control.try_recv_command(), None);
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetBackground(BackgroundChoice::Pending))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_catalog_refresh_notifies_once_and_keeps_the_saved_background_covered(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
+        let directory = TempDir::new().unwrap();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call_backgrounds = BackgroundLibrary::new(directory.path().to_owned());
+                state.call_background = BackgroundPick::from_meta("default:office");
+                state.send_background_command(cx);
+                assert_eq!(
+                    control.try_recv_command(),
+                    Some(CallCommand::SetBackground(BackgroundChoice::Pending))
+                );
+                let notices = state.notice_count;
+                assert!(state.call_backgrounds.begin_refresh(&state.call_background));
+                state.finish_background_refresh(None, cx);
+                assert_eq!(
+                    state.notice.as_ref().unwrap().text,
+                    app_base::ui_locale::tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE)
+                );
+                state.dismiss_notice(cx);
+                assert!(state.call_backgrounds.begin_refresh(&state.call_background));
+                state.finish_background_refresh(None, cx);
+                assert_eq!(state.notice_count, notices + 1);
+                assert_eq!(control.try_recv_command(), None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_catalog_refresh_does_not_report_a_superseded_background(cx: &mut TestAppContext) {
+        let app = app_with_call(cx);
+        let directory = TempDir::new().unwrap();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call_backgrounds = BackgroundLibrary::new(directory.path().to_owned());
+                state.call_background = BackgroundPick::from_meta("default:office");
+                let notices = state.notice_count;
+                assert!(state.call_backgrounds.begin_refresh(&state.call_background));
+                state.set_call_background(BackgroundPick::Default("garden".into()), cx);
+                state.finish_background_refresh(None, cx);
+                assert_eq!(state.notice_count, notices);
+
+                assert!(state.call_backgrounds.begin_refresh(&state.call_background));
+                state.set_call_background(BackgroundPick::Blur, cx);
+                state.finish_background_refresh(None, cx);
+                assert_eq!(state.notice_count, notices);
+            })
+        });
     }
 
     #[gpui_kit::test]
@@ -2627,6 +2980,56 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_dragged_side_panel_width_reaches_the_call_and_is_stored_when_the_drag_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, _control) = app_with_commands(cx, live_meeting(false), None);
+        let stored = |cx: &mut TestAppContext| {
+            cx.update(|cx| ViewSettings::load(&app.read(cx).store).side_panel_width)
+        };
+        let set = |cx: &mut TestAppContext, width: f32| {
+            cx.update(|cx| app.update(cx, |state, cx| state.set_call_side_panel_width(width, cx)))
+        };
+        let save = |cx: &mut TestAppContext| {
+            cx.update(|cx| app.update(cx, |state, _| state.save_call_side_panel_width()))
+        };
+        set(cx, 450.4);
+        let view = cx.update(|cx| app.read(cx).call.as_ref().unwrap().model.view);
+        assert_eq!(view.side_panel_width, 450);
+        assert_eq!(stored(cx), 320);
+        save(cx);
+        assert_eq!(stored(cx), 450);
+        set(cx, 100.);
+        save(cx);
+        assert_eq!(stored(cx), 320);
+        set(cx, 512.);
+        assert_eq!(stored(cx), 320);
+        save(cx);
+        assert_eq!(stored(cx), 512);
+        assert_eq!(cx.update(|cx| app.read(cx).call_view.side_panel_width), 512);
+    }
+
+    #[gpui_kit::test]
+    fn a_side_panel_width_dragged_when_the_call_ends_is_still_stored(cx: &mut TestAppContext) {
+        let (app, _control) = app_with_commands(cx, live_meeting(false), None);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.set_call_side_panel_width(480., cx);
+                state.apply_call_update(
+                    7,
+                    CallUpdate::State(CallState::Ended {
+                        reason: EndReason::LocalHangup,
+                    }),
+                    cx,
+                );
+                assert!(state.call.is_none());
+            })
+        });
+        let stored = cx.update(|cx| ViewSettings::load(&app.read(cx).store).side_panel_width);
+        assert_eq!(stored, 480);
+    }
+
+    #[gpui_kit::test]
     fn caption_size_and_position_are_stored_and_reach_the_call_model(cx: &mut TestAppContext) {
         let (app, _control) = app_with_commands(cx, live_meeting(false), None);
         cx.update(|cx| {
@@ -2746,6 +3149,7 @@ mod tests {
             room_name: "Room 1".into(),
             target: calling::MeetingTarget {
                 thread_id: "19:meeting_room@thread.v2".into(),
+                message_id: None,
                 tenant_id: "t".into(),
                 organizer_id: "o".into(),
                 meeting_data: None,
@@ -2757,6 +3161,7 @@ mod tests {
     fn main_target() -> calling::MeetingTarget {
         calling::MeetingTarget {
             thread_id: "19:meeting_main@thread.v2".into(),
+            message_id: None,
             tenant_id: "t".into(),
             organizer_id: "o".into(),
             meeting_data: None,
@@ -2903,6 +3308,71 @@ mod tests {
                 assert_eq!(state.call_chat_unread(), 0);
                 state.toggle_call_chat(cx);
                 assert_eq!(state.call_chat_thread(), None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn channel_meeting_needs_an_anchor_unless_signaling_supplies_a_separate_chat(
+        cx: &mut TestAppContext,
+    ) {
+        let channel = "19:channel@thread.tacv2";
+        let (app, _control) = app_with_commands(cx, live_meeting(false), Some(channel));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.call_chat_target().is_none());
+                for anchor in [None, Some(""), Some("0")] {
+                    state.call.as_mut().unwrap().meeting_target = Some(calling::MeetingTarget {
+                        thread_id: channel.into(),
+                        message_id: anchor.map(str::to_owned),
+                        ..main_target()
+                    });
+                    state.toggle_call_chat(cx);
+                    assert!(!state.call.as_ref().unwrap().chat_open);
+                    assert!(state.call_chat_target().is_none());
+                }
+                let chat = "19:meeting_other@thread.v2";
+                state.apply_call_update(7, CallUpdate::MeetingChat(chat.into()), cx);
+                state.toggle_call_chat(cx);
+                assert_eq!(state.call_chat_thread().as_deref(), Some(chat));
+                assert_eq!(state.call_chat_target().unwrap().thread_root, None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn channel_meeting_bubbles_only_show_the_meeting_post_and_its_replies(cx: &mut TestAppContext) {
+        let channel = "19:channel@thread.tacv2";
+        let (app, _control) = app_with_commands(cx, live_meeting(false), Some(channel));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call.as_mut().unwrap().meeting_target = Some(calling::MeetingTarget {
+                    thread_id: channel.into(),
+                    message_id: Some("meeting".into()),
+                    ..main_target()
+                });
+                for (id, root) in [
+                    ("meeting", None),
+                    ("reply", Some("meeting")),
+                    ("other", None),
+                    ("other-reply", Some("other")),
+                ] {
+                    state
+                        .store
+                        .upsert_messages(&[store::MessageRecord {
+                            conversation_id: channel.into(),
+                            message_id: id.into(),
+                            reply_to_id: root.map(str::to_owned),
+                            ..Default::default()
+                        }])
+                        .unwrap();
+                    state.note_call_chat_message(channel, id, None, "Ada", "Hello", cx);
+                }
+                state.note_call_chat_message(channel, "uncached", None, "Ada", "Hello", cx);
+                let bubbles = &state.call.as_ref().unwrap().bubbles;
+                assert_eq!(bubbles.len(), 2);
+                assert!(bubbles.iter().any(|bubble| bubble.id == "meeting"));
+                assert!(bubbles.iter().any(|bubble| bubble.id == "reply"));
             })
         });
     }
@@ -3224,6 +3694,7 @@ mod tests {
         let app = app_with_chats(cx);
         let meeting = calling::meeting::LiveMeeting {
             thread_id: "19:meeting@thread.v2".into(),
+            message_id: None,
             conversation_url: None,
             expiration: Some(chrono::Utc::now().timestamp() + 600),
             organizer_id: Some("org".into()),

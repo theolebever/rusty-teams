@@ -121,6 +121,16 @@ impl<T: MessageTransport> Messages<T> {
         }
     }
 
+    /// Personal Teams Free chatsvc (`consumer` on `teams.live.com`). Use a page-fetch transport.
+    pub fn for_personal(transport: T) -> Self {
+        Messages {
+            transport,
+            base_url: "https://teams.live.com/api/chatsvc/consumer/v1/users/ME/conversations"
+                .to_owned(),
+            retry_delay: DEFAULT_RETRY_DELAY,
+        }
+    }
+
     pub fn with_retry_delay(mut self, retry_delay: Duration) -> Self {
         self.retry_delay = retry_delay;
         self
@@ -141,22 +151,31 @@ impl<T: MessageTransport> Messages<T> {
         message_id: &str,
         html: &str,
     ) -> Result<()> {
-        self.edit_message_with_mentions(conversation, message_id, html, None)
+        self.edit_message_with_mentions(conversation, message_id, html, None, None, None)
             .await
     }
 
     /// `mentions` is the JSON text of the chatsvc mention entries for the spans in `html`.
+    /// The PUT replaces all properties, so subjects and the `qtdMsgs` JSON must be sent again.
     pub async fn edit_message_with_mentions(
         &self,
         conversation: &ConversationRef,
         message_id: &str,
         html: &str,
         mentions: Option<&str>,
+        subject: Option<&str>,
+        qtd_msgs: Option<&str>,
     ) -> Result<()> {
         let url = self.message_url(conversation, message_id);
         let mut body = edit_body(message_id, html);
         if let Some(mentions) = mentions {
             body["properties"]["mentions"] = json!(mentions);
+        }
+        if let Some(subject) = subject {
+            body["properties"]["subject"] = json!(subject);
+        }
+        if let Some(qtd_msgs) = qtd_msgs {
+            body["properties"]["qtdMsgs"] = json!(qtd_msgs);
         }
         let mut answer = self.put(&url, &body).await?;
         if answer.status == 404 {

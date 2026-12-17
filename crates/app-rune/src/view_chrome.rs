@@ -2,15 +2,15 @@
 //! global search box, the settings and account controls) and the navigation rail down the left
 //! (`crates/app/src/views/title_bar.rs`, `rail.rs`). The chat list and the screens stay in `ui`.
 
+use crate::ui::text;
 use app_backend::schemes::active_palette;
 use rune::*;
-use crate::ui::text;
 
 use crate::icons::sym;
 use crate::screens::{self, Screen};
 use crate::settings::Section;
 use crate::types::Actions;
-use crate::ui::{UiState, c, ts, INK, MUTED};
+use crate::ui::{INK, MUTED, UiState, c, ts};
 
 /// Height of the title bar the window draws over its caption buttons (`main.rs`).
 pub const TITLE_BAR_HEIGHT: f32 = 40.0;
@@ -34,14 +34,61 @@ struct RailItem {
     dot: bool,
 }
 
-fn rail_items(activity: usize, unread_chats: usize, channels: usize, agents: usize) -> Vec<RailItem> {
+fn rail_items(
+    activity: usize,
+    unread_chats: usize,
+    channels: usize,
+    agents: usize,
+) -> Vec<RailItem> {
     vec![
-        RailItem { label: "Activity", outline: "notifications", filled: "notifications", screen: Screen::Activity, badge: activity, dot: false },
-        RailItem { label: "Chat", outline: "chat_bubble", filled: "chat_bubble_fill", screen: Screen::Chat, badge: unread_chats, dot: false },
-        RailItem { label: "Teams", outline: "group", filled: "group", screen: Screen::Teams, badge: channels, dot: true },
-        RailItem { label: "Calendar", outline: "calendar_month", filled: "calendar_month", screen: Screen::Calendar, badge: 0, dot: false },
-        RailItem { label: "Calls", outline: "call", filled: "call", screen: Screen::Calls, badge: 0, dot: false },
-        RailItem { label: "Agents", outline: "auto_fix_high", filled: "auto_fix_high", screen: Screen::Agents, badge: agents, dot: false },
+        RailItem {
+            label: "Activity",
+            outline: "notifications",
+            filled: "notifications",
+            screen: Screen::Activity,
+            badge: activity,
+            dot: false,
+        },
+        RailItem {
+            label: "Chat",
+            outline: "chat_bubble",
+            filled: "chat_bubble_fill",
+            screen: Screen::Chat,
+            badge: unread_chats,
+            dot: false,
+        },
+        RailItem {
+            label: "Teams",
+            outline: "group",
+            filled: "group",
+            screen: Screen::Teams,
+            badge: channels,
+            dot: true,
+        },
+        RailItem {
+            label: "Calendar",
+            outline: "calendar_month",
+            filled: "calendar_month",
+            screen: Screen::Calendar,
+            badge: 0,
+            dot: false,
+        },
+        RailItem {
+            label: "Calls",
+            outline: "call",
+            filled: "call",
+            screen: Screen::Calls,
+            badge: 0,
+            dot: false,
+        },
+        RailItem {
+            label: "Agents",
+            outline: "auto_fix_high",
+            filled: "auto_fix_high",
+            screen: Screen::Agents,
+            badge: agents,
+            dot: false,
+        },
     ]
 }
 
@@ -77,12 +124,33 @@ pub fn title_bar<A: Actions + 'static>(s: &UiState<A>, trailing: f32) -> El {
                 .gap(4.0)
                 .pl(14.0)
                 .pr(12.0)
-                .child(el().key("title-logo").size(20.0, 20.0).pixels_fit(s.media.logo().pixels(), SurfaceFit::Fit))
-                .child(text(app_base::APP_NAME).font(ts(13.0, 600.0)).color(tone(palette.foreground)).truncate())
+                .child(
+                    el().key("title-logo")
+                        .size(20.0, 20.0)
+                        .pixels_fit(s.media.logo().pixels(), SurfaceFit::Fit),
+                )
+                .child(
+                    text(app_base::APP_NAME)
+                        .font(ts(13.0, 600.0))
+                        .color(tone(palette.foreground))
+                        .truncate(),
+                )
                 .children(s.read_only.then(|| mode_pill("Read-only")))
                 .child(el().grow(1.0))
-                .child(history_button::<A>("history-back", "keyboard_arrow_left", "Back", s.screens.can_go_back(), screens::go_back))
-                .child(history_button::<A>("history-forward", "keyboard_arrow_right", "Forward", s.screens.can_go_forward(), screens::go_forward)),
+                .child(history_button::<A>(
+                    "history-back",
+                    "keyboard_arrow_left",
+                    "Back",
+                    s.screens.can_go_back(),
+                    screens::go_back,
+                ))
+                .child(history_button::<A>(
+                    "history-forward",
+                    "keyboard_arrow_right",
+                    "Forward",
+                    s.screens.can_go_forward(),
+                    screens::go_forward,
+                )),
         )
         .child(search_box::<A>())
         .child(
@@ -121,7 +189,10 @@ fn mode_pill(label: &str) -> El {
         .px(8.0)
         .radius(9.0)
         .center()
-        .fill(Color { a: 0.14, ..tone(amber) })
+        .fill(Color {
+            a: 0.14,
+            ..tone(amber)
+        })
         .child(text(label).font(ts(11.0, 600.0)).color(tone(amber)))
 }
 
@@ -134,10 +205,21 @@ fn history_button<A: Actions + 'static>(
     go: fn(&mut UiState<A>),
 ) -> El {
     let palette = active_palette();
-    let ink = tone(if enabled { palette.foreground } else { palette.text_muted });
-    crate::controls::icon_button_with_ink::<A>(key, glyph, label, false, ink, move |s: &mut UiState<A>, _| go(s))
-        .disabled(!enabled)
-        .no_window_drag()
+    let ink = tone(if enabled {
+        palette.foreground
+    } else {
+        palette.text_muted
+    });
+    crate::controls::icon_button_with_ink::<A>(
+        key,
+        glyph,
+        label,
+        false,
+        ink,
+        move |s: &mut UiState<A>, _| go(s),
+    )
+    .disabled(!enabled)
+    .no_window_drag()
 }
 
 /// The global search box opens and focuses the switcher.
@@ -182,11 +264,29 @@ fn search_box<A: Actions + 'static>() -> El {
 /// The navigation rail down the left: icon over label, the selected screen on a raised pill.
 pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
     let unread = s.chats.iter().filter(|chat| chat.unread).count();
-    let mut rail = col().key("rail").w(RAIL_WIDTH).h_full().fill(tone(active_palette().surface)).items_center().gap(2.0);
+    let mut rail = col()
+        .key("rail")
+        .w(RAIL_WIDTH)
+        .h_full()
+        .fill(tone(active_palette().surface))
+        .items_center()
+        .gap(2.0);
     let activity = &s.screens.activity;
-    let activity_unread = activity.items.iter().filter(|item| activity.counts_for_bell(item)).count();
-    let channels = s.visible_channels().filter(|(_, channel)| channel.unread).count();
-    for item in rail_items(activity_unread, unread, channels, usize::from(s.agent.running)) {
+    let activity_unread = activity
+        .items
+        .iter()
+        .filter(|item| activity.counts_for_bell(item))
+        .count();
+    let channels = s
+        .visible_channels()
+        .filter(|(_, channel)| channel.unread)
+        .count();
+    for item in rail_items(
+        activity_unread,
+        unread,
+        channels,
+        usize::from(s.agent.running),
+    ) {
         rail = rail.child(rail_item::<A>(item, s.screens.screen == item.screen));
     }
     rail
@@ -194,7 +294,11 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
 
 fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
     let palette = active_palette();
-    let ink = tone(if active { palette.accent_text } else { palette.text_muted });
+    let ink = tone(if active {
+        palette.accent_text
+    } else {
+        palette.text_muted
+    });
     let screen = item.screen;
     let glyph = if active { item.filled } else { item.outline };
     let mut button = col()
@@ -207,7 +311,9 @@ fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
         .items_center()
         .on_press_tx(move |s: &mut UiState<A>, tx| {
             screens::navigate_tab(s, screen, tx);
-            if screen == Screen::Calendar { tx.scroll_to_instant("calendar-hours", 0.0, 7.0 * 48.0); }
+            if screen == Screen::Calendar {
+                tx.scroll_to_instant("calendar-hours", 0.0, 7.0 * 48.0);
+            }
         })
         .child(sym(glyph, RAIL_ICON).color(ink))
         .label(item.label)
@@ -236,7 +342,11 @@ fn rail_item<A: Actions + 'static>(item: RailItem, active: bool) -> El {
             .radius(8.0)
             .center()
             .fill(tone(palette.accent))
-            .child(text(count).font(ts(10.0, 600.0)).color(tone(palette.on_accent)));
+            .child(
+                text(count)
+                    .font(ts(10.0, 600.0))
+                    .color(tone(palette.on_accent)),
+            );
         button = button.child(badge.absolute(28.0, 5.0));
     }
     button
@@ -257,34 +367,78 @@ fn shortcut(screen: Screen) -> &'static str {
 /// The "Settings and more" menu, as GPUI's `settings_more_menu`. Keyboard shortcuts is kept from
 /// the Teams web client, which has it; GPUI leaves it out.
 pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
-    if !s.nav.settings_more { return None; }
+    if !s.nav.settings_more {
+        return None;
+    }
     let palette = active_palette();
     let zoom = s.appearance.zoom;
-    let mut menu = col().key("settings-more-menu").w(220.0).padding(6.0).gap(4.0).radius(8.0)
-        .fill(tone(palette.popup)).border(1.0, tone(palette.border))
+    let mut menu = col()
+        .key("settings-more-menu")
+        .w(220.0)
+        .padding(6.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(tone(palette.popup))
+        .border(1.0, tone(palette.border))
         .anchored("title-more", Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut UiState<A>| s.nav.settings_more = false)
-        .child(settings_item::<A>("settings-more-settings", "Settings", Section::General))
+        .child(settings_item::<A>(
+            "settings-more-settings",
+            "Settings",
+            Section::General,
+        ))
         .child(el().w_full().h(1.0).fill(tone(palette.border)))
-        .child(settings_item::<A>("settings-more-chats", "Chat list", Section::Chats))
-        .child(settings_item::<A>("settings-more-translation", "Translation", Section::General))
-        .child(settings_item::<A>("settings-more-notifications", "Notification settings", Section::Notifications));
+        .child(settings_item::<A>(
+            "settings-more-chats",
+            "Chat list",
+            Section::Chats,
+        ))
+        .child(settings_item::<A>(
+            "settings-more-translation",
+            "Translation",
+            Section::General,
+        ))
+        .child(settings_item::<A>(
+            "settings-more-notifications",
+            "Notification settings",
+            Section::Notifications,
+        ));
     if !s.read_only {
-        menu = menu.child(crate::controls::menu_item::<A>("settings-more-test-call", "Make a test call", None, false, |s: &mut UiState<A>| {
-            s.nav.settings_more = false;
-            // `start` ignores a second call, so show the running one instead, as GPUI does.
-            if s.calls.state.as_ref().is_some_and(calling::CallState::is_active) {
-                if let Some(window) = &s.call_window { window.open(); }
-            } else {
-                s.actions.start_test_call();
-            }
-        }));
+        menu = menu.child(crate::controls::menu_item::<A>(
+            "settings-more-test-call",
+            "Make a test call",
+            None,
+            false,
+            |s: &mut UiState<A>| {
+                s.nav.settings_more = false;
+                // `start` ignores a second call, so show the running one instead, as GPUI does.
+                if s.calls
+                    .state
+                    .as_ref()
+                    .is_some_and(calling::CallState::is_active)
+                {
+                    if let Some(window) = &s.call_window {
+                        window.open();
+                    }
+                } else {
+                    s.actions.start_test_call();
+                }
+            },
+        ));
     }
-    Some(menu.child(crate::controls::menu_item::<A>("settings-more-shortcuts", "Keyboard shortcuts", None, false, |s: &mut UiState<A>| {
-            s.nav.settings_more = false;
-            s.nav.shortcuts_open = true;
-        }))
-        .child(zoom_row::<A>(zoom)))
+    Some(
+        menu.child(crate::controls::menu_item::<A>(
+            "settings-more-shortcuts",
+            "Keyboard shortcuts",
+            None,
+            false,
+            |s: &mut UiState<A>| {
+                s.nav.settings_more = false;
+                s.nav.shortcuts_open = true;
+            },
+        ))
+        .child(zoom_row::<A>(zoom)),
+    )
 }
 
 /// A row that opens the settings screen at `section`, closing the menu.
@@ -300,20 +454,69 @@ fn settings_item<A: Actions + 'static>(key: &str, label: &str, section: Section)
 /// Reset is only offered while zoomed.
 fn zoom_row<A: Actions + 'static>(zoom: f32) -> El {
     let zoomed = app_backend::appearance::zoom_percent(zoom) != 100;
-    row().key("window-zoom").w_full().px(10.0).gap(8.0).center_y().justify_between()
-        .child(text("Zoom").font(ts(13.0, 400.0)).color(tone(active_palette().foreground)))
-        .child(row().gap(2.0).center_y()
-            .child(zoom_button::<A>("window-zoom-out", "\u{2212}", "Zoom out", true, |s| crate::shortcuts::zoom(s, -1)))
-            .child(text(zoom_level(zoom)).key("window-zoom-level").font(ts(13.0, 400.0)).color(tone(active_palette().text_muted)))
-            .child(zoom_button::<A>("window-zoom-in", "+", "Zoom in", true, |s| crate::shortcuts::zoom(s, 1)))
-            .child(zoom_button::<A>("window-zoom-reset", "\u{21ba}", "Reset zoom", zoomed, |s| crate::shortcuts::zoom(s, 0))))
+    row()
+        .key("window-zoom")
+        .w_full()
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .child(
+            text("Zoom")
+                .font(ts(13.0, 400.0))
+                .color(tone(active_palette().foreground)),
+        )
+        .child(
+            row()
+                .gap(2.0)
+                .center_y()
+                .child(zoom_button::<A>(
+                    "window-zoom-out",
+                    "\u{2212}",
+                    "Zoom out",
+                    true,
+                    |s| crate::shortcuts::zoom(s, -1),
+                ))
+                .child(
+                    text(zoom_level(zoom))
+                        .key("window-zoom-level")
+                        .font(ts(13.0, 400.0))
+                        .color(tone(active_palette().text_muted)),
+                )
+                .child(zoom_button::<A>(
+                    "window-zoom-in",
+                    "+",
+                    "Zoom in",
+                    true,
+                    |s| crate::shortcuts::zoom(s, 1),
+                ))
+                .child(zoom_button::<A>(
+                    "window-zoom-reset",
+                    "\u{21ba}",
+                    "Reset zoom",
+                    zoomed,
+                    |s| crate::shortcuts::zoom(s, 0),
+                )),
+        )
 }
 
-fn zoom_button<A: Actions + 'static>(key: &str, glyph: &str, label: &str, enabled: bool, press: fn(&mut UiState<A>)) -> El {
-    crate::controls::button::<A>(key, glyph, crate::controls::Variant::Menu, crate::controls::Size::Md, move |s, _| press(s))
-        .label(label)
-        .opacity(if enabled { 1.0 } else { 0.4 })
-        .disabled(!enabled)
+fn zoom_button<A: Actions + 'static>(
+    key: &str,
+    glyph: &str,
+    label: &str,
+    enabled: bool,
+    press: fn(&mut UiState<A>),
+) -> El {
+    crate::controls::button::<A>(
+        key,
+        glyph,
+        crate::controls::Variant::Menu,
+        crate::controls::Size::Md,
+        move |s, _| press(s),
+    )
+    .label(label)
+    .opacity(if enabled { 1.0 } else { 0.4 })
+    .disabled(!enabled)
 }
 
 /// The zoom level in brackets, rounded to five percent as GPUI shows it.
@@ -333,7 +536,8 @@ mod tests {
 
     impl Actions for Quiet {
         fn open(&self, _conversation_id: &str) {}
-        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {}
+        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {
+        }
     }
 
     #[derive(Default)]
@@ -341,23 +545,41 @@ mod tests {
 
     impl Actions for Dialer {
         fn open(&self, _conversation_id: &str) {}
-        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {}
-        fn start_test_call(&self) { self.0.set(self.0.get() + 1); }
+        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {
+        }
+        fn start_test_call(&self) {
+            self.0.set(self.0.get() + 1);
+        }
     }
 
     #[test]
     fn the_test_call_row_dials_only_without_a_running_call() {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Dialer::default()), crate::ui::view::<Dialer>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Dialer::default()),
+            crate::ui::view::<Dialer>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
         for state in [None, Some(calling::CallState::Connecting)] {
-            rt.update(move |s, _| { s.calls.state = state; s.nav.settings_more = true; });
+            rt.update(move |s, _| {
+                s.calls.state = state;
+                s.nav.settings_more = true;
+            });
             rt.frame(1.0 / 60.0);
             let (x, y) = rt.find("settings-more-test-call").expect("test call row");
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(1.0 / 60.0);
-            assert_eq!(rt.state.actions.0.get(), 1, "one dial, none over the running call");
+            assert_eq!(
+                rt.state.actions.0.get(),
+                1,
+                "one dial, none over the running call"
+            );
         }
     }
 
@@ -365,30 +587,70 @@ mod tests {
     fn rail_lists_the_screens_in_order_and_counts_unread_chats_on_chat() {
         let items = rail_items(2, 3, 4, 1);
         let labels: Vec<_> = items.iter().map(|item| item.label).collect();
-        assert_eq!(labels, ["Activity", "Chat", "Teams", "Calendar", "Calls", "Agents"]);
+        assert_eq!(
+            labels,
+            ["Activity", "Chat", "Teams", "Calendar", "Calls", "Agents"]
+        );
         assert_eq!(items[1].badge, 3);
-        assert_eq!(items.iter().map(|item| item.badge).collect::<Vec<_>>(), [2, 3, 4, 0, 0, 1]);
-        assert!(items.iter().filter(|item| item.dot).map(|item| item.label).eq(["Teams"]), "only Teams shows a dot");
+        assert_eq!(
+            items.iter().map(|item| item.badge).collect::<Vec<_>>(),
+            [2, 3, 4, 0, 0, 1]
+        );
+        assert!(
+            items
+                .iter()
+                .filter(|item| item.dot)
+                .map(|item| item.label)
+                .eq(["Teams"]),
+            "only Teams shows a dot"
+        );
     }
 
     #[test]
     fn rail_items_use_the_control_radius() {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Quiet), crate::ui::view::<Quiet>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Quiet),
+            crate::ui::view::<Quiet>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
-        let nav = rt.elements().into_iter()
+        let nav = rt
+            .elements()
+            .into_iter()
             .find(|element| element.key.as_deref() == Some("nav-Chat"))
             .expect("chat rail item");
-        assert!((nav.radius - 10.0).abs() < 0.01, "nav item radius 10 as in GPUI");
+        assert!(
+            (nav.radius - 10.0).abs() < 0.01,
+            "nav item radius 10 as in GPUI"
+        );
     }
 
     #[test]
     fn title_bar_back_button_follows_the_rail() {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Quiet), crate::ui::view::<Quiet>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Quiet),
+            crate::ui::view::<Quiet>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
         // A disabled button drops out of the tab order.
-        let disabled = |rt: &Runtime<UiState<Quiet>>, key: &str| !rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("title bar button").focusable;
+        let disabled = |rt: &Runtime<UiState<Quiet>>, key: &str| {
+            !rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .expect("title bar button")
+                .focusable
+        };
         assert!(disabled(&rt, "history-back"), "nothing to go back to yet");
         let (x, y) = rt.find("nav-Teams").expect("teams rail item");
         rt.pointer_down(x, y);
@@ -411,8 +673,16 @@ mod tests {
     }
 
     fn menu_runtime() -> Runtime<UiState<Quiet>> {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Quiet), crate::ui::view::<Quiet>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Quiet),
+            crate::ui::view::<Quiet>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.update(|s, _| s.nav.settings_more = true);
         rt.frame(0.0);
         rt
@@ -429,7 +699,12 @@ mod tests {
         if let Some(name) = node.get("name").and_then(|v| v.as_str()) {
             out.push(name.to_owned());
         }
-        for child in node.get("children").and_then(|c| c.as_array()).into_iter().flatten() {
+        for child in node
+            .get("children")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten()
+        {
             a11y_names(child, out);
         }
     }
@@ -452,8 +727,16 @@ mod tests {
             assert!(row.label.is_some(), "{key} has no accessible name");
             assert!(row.focusable, "{key} is not keyboard reachable");
             assert_eq!(row.fill.a, 0.0, "{key} is filled at rest");
-            assert!((row.rect[3] - 32.0).abs() < 0.5, "{key} height {}", row.rect[3]);
-            assert!((row.radius - 6.0).abs() < 0.5, "{key} radius {}", row.radius);
+            assert!(
+                (row.rect[3] - 32.0).abs() < 0.5,
+                "{key} height {}",
+                row.rect[3]
+            );
+            assert!(
+                (row.radius - 6.0).abs() < 0.5,
+                "{key} radius {}",
+                row.radius
+            );
         }
     }
 
@@ -461,17 +744,30 @@ mod tests {
     fn zoom_rows_name_their_actions_instead_of_bare_glyphs() {
         let rt = menu_runtime();
         let elements = rt.elements();
-        for (key, label) in [("window-zoom-out", "Zoom out"), ("window-zoom-in", "Zoom in"), ("window-zoom-reset", "Reset zoom")] {
+        for (key, label) in [
+            ("window-zoom-out", "Zoom out"),
+            ("window-zoom-in", "Zoom in"),
+            ("window-zoom-reset", "Reset zoom"),
+        ] {
             let e = by_key(&elements, key);
             assert_eq!(e.role, "button", "{key}");
             assert_eq!(e.label.as_deref(), Some(label), "{key}");
         }
         assert!(by_key(&elements, "window-zoom-out").focusable);
-        assert!(!by_key(&elements, "window-zoom-reset").focusable, "reset is offered only while zoomed");
+        assert!(
+            !by_key(&elements, "window-zoom-reset").focusable,
+            "reset is offered only while zoomed"
+        );
         let mut names = Vec::new();
         a11y_names(&rt.accessibility_json(), &mut names);
-        assert!(names.iter().any(|name| name == "Zoom out"), "a11y names: {names:?}");
-        assert!(names.iter().any(|name| name == "Zoom in"), "a11y names: {names:?}");
+        assert!(
+            names.iter().any(|name| name == "Zoom out"),
+            "a11y names: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "Zoom in"),
+            "a11y names: {names:?}"
+        );
     }
 
     #[test]
@@ -521,19 +817,32 @@ mod tests {
 
     #[test]
     fn clicking_a_rail_item_opens_its_screen() {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Quiet), crate::ui::view::<Quiet>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Quiet),
+            crate::ui::view::<Quiet>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
         assert_eq!(rt.state.screens.screen, Screen::Chat);
         // Settings left the rail; the title bar's more menu is the way in.
         rt.update(|s, _| s.nav.settings_more = true);
         rt.frame(1.0 / 60.0);
-        let (x, y) = rt.find("settings-more-settings").expect("settings menu item");
+        let (x, y) = rt
+            .find("settings-more-settings")
+            .expect("settings menu item");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.screens.screen, Screen::Settings);
-        for (label, screen, content) in [("Teams", Screen::Teams, "teams"), ("Agents", Screen::Agents, "agent-prompt")] {
+        for (label, screen, content) in [
+            ("Teams", Screen::Teams, "teams"),
+            ("Agents", Screen::Agents, "agent-prompt"),
+        ] {
             let (x, y) = rt.find(&format!("nav-{label}")).expect("rail item");
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);

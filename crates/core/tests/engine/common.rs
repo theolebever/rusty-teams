@@ -17,6 +17,8 @@ use teams_core::{
 pub(crate) const ME: &str = "user-me";
 pub(crate) const CHAT: &str = "19:chat@thread.v2";
 pub(crate) const CHANNEL: &str = "19:channel@thread.tacv2";
+/// The fake's older-page link of a chat: the messages that arrived before the time after it.
+pub(crate) const CHAT_LINK_PREFIX: &str = "chat-before:";
 pub(crate) fn base() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 6, 8, 0, 0).unwrap()
 }
@@ -71,6 +73,8 @@ pub(crate) fn translated(messages: &[chatsvc::TranslateRequest]) -> Vec<chatsvc:
         .collect()
 }
 pub(crate) type ScheduledCall = (String, String, DateTime<Utc>, String);
+/// A chat picture as sent: chat id, JPEG.
+pub(crate) type SentPicture = (String, Vec<u8>);
 #[derive(Default)]
 pub(crate) struct Fake {
     pub(crate) chats: Mutex<Vec<Chat>>,
@@ -83,13 +87,31 @@ pub(crate) struct Fake {
     pub(crate) failing_team: Mutex<Option<String>>,
     pub(crate) failing_cards: Mutex<bool>,
     pub(crate) chat_calls: Mutex<usize>,
+    pub(crate) chat_messages_fail: Mutex<bool>,
+    /// An older-page link the service answers once with HTTP 404, as for an expired link.
+    pub(crate) expired_chat_link: Mutex<Option<String>>,
+    /// Every older-page link is refused: with this HTTP status, or with 0 as a link the client
+    /// no longer follows (`Error::StaleOlderLink`).
+    pub(crate) refused_chat_links: Mutex<Option<u16>>,
+    /// The older-page link of every chat page read, `None` for the newest page.
+    pub(crate) chat_links: Mutex<Vec<Option<String>>>,
+    /// Chat pages answered in turn before the pages cut from `chat_messages`.
+    pub(crate) chat_pages: Mutex<std::collections::VecDeque<RemotePage>>,
+    pub(crate) channel_link_repeats: Mutex<bool>,
     pub(crate) chat_page_calls: Mutex<usize>,
     pub(crate) team_calls: Mutex<usize>,
     pub(crate) team_threads: Mutex<Vec<String>>,
     pub(crate) calls: Mutex<Vec<String>>,
     pub(crate) delta_items: Mutex<Vec<Message>>,
     pub(crate) thread_replies: Mutex<Vec<Message>>,
+    /// Reading the replies of this root fails with this status.
+    pub(crate) failing_replies: Mutex<Option<(String, u16)>>,
     pub(crate) delta_fails: Mutex<bool>,
+    pub(crate) channel_delta_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// While set, a delta read from a link links on to this page and never completes.
+    pub(crate) delta_next: Mutex<Option<String>>,
+    /// When a chat message or channel post was sent, instead of the fixed time.
+    pub(crate) sent_at: Mutex<Option<DateTime<Utc>>>,
     pub(crate) photos: Mutex<HashMap<String, Vec<u8>>>,
     pub(crate) photo_requests: Mutex<Vec<Vec<String>>>,
     pub(crate) presence_answers: Mutex<Vec<Presence>>,
@@ -98,6 +120,7 @@ pub(crate) struct Fake {
     pub(crate) external_requests: Mutex<Vec<String>>,
     pub(crate) mentions_sent: Mutex<Vec<Vec<OutgoingMention>>>,
     pub(crate) extras_sent: Mutex<Vec<MessageExtras>>,
+    pub(crate) subjects_sent: Mutex<Vec<Option<String>>>,
     pub(crate) chatsvc_posts: Mutex<Vec<(String, String, String, serde_json::Value)>>,
     pub(crate) folder_requests: Mutex<usize>,
     pub(crate) directory_users: Mutex<Vec<User>>,
@@ -106,17 +129,21 @@ pub(crate) struct Fake {
     pub(crate) thread_activities: Mutex<Vec<chatsvc::ThreadActivity>>,
     pub(crate) apps: Mutex<Vec<chatsvc::ChatApp>>,
     pub(crate) app_calls: Mutex<usize>,
+    pub(crate) user_apps: Mutex<Vec<chatsvc::ChatApp>>,
+    pub(crate) user_app_calls: Mutex<usize>,
+    pub(crate) bot_profiles: Mutex<Vec<chatsvc::BotProfile>>,
     pub(crate) invokes: Mutex<Vec<chatsvc::InvokeRequest>>,
     pub(crate) invoke_answer: Mutex<Option<chatsvc::InvokeResponse>>,
     pub(crate) muted_states: Mutex<Vec<(String, bool)>>,
     pub(crate) hidden_states: Mutex<Vec<(String, bool)>>,
     pub(crate) read_states: Mutex<Vec<(String, chatsvc::ReadHorizon)>>,
-    pub(crate) chat_pictures: Mutex<Vec<(String, String)>>,
     pub(crate) notes_placeholder: Mutex<bool>,
     pub(crate) chats_fail: Mutex<bool>,
     pub(crate) muted_fails: Mutex<bool>,
     pub(crate) link_pages: Mutex<Vec<chatsvc::MessageLinks>>,
     pub(crate) link_page_calls: Mutex<Vec<String>>,
+    pub(crate) link_page_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub(crate) emotion_page_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub(crate) links_put: Mutex<Vec<(String, String)>>,
     pub(crate) link_info_calls: Mutex<usize>,
     pub(crate) translate_calls: Mutex<Vec<String>>,
@@ -127,10 +154,11 @@ pub(crate) struct Fake {
     pub(crate) window_answer: Mutex<Option<chatsvc::MessageWindow>>,
     pub(crate) window_requests: Mutex<Vec<(String, chatsvc::WindowDirection)>>,
     pub(crate) search_identities: Mutex<Vec<substrate_search::SearchIdentity>>,
-    pub(crate) member_requests: Mutex<Vec<String>>,
     pub(crate) omit_member_email: Mutex<bool>,
     pub(crate) activity_feed: Mutex<chatsvc::ActivitySnapshot>,
     pub(crate) app_channel_horizon_ms: Mutex<i64>,
+    pub(crate) chat_pictures: Mutex<Vec<SentPicture>>,
+    pub(crate) allow_paste_internet_image: Mutex<Option<bool>>,
 }
 impl Fake {
     pub(crate) fn set_chat_messages(&self, messages: Vec<Message>) {
@@ -141,6 +169,7 @@ pub(crate) fn page_of(items: Vec<Message>, next_link: Option<String>) -> Result<
     Ok(RemotePage {
         items,
         next_link,
+        older_unfollowed: false,
         oldest_at: None,
     })
 }
@@ -256,11 +285,7 @@ impl Remote for Handle {
         })
     }
 
-    async fn chat_members(&self, chat_id: &str) -> Result<Vec<Member>> {
-        self.member_requests
-            .lock()
-            .unwrap()
-            .push(chat_id.to_owned());
+    async fn chat_members(&self, _chat_id: &str) -> Result<Vec<Member>> {
         let ada = if *self.omit_member_email.lock().unwrap() {
             json!({"userId": "user-ada", "tenantId": "tenant-1", "displayName": "Ada Example"})
         } else {
@@ -276,6 +301,10 @@ impl Remote for Handle {
             .unwrap(),
             serde_json::from_value(ada).unwrap(),
         ])
+    }
+
+    async fn my_tenant_id(&self) -> Result<String> {
+        Ok("tenant-1".to_owned())
     }
 
     async fn joined_teams(&self) -> Result<Vec<Team>> {
@@ -299,9 +328,13 @@ impl Remote for Handle {
     async fn chat_messages(
         &self,
         _chat_id: &str,
-        before: Option<DateTime<Utc>>,
+        older_link: Option<&str>,
         top: usize,
     ) -> Result<RemotePage> {
+        self.chat_links
+            .lock()
+            .unwrap()
+            .push(older_link.map(str::to_owned));
         let calls = {
             let mut calls = self.chat_calls.lock().unwrap();
             *calls += 1;
@@ -316,6 +349,44 @@ impl Remote for Handle {
             self.chat_messages.lock().unwrap().push(message);
         }
         drop(lagging);
+        if *self.chat_messages_fail.lock().unwrap() {
+            return Err(Error::Unsupported("forced failure"));
+        }
+        if older_link.is_some()
+            && let Some(status) = *self.refused_chat_links.lock().unwrap()
+        {
+            return Err(match status {
+                0 => Error::StaleOlderLink,
+                status => Error::Graph(graph::Error::Session(session::Error::api(
+                    status,
+                    "https://chatsvc.invalid/messages",
+                    json!({"errorCode": status}),
+                ))),
+            });
+        }
+        {
+            let mut expired = self.expired_chat_link.lock().unwrap();
+            if older_link.is_some() && expired.as_deref() == older_link {
+                *expired = None;
+                return Err(Error::Graph(graph::Error::Session(session::Error::api(
+                    404,
+                    "https://chatsvc.invalid/messages",
+                    json!({"errorCode": 404}),
+                ))));
+            }
+        }
+        if let Some(page) = self.chat_pages.lock().unwrap().pop_front() {
+            return Ok(page);
+        }
+        // Canned pages above may carry any link; the generated ones carry a time.
+        let before = older_link.map(|link| {
+            let time = link
+                .strip_prefix(CHAT_LINK_PREFIX)
+                .expect("a chat page link");
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .with_timezone(&Utc)
+        });
         let mut matching: Vec<Message> = self
             .chat_messages
             .lock()
@@ -329,10 +400,12 @@ impl Remote for Handle {
         matching.sort_by_key(|message| std::cmp::Reverse(message.created_date_time));
         let has_more = matching.len() > top;
         matching.truncate(top);
-        page_of(
-            matching,
-            has_more.then(|| "https://graph.microsoft.com/v1.0/next".to_owned()),
-        )
+        let next_link = matching
+            .last()
+            .and_then(|oldest| oldest.created_date_time)
+            .filter(|_| has_more)
+            .map(|oldest| format!("{CHAT_LINK_PREFIX}{}", oldest.to_rfc3339()));
+        page_of(matching, next_link)
     }
 
     async fn chat_message_window(
@@ -392,6 +465,9 @@ impl Remote for Handle {
     async fn channel_messages_at(&self, next_link: &str) -> Result<RemotePage> {
         let index: usize = next_link.trim_start_matches("page:").parse().unwrap();
         let pages = self.channel_pages.lock().unwrap();
+        if *self.channel_link_repeats.lock().unwrap() {
+            return page_of(pages[index].clone(), Some(next_link.to_owned()));
+        }
         page_of(
             pages[index].clone(),
             (pages.len() > index + 1).then(|| format!("page:{}", index + 1)),
@@ -442,11 +518,28 @@ impl Remote for Handle {
         modified_after: Option<DateTime<Utc>>,
     ) -> Result<DeltaPage> {
         self.record(format!("channel_delta since={}", modified_after.is_some()));
+        let gate = self.channel_delta_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         if *self.delta_fails.lock().unwrap() {
             return unsupported();
         }
         Ok(DeltaPage {
-            items: self.delta_items.lock().unwrap().clone(),
+            items: self
+                .delta_items
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|message| {
+                    // Match the Graph filter when a fixture supplies lastModifiedDateTime.
+                    match (message.last_modified_date_time, modified_after) {
+                        (Some(changed), Some(since)) => changed > since,
+                        _ => true,
+                    }
+                })
+                .cloned()
+                .collect(),
             next_link: None,
             delta_link: Some("delta:1".to_owned()),
         })
@@ -457,10 +550,11 @@ impl Remote for Handle {
         if *self.delta_fails.lock().unwrap() {
             return unsupported();
         }
+        let next_link = self.delta_next.lock().unwrap().clone();
         Ok(DeltaPage {
             items: std::mem::take(&mut *self.delta_items.lock().unwrap()),
-            next_link: None,
-            delta_link: Some("delta:2".to_owned()),
+            delta_link: next_link.is_none().then(|| "delta:2".to_owned()),
+            next_link,
         })
     }
 
@@ -471,9 +565,17 @@ impl Remote for Handle {
         root_ids: &[String],
     ) -> Result<Vec<Result<Vec<Message>>>> {
         let replies = self.thread_replies.lock().unwrap().clone();
+        let failing = self.failing_replies.lock().unwrap().clone();
         Ok(root_ids
             .iter()
             .map(|root_id| {
+                if let Some((_, status)) = failing.as_ref().filter(|(id, _)| id == root_id) {
+                    return Err(Error::Graph(graph::Error::Session(session::Error::api(
+                        *status,
+                        root_id,
+                        json!({}),
+                    ))));
+                }
                 Ok(replies
                     .iter()
                     .filter(|reply| reply.reply_to_id.as_deref() == Some(root_id.as_str()))
@@ -495,7 +597,11 @@ impl Remote for Handle {
         self.record(format!("post subject={subject:?}"));
         self.mentions_sent.lock().unwrap().push(mentions.to_vec());
         self.extras_sent.lock().unwrap().push(extras.clone());
-        Ok(message(9001, 501, html))
+        let mut sent = message(9001, 501, html);
+        if let Some(sent_at) = *self.sent_at.lock().unwrap() {
+            sent.created_date_time = Some(sent_at);
+        }
+        Ok(sent)
     }
 
     async fn reply_to_channel_message(
@@ -528,7 +634,11 @@ impl Remote for Handle {
             display_name.to_owned(),
             properties.clone(),
         ));
-        Ok("1727203440000".to_owned())
+        let sent_at = *self.sent_at.lock().unwrap();
+        Ok(sent_at.map_or_else(
+            || "1727203440000".to_owned(),
+            |sent_at| sent_at.timestamp_millis().to_string(),
+        ))
     }
 
     async fn upload_ams_image(
@@ -563,6 +673,18 @@ impl Remote for Handle {
             return Err(teams_core::Error::Folders("cards refused".to_owned()));
         }
         Ok(())
+    }
+
+    async fn set_chat_picture(&self, chat_id: &str, jpeg: &[u8]) -> Result<String> {
+        self.record(format!("chat picture {chat_id}"));
+        self.chat_pictures
+            .lock()
+            .unwrap()
+            .push((chat_id.to_owned(), jpeg.to_vec()));
+        Ok(
+            "https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-picture/views/avatar_fullsize"
+                .to_owned(),
+        )
     }
 
     async fn remove_chat_member(&self, chat_id: &str, user_id: &str) -> Result<()> {
@@ -616,12 +738,6 @@ impl Remote for Handle {
                     picture: None,
                 }),
         );
-        let pictures = self.chat_pictures.lock().unwrap().clone();
-        states.extend(pictures.into_iter().map(|(id, url)| chatsvc::ConversationState {
-            id,
-            picture: Some(url),
-            ..chatsvc::ConversationState::default()
-        }));
         let read = self.read_states.lock().unwrap().clone();
         states.extend(
             read.into_iter()
@@ -709,8 +825,13 @@ impl Remote for Handle {
         html: &str,
         mentions: &[OutgoingMention],
         extras: &MessageExtras,
+        subject: Option<&str>,
     ) -> Result<()> {
         self.record(format!("edit {} {html}", describe(target)));
+        self.subjects_sent
+            .lock()
+            .unwrap()
+            .push(subject.map(str::to_owned));
         self.mentions_sent.lock().unwrap().push(mentions.to_vec());
         self.extras_sent.lock().unwrap().push(extras.clone());
         Ok(())
@@ -852,6 +973,19 @@ impl Remote for Handle {
         if url.contains("broken") {
             return unsupported();
         }
+        if url.ends_with("/views/avatar_fullsize") {
+            let mut bytes = Vec::new();
+            image::RgbImage::new(4, 4)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            return Ok(Photo {
+                bytes,
+                content_type: "image/png".to_owned(),
+            });
+        }
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.extend([
             0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 40, 0, 0, 0, 20,
@@ -860,6 +994,14 @@ impl Remote for Handle {
             bytes,
             content_type: String::new(),
         })
+    }
+
+    async fn allow_paste_internet_image(&self) -> Result<bool> {
+        Ok(self
+            .allow_paste_internet_image
+            .lock()
+            .unwrap()
+            .unwrap_or(true))
     }
 
     async fn user_photos(&self, user_ids: &[String]) -> Result<Vec<Result<Option<Photo>>>> {
@@ -1004,6 +1146,15 @@ impl Remote for Handle {
         Ok(self.apps.lock().unwrap().clone())
     }
 
+    async fn user_apps(&self) -> Result<Vec<chatsvc::ChatApp>> {
+        *self.user_app_calls.lock().unwrap() += 1;
+        Ok(self.user_apps.lock().unwrap().clone())
+    }
+
+    async fn bot_profiles(&self, _bot_ids: &[String]) -> Result<Vec<chatsvc::BotProfile>> {
+        Ok(self.bot_profiles.lock().unwrap().clone())
+    }
+
     async fn create_scheduled(
         &self,
         inner_thread_id: &str,
@@ -1046,7 +1197,25 @@ impl Remote for Handle {
             .lock()
             .unwrap()
             .push(conversation.conversation_id());
+        let gate = self.link_page_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         Ok(self.link_pages.lock().unwrap().clone())
+    }
+
+    async fn message_emotions(
+        &self,
+        _conversation: &chatsvc::ConversationRef,
+        _newest_message_id: &str,
+        _page_size: usize,
+    ) -> Result<Vec<chatsvc::MessageEmotions>> {
+        let gate = self.emotion_page_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            self.record("message_emotions".to_owned());
+            gate.acquire().await.unwrap().forget();
+        }
+        unsupported()
     }
 
     async fn set_message_links(&self, target: &MessageTarget, links_json: &str) -> Result<()> {

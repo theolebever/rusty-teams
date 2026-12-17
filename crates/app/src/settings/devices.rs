@@ -2,30 +2,40 @@ use std::time::{Duration, Instant};
 
 use calling::camera::{DEFAULT_CAMERA_LABEL, list_cameras};
 use calling::devices::{DeviceLists, list_devices, shared_factory};
-use calling::{
-    CameraEffects, DeviceChoice, DeviceEntry, MicSettings, NoiseSuppression, camera_entries,
-};
+use calling::{CameraEffects, DeviceChoice, DeviceEntry, MicSettings, camera_entries};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::rows::{Choice, caption, control_row, row, select, text_button, toggle_row};
+use super::rows::{
+    Choice, SELECT_WIDTH, caption, control_row, locked_toggle_row, menu_select, row, select,
+    text_button, toggle_row,
+};
 use crate::app_state::AppState;
-use crate::call::{BackgroundPick, CameraPreview, preview_backgrounds};
+use crate::call::CameraPreview;
+use crate::i18n::{tr, tr_with};
 use crate::theme;
+use crate::views::call_extras::{CameraMenu, background_items};
 use crate::views::prejoin_view::demo_devices;
 
 const FPS_TICK: Duration = Duration::from_millis(500);
 const PREVIEW_WIDTH: f32 = 288.;
 const PREVIEW_HEIGHT: f32 = 162.;
 const PREVIEW_RADIUS: f32 = 10.;
-const SOFT_FOCUS_LEVELS: [(&str, u8); 3] = [("Low", 25), ("Medium", 50), ("High", 75)];
-const CAMERA_IN_USE: &str = "Camera is in use by the call";
-const DEFAULT_DEVICE_LABEL: &str = "Default device";
+const SOFT_FOCUS_LEVELS: [(&str, &str, u8); 3] = [
+    ("soft-focus-low", "settings.devices.soft_focus_low", 25),
+    (
+        "soft-focus-medium",
+        "settings.devices.soft_focus_medium",
+        50,
+    ),
+    ("soft-focus-high", "settings.devices.soft_focus_high", 75),
+];
+const DISABLED_OPACITY: f32 = 0.4;
 
 struct Effect {
     id: &'static str,
-    title: &'static str,
+    title_key: &'static str,
     read: fn(&CameraEffects) -> bool,
     flip: fn(&mut CameraEffects),
 }
@@ -33,25 +43,25 @@ struct Effect {
 const EFFECTS: [Effect; 4] = [
     Effect {
         id: "effect-mirror",
-        title: "Mirror my video",
+        title_key: "calls.chrome.mirror_video",
         read: |effects| effects.mirror,
         flip: |effects| effects.mirror = !effects.mirror,
     },
     Effect {
         id: "effect-framing",
-        title: "Auto framing",
+        title_key: "settings.devices.auto_framing",
         read: |effects| effects.auto_framing,
         flip: |effects| effects.auto_framing = !effects.auto_framing,
     },
     Effect {
         id: "effect-brightness",
-        title: "Adjust brightness",
+        title_key: "calls.chrome.adjust_brightness",
         read: |effects| effects.adjust_brightness,
         flip: |effects| effects.adjust_brightness = !effects.adjust_brightness,
     },
     Effect {
         id: "effect-soft-focus",
-        title: "Soft focus",
+        title_key: "calls.chrome.soft_focus",
         read: |effects| effects.soft_focus,
         flip: |effects| effects.soft_focus = !effects.soft_focus,
     },
@@ -74,7 +84,6 @@ pub struct DevicesView {
     cameras: Vec<DeviceEntry>,
     audio_devices: DeviceLists,
     camera: DeviceChoice,
-    background: BackgroundPick,
     preview_blocked: bool,
     _app_subscription: Subscription,
     _release: Subscription,
@@ -82,7 +91,10 @@ pub struct DevicesView {
 
 impl DevicesView {
     pub fn new(app: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let app_subscription = cx.observe(&app, |view, _, cx| view.sync_preview_block(cx));
+        let app_subscription = cx.observe(&app, |view, _, cx| {
+            view.sync_preview_block(cx);
+            view.sync_background(cx);
+        });
         let release = cx.on_release(|view, cx| {
             view.preview.stop();
             crate::views::video_texture::release(cx);
@@ -93,13 +105,6 @@ impl DevicesView {
         let camera = state.call_camera.clone();
         preview.set_effects(state.call_effects);
         let preview_blocked = camera_in_call(state);
-        let background = Some(state.call_background.clone())
-            .filter(|pick| {
-                preview_backgrounds(&state.call_backgrounds)
-                    .iter()
-                    .any(|(known, _)| known == pick)
-            })
-            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             while updates.recv().await.is_some() {
                 if this.update(cx, |view, cx| view.take_frames(cx)).is_err() {
@@ -131,13 +136,14 @@ impl DevicesView {
                 DeviceLists::default()
             },
             camera,
-            background,
             preview_blocked,
             _app_subscription: app_subscription,
             _release: release,
         };
         view.load_devices(demo, cx);
-        view.apply_background(cx);
+        view.sync_background(cx);
+        let app = view.app.clone();
+        cx.defer(move |cx| app.update(cx, |state, cx| state.prepare_preview_backgrounds(cx)));
         view.start_preview(cx);
         view
     }
@@ -158,6 +164,12 @@ impl DevicesView {
                 })
                 .await;
             this.update(cx, |view, cx| {
+                if let Some(camera) = view
+                    .app
+                    .update(cx, |state, _| state.adopt_camera_list(&cameras))
+                {
+                    view.camera = camera;
+                }
                 view.cameras = camera_entries(&cameras);
                 if let Some(audio_devices) = audio_devices {
                     view.audio_devices = audio_devices;
@@ -203,18 +215,14 @@ impl DevicesView {
         cx.notify();
     }
 
-    fn select_background(&mut self, pick: BackgroundPick, cx: &mut Context<Self>) {
-        self.background = pick.clone();
-        self.app
-            .update(cx, |state, cx| state.set_call_background(pick, cx));
-        self.apply_background(cx);
-        cx.notify();
-    }
-
-    fn apply_background(&self, cx: &App) {
+    /// The menu sets the app's background, as in a call; the preview follows it.
+    fn sync_background(&mut self, cx: &mut Context<Self>) {
         let state = self.app.read(cx);
-        if let Some(choice) = state.call_backgrounds.choice_for(&self.background) {
-            self.preview.set_background(choice);
+        if self
+            .preview
+            .sync_background(&state.call_backgrounds, &state.call_background)
+        {
+            cx.notify();
         }
     }
 
@@ -233,14 +241,20 @@ impl DevicesView {
 
     fn preview_status(&self) -> String {
         if self.preview_blocked {
-            return CAMERA_IN_USE.to_owned();
+            return tr("settings.devices.camera_in_use");
         }
         match self.preview.failure() {
-            Some(reason) => format!("Camera could not start: {reason}"),
+            Some(reason) => tr_with(
+                "calls.prejoin.camera_failed",
+                &[("detail", reason.as_str())],
+            ),
+            None if self.preview.background_failed() => {
+                tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE)
+            }
             None => self
                 .preview
                 .fps()
-                .map_or("Starting camera...".to_owned(), |fps| {
+                .map_or(tr("calls.prejoin.starting_camera"), |fps| {
                     format!("{fps:.0} fps")
                 }),
         }
@@ -276,30 +290,13 @@ impl DevicesView {
             self.audio_devices.output_entries_for(&output),
             self.audio_devices.input_entries_for(&input),
         );
-        let speaker_label = label_of(&outputs, &output, DEFAULT_DEVICE_LABEL);
-        let microphone_label = label_of(&inputs, &input, DEFAULT_DEVICE_LABEL);
-        let noise_choices = NoiseSuppression::ALL
-            .iter()
-            .map(|level| {
-                let (view, level) = (view.clone(), *level);
-                Choice::new(level.label(), level == mic.noise_suppression, move |cx| {
-                    view.update(cx, |view, cx| {
-                        view.set_mic(
-                            MicSettings {
-                                noise_suppression: level,
-                                ..mic
-                            },
-                            cx,
-                        )
-                    })
-                })
-            })
-            .collect();
+        let speaker_label = label_of(&outputs, &output, &tr("calls.prejoin.default_device"));
+        let microphone_label = label_of(&inputs, &input, &tr("calls.prejoin.default_device"));
         let music_view = view.clone();
         let call_app = self.app.clone();
         vec![
             control_row(
-                "Speaker",
+                tr("calls.prejoin.speaker"),
                 "",
                 select(
                     "settings-speaker",
@@ -310,7 +307,7 @@ impl DevicesView {
             )
             .into_any_element(),
             control_row(
-                "Microphone",
+                tr("calls.prejoin.microphone"),
                 "",
                 select(
                     "settings-microphone",
@@ -320,25 +317,12 @@ impl DevicesView {
                 ),
             )
             .into_any_element(),
-            control_row(
-                "Noise suppression",
-                if mic.music_mode {
-                    "Off while music mode is on"
-                } else {
-                    "Echo, hum and background noise"
-                },
-                select(
-                    "noise-suppression-select",
-                    mic.noise_suppression.label(),
-                    mic.music_mode,
-                    noise_choices,
-                ),
-            )
-            .into_any_element(),
+            self.auto_gain_row(mic, cx).into_any_element(),
+            self.noise_suppression_row(mic, cx).into_any_element(),
             toggle_row(
                 "music-mode-row",
-                "Music mode",
-                "Keeps echo cancellation, turns off the rest",
+                tr("calls.chrome.music_mode"),
+                tr("settings.devices.music_mode_detail"),
                 theme::text_muted(),
                 mic.music_mode,
             )
@@ -355,14 +339,72 @@ impl DevicesView {
             })
             .into_any_element(),
             control_row(
-                "Make a test call",
-                "Echo bot, checks your speaker and microphone",
-                text_button("settings-test-call", "Make a test call").on_click(move |_, _, cx| {
-                    call_app.update(cx, |state, cx| state.start_test_call(cx))
-                }),
+                tr("status_menu.test_call"),
+                tr("settings.devices.test_call_detail"),
+                text_button("settings-test-call", tr("status_menu.test_call")).on_click(
+                    move |_, _, cx| call_app.update(cx, |state, cx| state.start_test_call(cx)),
+                ),
             )
             .into_any_element(),
         ]
+    }
+
+    fn auto_gain_row(&self, mic: MicSettings, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.mic_switch_row(
+            (
+                "settings-auto-gain",
+                tr("settings.devices.auto_gain"),
+                String::new(),
+            ),
+            mic,
+            mic.auto_gain,
+            |mic| MicSettings {
+                auto_gain: !mic.auto_gain,
+                ..mic
+            },
+            cx,
+        )
+    }
+
+    fn noise_suppression_row(&self, mic: MicSettings, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.mic_switch_row(
+            (
+                "settings-noise-suppression",
+                tr("settings.devices.noise_suppression"),
+                tr("settings.devices.noise_suppression_detail"),
+            ),
+            mic,
+            mic.noise_suppression,
+            |mic| MicSettings {
+                noise_suppression: !mic.noise_suppression,
+                ..mic
+            },
+            cx,
+        )
+    }
+
+    /// A mic processing switch; music mode turns processing off, so the row is locked then.
+    fn mic_switch_row(
+        &self,
+        (id, title, detail): (&'static str, String, String),
+        mic: MicSettings,
+        on: bool,
+        flip: fn(MicSettings) -> MicSettings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if mic.music_mode {
+            return locked_toggle_row(
+                id,
+                title,
+                tr("settings.devices.off_in_music_mode"),
+                theme::text_muted(),
+                false,
+            )
+            .opacity(DISABLED_OPACITY);
+        }
+        let view = cx.entity();
+        toggle_row(id, title, detail, theme::text_muted(), on)
+            .on_click(move |_, _, cx| view.update(cx, |view, cx| view.set_mic(flip(mic), cx)))
     }
 
     fn camera_block(&self, cx: &mut Context<Self>) -> Div {
@@ -380,25 +422,17 @@ impl DevicesView {
                 )
             })
             .collect();
-        let backgrounds = preview_backgrounds(&self.app.read(cx).call_backgrounds);
-        let background_label = backgrounds
-            .iter()
-            .find(|(pick, _)| *pick == self.background)
-            .map_or("None".to_owned(), |(_, label)| label.clone());
-        let background_choices = backgrounds
-            .into_iter()
-            .map(|(pick, label)| {
-                let view = view.clone();
-                let checked = pick == self.background;
-                Choice::new(label, checked, move |cx| {
-                    view.update(cx, |view, cx| view.select_background(pick.clone(), cx))
-                })
-            })
-            .collect();
-        let image = self
-            .preview
-            .image(Instant::now())
-            .and_then(|picture| crate::views::video_texture::texture(crate::views::video_texture::Slot::Preview, picture));
+        let state = self.app.read(cx);
+        // The app's choice, not the one the preview shows: a picture still downloading is chosen.
+        let background_menu = CameraMenu::of(state);
+        let background_label = background_menu.label();
+        let background_app = self.app.clone();
+        let image = self.preview.image(Instant::now()).and_then(|picture| {
+            crate::views::video_texture::texture(
+                crate::views::video_texture::Slot::Preview,
+                picture,
+            )
+        });
         v_flex()
             .w_full()
             .child(
@@ -426,14 +460,17 @@ impl DevicesView {
                     .child(
                         v_flex()
                             .gap(px(12.))
-                            .child(device_label("Camera"))
+                            .child(device_label(tr("calls.prejoin.camera")))
                             .child(select("camera-select", camera_label, false, camera_choices))
-                            .child(device_label("Background"))
-                            .child(select(
+                            .child(device_label(tr("calls.prejoin.background")))
+                            .child(menu_select(
                                 "background-select",
                                 background_label,
+                                SELECT_WIDTH,
                                 false,
-                                background_choices,
+                                move |menu| {
+                                    background_items(menu, &background_app, &background_menu)
+                                },
                             )),
                     ),
             )
@@ -455,7 +492,7 @@ impl DevicesView {
                 let flip = effect.flip;
                 toggle_row(
                     effect.id,
-                    effect.title,
+                    tr(effect.title_key),
                     "",
                     theme::text_muted(),
                     (effect.read)(&effects),
@@ -477,9 +514,9 @@ impl DevicesView {
     }
 
     fn strength_row(&self, effects: CameraEffects, cx: &mut Context<Self>) -> Div {
-        let levels = SOFT_FOCUS_LEVELS.map(|(label, level)| {
+        let levels = SOFT_FOCUS_LEVELS.map(|(id, label_key, level)| {
             let view = cx.entity();
-            text_button(label, label)
+            text_button(id, tr(label_key))
                 .when(effects.soft_focus_strength == level, |button| {
                     button.bg(theme::accent()).text_color(theme::on_accent())
                 })
@@ -494,14 +531,14 @@ impl DevicesView {
                 })
         });
         control_row(
-            "Soft focus strength",
+            tr("settings.devices.soft_focus_strength"),
             "",
             h_flex().gap(px(8.)).children(levels),
         )
     }
 }
 
-fn device_label(text: &'static str) -> Div {
+fn device_label(text: String) -> Div {
     div()
         .text_size(px(12.))
         .text_color(theme::text_muted())
@@ -514,17 +551,17 @@ impl Render for DevicesView {
         let report_app = self.app.clone();
         v_flex()
             .w_full()
-            .child(caption("AUDIO DEVICES"))
+            .child(caption(tr("settings.caption.audio_devices")))
             .children(self.audio_rows(cx))
-            .child(caption("CAMERA"))
+            .child(caption(tr("settings.caption.camera")))
             .child(self.camera_block(cx))
             .children(self.effect_rows(cx))
-            .child(caption("DIAGNOSTICS"))
+            .child(caption(tr("settings.caption.diagnostics")))
             .child(
                 toggle_row(
                     "call-report-row",
-                    "Save a test report after each call",
-                    "Pseudonymized, stays on this computer",
+                    tr("settings.devices.report"),
+                    tr("settings.devices.report_detail"),
                     theme::text_muted(),
                     report_on,
                 )

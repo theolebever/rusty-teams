@@ -108,7 +108,10 @@ mod tests {
     fn a_slot_converts_once_per_picture_and_retires_the_one_it_replaces() {
         let (first, second) = (picture(), picture());
         let image = texture(Slot::Preview, &first).unwrap();
-        assert!(Arc::ptr_eq(&image, &texture(Slot::Preview, &first).unwrap()));
+        assert!(Arc::ptr_eq(
+            &image,
+            &texture(Slot::Preview, &first).unwrap()
+        ));
         let replaced = texture(Slot::Preview, &second).unwrap();
         assert!(!Arc::ptr_eq(&image, &replaced));
         TEXTURES.with_borrow(|textures| {

@@ -3,6 +3,7 @@ use std::future::Future;
 use chatsvc::HistoryShare;
 use chrono::{DateTime, Duration, Utc};
 use store::{ChannelNotifications, ChatRecord, MemberRecord};
+use teams_core::GroupPicture;
 use teams_core::roster_event::{RosterChange, RosterEvent, SharedHistory, merge_members};
 
 use crate::Host;
@@ -14,6 +15,9 @@ use crate::sidebar_model::{
 };
 
 pub const TITLE_LIMIT: usize = 40;
+const GROUP_CHAT_KIND: &str = "group";
+/// Locale key of the notice when a picture change is already on its way.
+pub const PICTURE_IN_FLIGHT: &str = "group_picture.in_flight";
 
 impl AppState {
     pub fn keeps_unread(&self, chat_id: &str) -> bool {
@@ -53,7 +57,7 @@ impl AppState {
         let revert_id = owned_id.clone();
         let restored_read_at = chat.last_read_at.unwrap_or(last_message_at);
         self.run_chat_action(
-            "Mark as unread",
+            app_base::ui_locale::tr("state.label.mark_unread"),
             async move {
                 match message_created_at {
                     Some(created_at) => engine.mark_unread_from(&owned_id, created_at).await,
@@ -87,7 +91,11 @@ impl AppState {
         let owned_id = chat_id.to_owned();
         let revert_id = owned_id.clone();
         self.run_chat_action(
-            if muted { "Mute" } else { "Unmute" },
+            if muted {
+                app_base::ui_locale::tr("state.label.mute")
+            } else {
+                app_base::ui_locale::tr("state.label.unmute")
+            },
             async move { engine.set_chat_muted(&owned_id, muted).await },
             move |state, cx| {
                 let _ = state.store.set_chat_muted(&revert_id, !muted);
@@ -123,7 +131,7 @@ impl AppState {
         let owned_id = channel_id.to_owned();
         let revert_id = owned_id.clone();
         self.run_chat_action(
-            "Change notifications",
+            app_base::ui_locale::tr("state.label.change_notifications"),
             async move {
                 engine
                     .set_channel_notifications(&owned_id, notifications)
@@ -160,14 +168,19 @@ impl AppState {
         };
         let owned_id = chat_id.to_owned();
         let undo_id = owned_id.clone();
-        let text = format!("\"{}\" hidden", truncated(&chat_title(&chat), TITLE_LIMIT));
+        let text = app_base::ui_locale::tr_with(
+            "state.chat.hidden",
+            &[("title", &truncated(&chat_title(&chat), TITLE_LIMIT))],
+        );
         self.run_chat_action(
-            "Hide",
+            app_base::ui_locale::tr("state.label.hide"),
             async move { engine.hide_chat(&owned_id).await },
             move |state, cx| state.restore_chat_locally(&chat, cx),
             move |state, cx| {
-                let undo =
-                    NoticeAction::new("Undo", move |state, cx| state.unhide_chat(&undo_id, cx));
+                let undo = NoticeAction::new(
+                    &app_base::ui_locale::tr("state.label.undo"),
+                    move |state, cx| state.unhide_chat(&undo_id, cx),
+                );
                 state.raise_notice(text, Some(undo), cx);
             },
             cx,
@@ -180,7 +193,7 @@ impl AppState {
         };
         let owned_id = chat_id.to_owned();
         self.run_chat_action(
-            "Undo",
+            app_base::ui_locale::tr("state.label.undo"),
             async move { engine.unhide_chat(&owned_id).await },
             |_, _| {},
             |_, _| {},
@@ -201,7 +214,7 @@ impl AppState {
         };
         let owned_id = chat_id.to_owned();
         self.run_chat_action(
-            "Leave chat",
+            app_base::ui_locale::tr("state.label.leave_chat"),
             async move { engine.leave_chat(&owned_id).await },
             move |state, cx| state.restore_chat_locally(&chat, cx),
             |_, _| {},
@@ -229,7 +242,7 @@ impl AppState {
         };
         let (owned_chat_id, owned_user_id) = (chat_id.to_owned(), user_id.to_owned());
         self.run_chat_action(
-            "Remove from chat",
+            app_base::ui_locale::tr("state.label.remove_from_chat"),
             async move {
                 engine
                     .remove_chat_member(&owned_chat_id, &owned_user_id)
@@ -264,7 +277,7 @@ impl AppState {
         };
         let owned_chat_id = chat_id.to_owned();
         self.run_chat_action(
-            "Add people",
+            app_base::ui_locale::tr("state.label.add_people"),
             async move {
                 engine
                     .add_chat_members(&owned_chat_id, &people, share)
@@ -334,7 +347,7 @@ impl AppState {
         };
         let owned_id = chat_id.to_owned();
         self.run_chat_action(
-            "Remove chat history",
+            app_base::ui_locale::tr("state.label.remove_history"),
             async move { engine.remove_chat_history(&owned_id).await },
             move |state, cx| state.restore_chat_locally(&chat, cx),
             |_, _| {},
@@ -374,10 +387,63 @@ impl AppState {
         };
         let owned_id = chat_id.to_owned();
         self.run_chat_action(
-            "Rename group chat",
+            app_base::ui_locale::tr("state.label.rename_group"),
             async move { engine.rename_chat(&owned_id, &topic).await },
             move |state, cx| state.restore_chat_locally(&chat, cx),
             |_, _| {},
+            cx,
+        );
+    }
+
+    /// Teams' "Change picture" on a group chat, with the picture from `teams_core::prepare_group_picture`.
+    /// The chat shows the new picture once it is set; there is no roster line for it here.
+    pub fn set_chat_picture(&mut self, chat_id: &str, picture: GroupPicture, cx: &mut dyn Host) {
+        let Some(mut chat) = self.chat_record(chat_id) else {
+            return;
+        };
+        if chat.kind != GROUP_CHAT_KIND {
+            return;
+        }
+        if self.pictures_in_flight.contains(chat_id) {
+            self.raise_notice(app_base::ui_locale::tr(PICTURE_IN_FLIGHT), None, cx);
+            return;
+        }
+        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
+            return;
+        };
+        let Some(engine) = engine_or_demo else {
+            // Demo mode keeps the picture in memory under a made-up chat service url.
+            let url = crate::demo::new_group_picture_url();
+            self.directory.set_avatar(
+                &teams_core::chat_picture_key(&url),
+                crate::data::avatar_state_from("image/jpeg", picture.jpeg, false),
+            );
+            chat.picture_url = Some(url);
+            chat.picture_known = true;
+            let _ = self.store.upsert_chats(std::slice::from_ref(&chat));
+            self.reload_sidebar(cx);
+            cx.emit(crate::app_state::AppEvent::Directory);
+            cx.notify();
+            return;
+        };
+        self.pictures_in_flight.insert(chat_id.to_owned());
+        let owned_id = chat_id.to_owned();
+        let (failed_id, done_id) = (owned_id.clone(), owned_id.clone());
+        self.run_chat_action(
+            app_base::ui_locale::tr("state.label.change_picture"),
+            async move {
+                let outcome = engine.set_chat_picture(&owned_id, picture).await;
+                if let Err(error) = &outcome {
+                    crate::diagnostics::record(format!("group picture: not set: {error}"));
+                }
+                outcome
+            },
+            move |state, _| {
+                state.pictures_in_flight.remove(&failed_id);
+            },
+            move |state, _| {
+                state.pictures_in_flight.remove(&done_id);
+            },
             cx,
         );
     }
@@ -402,7 +468,7 @@ impl AppState {
         cx: &mut dyn Host,
     ) -> Option<Option<std::sync::Arc<crate::backend::Engine>>> {
         if self.mode.read_only {
-            self.raise_notice("Read-only mode: chat not changed".to_owned(), None, cx);
+            self.raise_notice(app_base::ui_locale::tr("state.read_only.chat"), None, cx);
             return None;
         }
         match self.engine.clone() {
@@ -426,7 +492,7 @@ impl AppState {
 
     pub(crate) fn leave_removed_selection(&mut self, next: Option<String>, cx: &mut dyn Host) {
         match next {
-            Some(next_id) => self.select(Selection::Chat(next_id), cx),
+            Some(next_id) => self.select(self.list_selection(next_id), cx),
             None => {
                 self.selection = None;
                 self.keep_unread = None;
@@ -446,25 +512,36 @@ impl AppState {
         next_chat_id(&self.chat_sections(), chat_id)
     }
 
-    pub fn adjacent_chat_id(&self, step: Step) -> Option<String> {
-        let current = match &self.selection {
-            Some(Selection::Chat(chat_id)) => Some(chat_id.as_str()),
-            _ => None,
-        };
-        step_id(&visible_chat_ids(&self.chat_sections()), current, step)
+    /// A row of the chat list is a chat or a channel kept in a chat folder.
+    fn list_selection(&self, id: String) -> Selection {
+        crate::app_state::selection_for(&self.sidebar, &id).unwrap_or(Selection::Chat(id))
     }
 
-    pub fn adjacent_unread_chat_id(&self, step: Step) -> Option<String> {
-        let current = match &self.selection {
-            Some(Selection::Chat(chat_id)) => Some(chat_id.as_str()),
+    fn list_position(&self) -> Option<&str> {
+        match &self.selection {
+            Some(Selection::Chat(id) | Selection::Channel(id)) => Some(id.as_str()),
             _ => None,
-        };
-        step_unread_id(&self.chat_sections(), current, step)
+        }
+    }
+
+    pub fn adjacent_chat_selection(&self, step: Step) -> Option<Selection> {
+        step_id(
+            &visible_chat_ids(&self.chat_sections()),
+            self.list_position(),
+            step,
+        )
+        .map(|id| self.list_selection(id))
+    }
+
+    pub fn adjacent_unread_chat_selection(&self, step: Step) -> Option<Selection> {
+        step_unread_id(&self.chat_sections(), self.list_position(), step)
+            .map(|id| self.list_selection(id))
     }
 
     fn chat_sections(&self) -> Vec<Section> {
         let input = SectionInput {
             chats: &self.sidebar.chats,
+            teams: &self.sidebar.teams,
             directory: &self.directory,
             collapsed: &self.collapsed,
             expanded_lists: &self.expanded_lists,
@@ -477,28 +554,102 @@ impl AppState {
 
     pub fn run_chat_action(
         &mut self,
-        label: &'static str,
+        label: impl Into<String>,
         call: impl Future<Output = teams_core::Result<()>> + Send + 'static,
         revert: impl FnOnce(&mut Self, &mut dyn Host) + 'static,
         on_success: impl FnOnce(&mut Self, &mut dyn Host) + 'static,
         cx: &mut dyn Host,
     ) {
+        let label = label.into();
         let receiver = crate::runtime::spawn(call);
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
             let failure = match receiver.await {
                 Ok(Ok(())) => None,
                 Ok(Err(error)) => Some(short_error(&error)),
-                Err(_) => Some("cancelled".to_owned()),
+                Err(_) => Some(app_base::ui_locale::tr("state.cancelled")),
             };
             this.update(move |state, cx| match failure {
                 None => on_success(state, cx),
                 Some(reason) => {
                     revert(state, cx);
-                    state.raise_notice(format!("{label} failed: {reason}"), None, cx);
+                    state.raise_notice(
+                        app_base::ui_locale::tr_with(
+                            "state.action_failed",
+                            &[("label", &label), ("reason", &reason)],
+                        ),
+                        None,
+                        cx,
+                    );
                 }
             })
             .await;
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext, TestAppContext};
+    use store::{ChatRecord, Store};
+
+    use crate::app_state::{AppState, Mode};
+    use crate::data::AvatarState;
+
+    fn chat(id: &str, kind: &str) -> ChatRecord {
+        ChatRecord {
+            id: id.into(),
+            kind: kind.into(),
+            title: id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn picture() -> teams_core::GroupPicture {
+        let mut bytes = Vec::new();
+        image::RgbImage::new(300, 200)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        teams_core::prepare_group_picture(&bytes).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_demo_group_chat_shows_the_picture_chosen_for_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[chat("group", "group"), chat("direct", "oneOnOne")])
+            .unwrap();
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.reload_sidebar(cx);
+                state.set_chat_picture("group", picture(), cx);
+                state.set_chat_picture("direct", picture(), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            let url = state
+                .chat_record("group")
+                .and_then(|chat| chat.picture_url)
+                .expect("the group has its picture");
+            assert!(chatsvc::is_ams_object_url(&url));
+            assert!(matches!(
+                state.directory.avatar(&teams_core::chat_picture_key(&url)),
+                Some(AvatarState::Ready(_))
+            ));
+            assert_eq!(state.chat_record("direct").unwrap().picture_url, None);
+        });
     }
 }

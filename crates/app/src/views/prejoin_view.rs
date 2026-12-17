@@ -16,9 +16,9 @@ use super::call_extras::{CameraMenu, background_items, quality_items};
 use super::call_view::{device_items, round_control};
 use crate::app_state::AppState;
 use crate::call::{AudioChoice, CameraPreview, JoinOptions, PendingJoin};
-use crate::views::video_texture::{Slot, texture};
 use crate::i18n::{tr, tr_args};
 use crate::theme;
+use crate::views::video_texture::{Slot, texture};
 
 const CONTENT_WIDTH: f32 = 560.;
 const PREVIEW_HEIGHT: f32 = 315.;
@@ -44,7 +44,6 @@ pub struct PrejoinView {
     camera: DeviceChoice,
     input: DeviceChoice,
     output: DeviceChoice,
-    applied_background: crate::call::BackgroundPick,
     applied_quality: calling::VideoQuality,
     tick: u32,
     _subscription: Subscription,
@@ -127,7 +126,6 @@ impl PrejoinView {
             camera,
             input,
             output,
-            applied_background: crate::call::BackgroundPick::None,
             applied_quality,
             tick: 0,
             _subscription: subscription,
@@ -171,6 +169,8 @@ impl PrejoinView {
             view.load_devices(cx);
         }
         view.sync_background(cx);
+        let app = view.app.clone();
+        cx.defer(move |cx| app.update(cx, |state, cx| state.prepare_preview_backgrounds(cx)));
         view.restart_preview(cx);
         view
     }
@@ -200,6 +200,12 @@ impl PrejoinView {
                 .spawn(async { (list_cameras(), list_devices(&shared_factory())) })
                 .await;
             this.update(cx, |view, cx| {
+                if let Some(camera) = view
+                    .app
+                    .update(cx, |state, _| state.adopt_camera_list(&cameras))
+                {
+                    view.camera = camera;
+                }
                 view.cameras = camera_entries(&cameras);
                 view.devices = devices;
                 cx.notify();
@@ -218,15 +224,12 @@ impl PrejoinView {
 
     fn sync_background(&mut self, cx: &mut Context<Self>) {
         let state = self.app.read(cx);
-        let pick = state.call_background.clone();
-        if pick == self.applied_background {
-            return;
+        if self
+            .preview
+            .sync_background(&state.call_backgrounds, &state.call_background)
+        {
+            cx.notify();
         }
-        if let Some(choice) = state.call_backgrounds.choice_for(&pick) {
-            self.preview.set_background(choice);
-            self.applied_background = pick;
-        }
-        cx.notify();
     }
 
     fn sync_quality(&mut self, cx: &mut Context<Self>) {
@@ -315,6 +318,9 @@ impl PrejoinView {
             .and_then(|picture| texture(Slot::Preview, picture));
         let me = state.directory.me.clone();
         let face = match (&image, self.options.camera_on) {
+            (_, true) if self.preview.background_failed() => {
+                centered_note(&tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE))
+            }
             (Some(image), _) => img(ImageSource::Render(image.clone()))
                 .size_full()
                 .object_fit(ObjectFit::Contain)

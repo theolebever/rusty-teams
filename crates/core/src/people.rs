@@ -198,6 +198,8 @@ impl<R: Remote> SyncEngine<R> {
         {
             let directory = users
                 .into_iter()
+                // A typed address names one account; that hit stays whatever it lacks.
+                .filter(|user| query.contains('@') || has_mail_address(user))
                 .filter(|user| seen.insert(user.id.clone()))
                 .map(directory_person)
                 .map(MentionCandidate::Person);
@@ -216,11 +218,24 @@ impl<R: Remote> SyncEngine<R> {
             source: PersonSource::Member,
         };
         if let Some(chat) = self.store.chat(conversation_id)? {
-            return Ok(chat
+            let mut people: Vec<PersonCandidate> = chat
                 .members
                 .iter()
                 .filter_map(|record| Some(member(record.user_id.as_deref()?, &record.display_name)))
-                .collect());
+                .collect();
+            // The chat list leaves out a member the directory has no profile for, such as a
+            // person of another organization. The roster has them, their messages have the name.
+            let unlisted = unlisted_ids(
+                crate::native::roster_user_ids(conversation_id),
+                &chat.members,
+            );
+            let names = self.store.display_names(&unlisted).unwrap_or_default();
+            people.extend(
+                unlisted
+                    .iter()
+                    .filter_map(|user_id| Some(member(user_id, names.get(user_id)?))),
+            );
+            return Ok(people);
         }
         let mut recent = self
             .store
@@ -280,12 +295,32 @@ impl<R: Remote> SyncEngine<R> {
     }
 }
 
+/// The roster ids that are not among the stored members.
+fn unlisted_ids(roster_user_ids: Vec<String>, members: &[store::MemberRecord]) -> Vec<String> {
+    roster_user_ids
+        .into_iter()
+        .filter(|user_id| {
+            !members
+                .iter()
+                .any(|record| record.user_id.as_deref() == Some(user_id))
+        })
+        .collect()
+}
+
 fn tag_candidate(tag: Tag) -> MentionCandidate {
     MentionCandidate::Tag {
         tag_id: tag.id,
         name: tag.display_name,
         member_count: tag.member_count,
     }
+}
+
+/// A directory hit without an email address is left out of a name search: a tenant's separate
+/// admin account "Ada Example (Admin)" has none, and Teams lists only the person's own account.
+fn has_mail_address(user: &User) -> bool {
+    user.mail
+        .as_deref()
+        .is_some_and(|mail| !mail.trim().is_empty())
 }
 
 fn directory_person(user: User) -> PersonCandidate {
@@ -364,6 +399,23 @@ mod tests {
             .iter()
             .map(|candidate| candidate.display_name().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn roster_ids_missing_from_the_member_list_are_unlisted() {
+        let members = [
+            store::MemberRecord {
+                user_id: Some("user-ada".to_owned()),
+                display_name: "Ada Example".to_owned(),
+            },
+            store::MemberRecord {
+                user_id: None,
+                display_name: "Guest".to_owned(),
+            },
+        ];
+        let roster = vec!["user-ada".to_owned(), "user-outside".to_owned()];
+        assert_eq!(unlisted_ids(roster, &members), ["user-outside"]);
+        assert!(unlisted_ids(Vec::new(), &members).is_empty());
     }
 
     #[test]

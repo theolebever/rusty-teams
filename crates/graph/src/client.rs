@@ -8,7 +8,6 @@ use crate::models::{Channel, Message, Tag, Team, User};
 use crate::page::Page;
 use crate::urls;
 
-pub const CHAT_PAGE_SIZE: usize = 50;
 pub const MESSAGE_PAGE_SIZE: usize = 50;
 pub const BATCH_SIZE: usize = 20;
 const PEOPLE_PAGE_SIZE: usize = 10;
@@ -16,11 +15,13 @@ const PEOPLE_PAGE_SIZE: usize = 10;
 pub struct Graph {
     session: Session,
     home_drive: Option<Session>,
+    media_session: Session,
 }
 
 impl Graph {
     pub fn new(session: Session) -> Self {
         Graph {
+            media_session: session.with_independent_page_queue(),
             session,
             home_drive: None,
         }
@@ -52,6 +53,11 @@ impl Graph {
 
     pub(crate) fn has_home_drive(&self) -> bool {
         self.home_drive.is_some()
+    }
+
+    /// Incoming chat images can load while the Teams page is busy syncing conversations.
+    pub fn media_session(&self) -> &Session {
+        &self.media_session
     }
 
     pub async fn me(&self) -> Result<User> {

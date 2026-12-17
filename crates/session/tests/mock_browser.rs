@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use session::{Error, Method, Request, Scope, Session, SessionConfig};
+use session::{App, Error, Method, Request, Scope, Session, SessionConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -104,6 +104,7 @@ fn fast_config() -> SessionConfig {
 }
 
 const TEAMS_TAB: [&str; 1] = ["https://teams.cloud.microsoft/v2/"];
+const PERSONAL_TAB: [&str; 1] = ["https://teams.live.com/v2/"];
 
 #[tokio::test]
 async fn request_returns_body() {
@@ -336,6 +337,33 @@ async fn fresh_page_without_entries_is_not_expired() {
 }
 
 #[tokio::test]
+async fn run_page_script_skips_the_token_acquire_gate() {
+    let browser = start_browser(
+        vec![json!({"status": 200, "body": {"ok": true}})],
+        PERSONAL_TAB.to_vec(),
+    )
+    .await;
+    let session = Session::connect_with(
+        &browser.endpoint,
+        SessionConfig {
+            apps: &App::PERSONAL,
+            ..fast_config()
+        },
+    )
+    .await
+    .unwrap();
+    let outcome = session
+        .run_page_script(App::Personal, "return args;", &json!({"ok": true}))
+        .await
+        .unwrap();
+    assert_eq!(outcome["body"]["ok"], true);
+    let expressions = browser.expressions.lock().unwrap();
+    assert_eq!(expressions.len(), 1);
+    assert!(!expressions[0].contains("acquire"));
+    assert!(expressions[0].contains("\"ok\":true"));
+}
+
+#[tokio::test]
 async fn no_browser_is_typed() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -388,7 +416,8 @@ async fn a_scope_whose_token_wait_timed_out_is_not_waited_for_again_until_a_toke
 
 #[tokio::test]
 async fn concurrent_requests_for_a_missing_scope_share_one_token_wait() {
-    let missing = json!({"noToken": true, "refreshError": "invalid_grant"});
+    // Not a refusal, which would end the wait after two polls and leave nothing to share.
+    let missing = json!({"noToken": true, "refreshError": "timeout"});
     let browser = start_browser(vec![missing; 200], TEAMS_TAB.to_vec()).await;
     let config = || SessionConfig {
         token_wait: Duration::from_millis(300),
@@ -435,4 +464,79 @@ async fn concurrent_requests_for_a_missing_scope_share_one_token_wait() {
         "three callers shared one wait: {} tries, one wait is {one_wait}",
         tries() - before
     );
+}
+
+#[tokio::test]
+async fn a_token_wait_stops_once_the_reloaded_page_refuses_twice() {
+    let refused = json!({"noToken": true, "refreshError": "interaction_required"});
+    let browser = start_browser(vec![refused; 40], TEAMS_TAB.to_vec()).await;
+    let config = SessionConfig {
+        token_wait: Duration::from_secs(30),
+        ..fast_config()
+    };
+    let session = Session::connect_with(&browser.endpoint, config)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = session
+        .request(
+            Method::Get,
+            "https://graph.microsoft.com/v1.0/me",
+            &Scope::graph("User.Read"),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.refresh_refused(), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        browser.expressions.lock().unwrap().len(),
+        3,
+        "one try before the reload, two refusals after it"
+    );
+}
+
+const TEAMS_AND_SIGN_IN_TABS: [&str; 2] = [
+    "https://teams.cloud.microsoft/v2/",
+    "https://login.microsoftonline.com/common/oauth2/authorize",
+];
+
+async fn wait_on_sign_in_page(token_wait: Duration, login_page_wait: Duration) -> Duration {
+    let missing = json!({"noToken": true});
+    let browser = start_browser(vec![missing; 400], TEAMS_AND_SIGN_IN_TABS.to_vec()).await;
+    let config = SessionConfig {
+        token_wait,
+        login_page_wait,
+        ..fast_config()
+    };
+    let session = Session::connect_with(&browser.endpoint, config)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = session
+        .request(
+            Method::Get,
+            "https://graph.microsoft.com/v1.0/me",
+            &Scope::graph("User.Read"),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::LoginRequired(_)), "{error}");
+    started.elapsed()
+}
+
+#[tokio::test]
+async fn a_token_wait_stops_once_the_tab_stayed_on_the_sign_in_page_for_the_login_page_wait() {
+    let waited = wait_on_sign_in_page(Duration::from_secs(30), Duration::from_millis(300)).await;
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+}
+
+#[tokio::test]
+async fn a_shorter_stay_on_the_sign_in_page_does_not_end_the_token_wait() {
+    // A silent sign-in passes through the sign-in page: until login_page_wait has passed, the
+    // wait goes on as before.
+    let waited = wait_on_sign_in_page(Duration::from_millis(500), Duration::from_secs(30)).await;
+    assert!(waited >= Duration::from_millis(500), "{waited:?}");
 }

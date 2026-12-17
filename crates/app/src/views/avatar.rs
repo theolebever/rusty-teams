@@ -38,7 +38,7 @@ fn initials_circle(name: &str, key: &str, size: f32, pending: bool, text_ratio: 
     } else {
         (
             theme::avatar_color(format::palette_index(key)),
-            theme::text(),
+            theme::white(),
         )
     };
     div()
@@ -179,6 +179,11 @@ fn photo_disc(photo: &ImageData, size: f32, radius: f32) -> AnyElement {
     .size(px(size))
     .flex_none()
     .into_any_element()
+}
+
+/// A round picture that is not anyone's avatar yet, such as a group picture chosen but not saved.
+pub fn photo_avatar(photo: &ImageData, size: f32) -> AnyElement {
+    photo_disc(photo, size, size / 2.)
 }
 
 pub fn person_avatar(
@@ -405,7 +410,7 @@ pub fn square_avatar(name: &str, key: &str, size: f32, radius: f32) -> Div {
         .justify_center()
         .rounded(px(radius))
         .bg(theme::avatar_color(format::palette_index(key)))
-        .text_color(theme::text())
+        .text_color(theme::white())
         .text_size(px((size * 0.4).round()))
         .font_weight(FontWeight::SEMIBOLD)
         .child(format::team_initials(name))

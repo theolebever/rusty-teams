@@ -30,12 +30,12 @@ impl Corner {
         Corner::BottomRight,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Corner::TopLeft => "Top left",
-            Corner::TopRight => "Top right",
-            Corner::BottomLeft => "Bottom left",
-            Corner::BottomRight => "Bottom right",
+            Corner::TopLeft => crate::ui_locale::tr("state.corner.top_left"),
+            Corner::TopRight => crate::ui_locale::tr("state.corner.top_right"),
+            Corner::BottomLeft => crate::ui_locale::tr("state.corner.bottom_left"),
+            Corner::BottomRight => crate::ui_locale::tr("state.corner.bottom_right"),
         }
     }
 

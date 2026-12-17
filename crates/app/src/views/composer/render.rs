@@ -24,10 +24,14 @@ use super::super::actions::{
 use super::super::attachment_tray::{inline_preview, render_tray};
 use super::super::format_toolbar::{self};
 use super::super::link_preview::{draft_link, link_preview_card, meeting_join_chip};
+use super::super::shortcuts::{
+    ScrollMessagesPageDown, ScrollMessagesPageUp, ScrollMessagesToBottom, ScrollMessagesToTop,
+};
 use super::super::widgets::{icon, symbol};
 use super::code_language::is_code_header_token;
 use super::rule::{is_rule_token, render_rule_token};
 use super::table::{TableKey, TableLineMenu, is_table_token};
+use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::scheduled_rows::scheduled_label;
 use crate::theme::{self};
@@ -37,8 +41,8 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant},
     h_flex,
     input::{
-        Backspace, Copy, Cut, Delete, Enter, Escape, IndentInline, MoveDown, MoveRight, MoveUp,
-        OutdentInline, Redo, Textarea, Undo,
+        Backspace, Copy, Cut, Delete, Enter, Escape, IndentInline, MoveDown, MoveEnd, MoveHome,
+        MovePageDown, MovePageUp, MoveRight, MoveUp, OutdentInline, Redo, Textarea, Undo,
     },
     popover::Popover,
     tooltip::Tooltip,
@@ -64,6 +68,26 @@ pub(super) fn looks_like_url(text: &str) -> bool {
 }
 
 impl Composer {
+    fn copy_or_cut(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side_input_focused(window, cx) || self.link_editor.is_some() {
+            return;
+        }
+        let input = if let Some((id, cell)) = self.focused_cell(window, cx) {
+            let Some(input) = self.copy_cell_emoji(&id, cell, cx) else {
+                return;
+            };
+            input
+        } else if self.copy_selection(cx) {
+            self.input.clone()
+        } else {
+            return;
+        };
+        if cut {
+            input.update(cx, |state, cx| state.replace("", window, cx));
+        }
+        cx.stop_propagation();
+    }
+
     pub(super) fn update_link_preview(&mut self, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             self.link.reset();
@@ -159,7 +183,7 @@ impl Composer {
                 .items_center()
                 .text_size(px(12.))
                 .text_color(theme::text_muted())
-                .child("Formatted from Markdown")
+                .child(tr("composer.render.markdown_formatted"))
                 .child(
                     div()
                         .px(px(4.))
@@ -170,11 +194,11 @@ impl Composer {
                         .text_color(theme::text())
                         .child("Ctrl+Z"),
                 )
-                .child("plain text"),
+                .child(tr("composer.render.plain_text")),
         )
     }
     pub(super) fn render_edit_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let edit = self.editing.as_ref()?;
+        let edit = self.editing.as_ref().filter(|_| !self.post_layout())?;
         Some(
             h_flex()
                 .w_full()
@@ -202,11 +226,11 @@ impl Composer {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::accent_text())
                                 .child(match edit.scheduled {
-                                    Some(send_at) => format!(
-                                        "Editing scheduled message - {}",
-                                        scheduled_label(send_at, Utc::now())
+                                    Some(send_at) => tr_with(
+                                        "composer.render.editing_scheduled",
+                                        &[("time", &scheduled_label(send_at, Utc::now()))],
                                     ),
-                                    None => "Editing message".to_owned(),
+                                    None => tr("composer.render.editing"),
                                 }),
                         )
                         .child(
@@ -256,7 +280,10 @@ impl Composer {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::accent_text())
-                                .child(format!("Replying to {}", reply.author)),
+                                .child(tr_with(
+                                    "composer.render.replying_to",
+                                    &[("name", reply.author.as_str())],
+                                )),
                         )
                         .child(
                             div()
@@ -328,7 +355,7 @@ impl Render for Composer {
                         .rounded(px(8.))
                         .with_size(px(COMPOSER_ICON_SIZE / BUTTON_ICON_SCALE))
                         .size(px(COMPOSER_BUTTON_SIZE))
-                        .tooltip("Emoji, GIFs und Sticker")
+                        .tooltip(tr("composer.emoji_gifs_stickers"))
                         .icon(symbol("mood", COMPOSER_ICON_SIZE, theme::text_muted())),
                 )
                 .on_open_change(move |open, window, cx| {
@@ -414,16 +441,34 @@ impl Render for Composer {
         let post_header = self.render_post_header(cx);
         let composer = cx.weak_entity();
         let tokens_composer = composer.clone();
+        let menu_composer = composer.clone();
         let input = Textarea::new(&self.input)
             .line_box_height(px(COMPOSER_BUTTON_SIZE))
             .appearance(false)
             .bordered(false)
+            .context_menu(move |menu, _, cx| match menu_composer.upgrade() {
+                Some(composer) => composer.read(cx).spelling_menu(menu),
+                None => menu,
+            })
             .on_paste(move |item, window, cx| {
                 composer
                     .update(cx, |this, cx| this.paste(item, window, cx))
                     .unwrap_or(false)
             })
             .token(move |context, _, cx| {
+                if let Some(key) = custom_emoji::key(context.token())
+                    && let Ok(image) = tokens_composer.read_with(cx, |this, cx| {
+                        emoji_popup::custom_image(key, &this.app.read(cx).directory, 20.)
+                    })
+                {
+                    return div()
+                        .h(context.line_height())
+                        .flex()
+                        .items_center()
+                        .when(context.is_selected(), |cell| cell.bg(theme::selection()))
+                        .child(image)
+                        .into_any_element();
+                }
                 if context.is_block() && is_code_header_token(context.token()) {
                     let weak = tokens_composer.clone();
                     let (at, width) = (context.range().start, context.available_width());
@@ -528,38 +573,38 @@ impl Render for Composer {
             .pb(px(bottom))
             .key_context(COMPOSER_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &ToggleBold, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Bold, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Bold, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleItalic, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Italic, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Italic, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleUnderline, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Underline, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Underline, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleStrike, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Strike, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Strike, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSuperscript, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Superscript, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Superscript, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSubscript, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Subscript, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Subscript, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleCode, window, cx| {
-                if this.link_editor.is_none() && !this.cell_has_focus(window, cx) {
-                    this.toggle_mark(MarkKind::Code, cx);
+                if this.link_editor.is_none() {
+                    this.toggle_mark(MarkKind::Code, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditLink, window, cx| {
@@ -569,6 +614,16 @@ impl Render for Composer {
             }))
             .on_action(
                 cx.listener(|this, _: &PastePlainText, window, cx| this.paste_plain(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, action: &spelling::ReplaceMisspelled, window, cx| {
+                    this.replace_misspelled(action, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, action: &spelling::AddToDictionary, _, cx| {
+                    this.add_to_dictionary(action, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &InsertTableRowAbove, window, cx| {
                 this.edit_table(TableEdit::InsertRowAbove, window, cx)
@@ -643,28 +698,10 @@ impl Render for Composer {
                 }
             }))
             .capture_action(cx.listener(|this, _: &Copy, window, cx| {
-                if this.side_input_focused(window, cx) {
-                    return;
-                }
-                if this.link_editor.is_none()
-                    && !this.cell_has_focus(window, cx)
-                    && this.copy_selection(cx)
-                {
-                    cx.stop_propagation();
-                }
+                this.copy_or_cut(false, window, cx);
             }))
             .capture_action(cx.listener(|this, _: &Cut, window, cx| {
-                if this.side_input_focused(window, cx) {
-                    return;
-                }
-                if this.link_editor.is_none()
-                    && !this.cell_has_focus(window, cx)
-                    && this.copy_selection(cx)
-                {
-                    this.input
-                        .update(cx, |state, cx| state.replace("", window, cx));
-                    cx.stop_propagation();
-                }
+                this.copy_or_cut(true, window, cx);
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.side_input_focused(window, cx) {
@@ -693,6 +730,18 @@ impl Render for Composer {
                     cx.emit(event);
                     cx.stop_propagation();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ScrollMessagesPageUp, window, cx| {
+                this.paging_key(MovePageUp, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollMessagesPageDown, window, cx| {
+                this.paging_key(MovePageDown, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollMessagesToTop, window, cx| {
+                this.paging_key(MoveHome, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollMessagesToBottom, window, cx| {
+                this.paging_key(MoveEnd, window, cx)
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.side_input_focused(window, cx) {

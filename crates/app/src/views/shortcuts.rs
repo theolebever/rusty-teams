@@ -12,9 +12,12 @@ use super::actions::{
 };
 
 const TEXT_FIELD_CONTEXT: &str = "Input";
+const COMPOSER_TEXT_FIELD_CONTEXT: &str = "Composer > Input";
 const OUTSIDE_COMPOSER_CONTEXT: &str = "!Composer";
 const OUTSIDE_TEXT_FIELD_CONTEXT: &str = "!Input && !Composer";
 const ALTERNATE_KEYS: &[(&str, &str)] = &[
+    ("Previous chat or channel", "ctrl-shift-tab"),
+    ("Next chat or channel", "ctrl-tab"),
     ("Zoom in on shared content", "alt-shift-+"),
     ("Insert column or row", "ctrl-alt-+"),
     ("Zoom in", "ctrl-+"),
@@ -45,6 +48,10 @@ actions!(
         PreviousConversation,
         NextConversation,
         JumpToLastReadOrNewest,
+        ScrollMessagesPageUp,
+        ScrollMessagesPageDown,
+        ScrollMessagesToTop,
+        ScrollMessagesToBottom,
         GoToComposeBox,
         ReplyToLastMessage,
         PreviousUnreadConversation,
@@ -166,6 +173,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(Navigation, GlobalOverTextFields, "Go to a specific chat or channel", "ctrl-g", Some("cmd-g"), OpenSwitcher),
     shortcut!(Navigation, Global, "Go to compose box", "ctrl-r", Some("cmd-r"), GoToComposeBox),
     shortcut!(Navigation, GlobalOverTextFields, "Open filter", "ctrl-shift-f", Some("cmd-shift-f"), OpenChatFilter),
+    shortcut!(Navigation, OutsideTextFields, "Scroll messages up one page", "pageup", None, ScrollMessagesPageUp),
+    shortcut!(Navigation, OutsideTextFields, "Scroll messages down one page", "pagedown", None, ScrollMessagesPageDown),
+    shortcut!(Navigation, OutsideTextFields, "Scroll messages to the top", "home", None, ScrollMessagesToTop),
+    shortcut!(Navigation, OutsideTextFields, "Scroll messages to the bottom", "end", None, ScrollMessagesToBottom),
     shortcut!(Navigation, OutsideTextFields, "Filter chat list by unread chats only", "ctrl-alt-u", None, FilterUnreadChats),
     shortcut!(Navigation, OutsideTextFields, "Filter chat list by chats only", "ctrl-alt-c", None, FilterNonMeetingChats),
     shortcut!(Navigation, OutsideTextFields, "Filter chat list by meeting chats only", "ctrl-alt-b", None, FilterMeetingChats),
@@ -251,6 +262,17 @@ impl Shortcut {
     }
 }
 
+/// Display text for a shortcut label. The English label stays the lookup identifier.
+pub fn label_text(label: &str) -> String {
+    let slug = label
+        .to_lowercase()
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    tr(&format!("shortcuts.label.{slug}"))
+}
+
 pub fn keys_for_label(label: &str) -> Option<String> {
     SHORTCUTS
         .iter()
@@ -259,6 +281,15 @@ pub fn keys_for_label(label: &str) -> Option<String> {
 }
 
 pub fn display_keys(keys: &str) -> String {
+    format_keys(keys, true)
+}
+
+/// Keep English key names searchable when a different UI language is selected.
+pub(super) fn english_display_keys(keys: &str) -> String {
+    format_keys(keys, false)
+}
+
+fn format_keys(keys: &str, localized: bool) -> String {
     let (modifiers, key) = match keys.strip_suffix("--") {
         Some(modifiers) => (modifiers, "-"),
         None => keys.rsplit_once('-').unwrap_or(("", keys)),
@@ -267,18 +298,30 @@ pub fn display_keys(keys: &str) -> String {
         .split('-')
         .filter(|part| !part.is_empty())
         .chain([key])
-        .map(|part| match part {
-            "ctrl" => "Ctrl".to_owned(),
-            "cmd" => "Cmd".to_owned(),
-            "alt" => "Alt".to_owned(),
-            "shift" => "Shift".to_owned(),
-            "up" => "Up".to_owned(),
-            "down" => "Down".to_owned(),
-            "enter" => "Enter".to_owned(),
-            "space" => "Space".to_owned(),
-            "=" => "Plus".to_owned(),
-            "-" => "Minus".to_owned(),
-            other => other.to_uppercase(),
+        .map(|part| {
+            let (catalog_key, english) = match part {
+                "ctrl" => return "Ctrl".to_owned(),
+                "cmd" => return "Cmd".to_owned(),
+                "alt" => return "Alt".to_owned(),
+                "shift" => ("shortcuts.key.shift", "Shift"),
+                "up" => ("shortcuts.key.up", "Up"),
+                "down" => ("shortcuts.key.down", "Down"),
+                "enter" => ("shortcuts.key.enter", "Enter"),
+                "space" => ("shortcuts.key.space", "Space"),
+                "pageup" => ("shortcuts.key.page_up", "Page Up"),
+                "pagedown" => ("shortcuts.key.page_down", "Page Down"),
+                "home" => ("shortcuts.key.home", "Home"),
+                "end" => ("shortcuts.key.end", "End"),
+                "=" => ("shortcuts.key.plus", "Plus"),
+                "-" => ("shortcuts.key.minus", "Minus"),
+                "escape" => ("shortcuts.key.escape", "Esc"),
+                other => return other.to_uppercase(),
+            };
+            if localized {
+                tr(catalog_key)
+            } else {
+                english.to_owned()
+            }
         })
         .collect::<Vec<_>>()
         .join("+")
@@ -293,6 +336,18 @@ pub fn bind_scopes(cx: &mut App, scopes: &[Scope]) {
     );
 }
 
+/// Only these keys, not every key bound to the same caret movements (Cmd+Left on
+/// macOS is also Home), so the composer can hand them to the message list.
+pub fn bind_composer_paging_keys(cx: &mut App) {
+    let context = Some(COMPOSER_TEXT_FIELD_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("pageup", ScrollMessagesPageUp, context),
+        KeyBinding::new("pagedown", ScrollMessagesPageDown, context),
+        KeyBinding::new("home", ScrollMessagesToTop, context),
+        KeyBinding::new("end", ScrollMessagesToBottom, context),
+    ]);
+}
+
 pub fn shortcuts_in(group: Group) -> impl Iterator<Item = &'static Shortcut> {
     SHORTCUTS
         .iter()
@@ -305,7 +360,7 @@ mod tests {
 
     use gpui_kit::{KeyContext, Keystroke, TestAppContext};
 
-    use super::{Group, SHORTCUTS, Scope, Shortcut, display_keys, shortcuts_in};
+    use super::{Group, SHORTCUTS, Scope, Shortcut, display_keys, label_text, shortcuts_in};
     use crate::views::shell::bind_keys;
 
     fn bound_action(cx: &mut TestAppContext, keys: &str, contexts: &[&str]) -> Option<String> {
@@ -330,6 +385,39 @@ mod tests {
 
     fn action_name(shortcut: &Shortcut) -> String {
         shortcut.bindings()[0].action().name().to_owned()
+    }
+
+    #[test]
+    fn shortcut_keys_are_displayed_in_french() {
+        let _guard = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("fr");
+        assert_eq!(display_keys("ctrl-shift-a"), "Ctrl+Maj+A");
+        assert_eq!(display_keys("pageup"), "Page préc.");
+        assert_eq!(display_keys("home"), "Début");
+        assert_eq!(display_keys("alt-shift--"), "Alt+Maj+Moins");
+    }
+
+    #[test]
+    fn every_shortcut_label_resolves_in_english_german_and_french() {
+        let _guard = crate::i18n::locale_test_lock();
+        for locale in ["en", "de", "fr"] {
+            app_base::ui_locale::apply_locale(locale);
+            for shortcut in SHORTCUTS {
+                let text = label_text(shortcut.label);
+                assert!(
+                    !text.starts_with("shortcuts.label.") && !text.is_empty(),
+                    "{locale}: {} resolved to {text}",
+                    shortcut.label
+                );
+                if locale == "en" {
+                    assert_eq!(text, shortcut.label);
+                }
+            }
+        }
+        assert_eq!(
+            label_text("Scroll messages to the top"),
+            "Aller au début de la conversation"
+        );
     }
 
     #[gpui_kit::test]
@@ -461,6 +549,54 @@ mod tests {
         assert_eq!(display_keys("alt-shift--"), "Alt+Shift+Minus");
         assert_eq!(display_keys("alt-shift-0"), "Alt+Shift+0");
         assert_eq!(display_keys("ctrl-alt--"), "Ctrl+Alt+Minus");
+        assert_eq!(display_keys("pageup"), "Page Up");
+        assert_eq!(display_keys("pagedown"), "Page Down");
+        assert_eq!(display_keys("home"), "Home");
+        assert_eq!(display_keys("end"), "End");
+    }
+
+    #[gpui_kit::test]
+    fn page_keys_scroll_messages_but_stay_with_text_fields(cx: &mut TestAppContext) {
+        registered(cx);
+        cx.update(crate::views::composer::bind_keys);
+        for (keys, scroll, edit) in [
+            ("pageup", "ScrollMessagesPageUp", "MovePageUp"),
+            ("pagedown", "ScrollMessagesPageDown", "MovePageDown"),
+            ("home", "ScrollMessagesToTop", "MoveHome"),
+            ("end", "ScrollMessagesToBottom", "MoveEnd"),
+        ] {
+            for contexts in [&["AppShell"][..], &["AppShell", "Composer", "Input"][..]] {
+                let bound = bound_action(cx, keys, contexts).unwrap();
+                assert!(bound.ends_with(scroll), "{keys} in {contexts:?}: {bound}");
+            }
+            let other_field = bound_action(cx, keys, &["AppShell", "Input"]).unwrap();
+            assert!(other_field.ends_with(edit), "{keys}: {other_field}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_tab_switches_chats_also_while_typing(cx: &mut TestAppContext) {
+        registered(cx);
+        let action_of = |label: &str| {
+            action_name(
+                SHORTCUTS
+                    .iter()
+                    .find(|shortcut| shortcut.label == label)
+                    .unwrap(),
+            )
+        };
+        for contexts in [&["AppShell"][..], &["AppShell", "Composer", "Input"][..]] {
+            assert_eq!(
+                bound_action(cx, "ctrl-tab", contexts),
+                Some(action_of("Next chat or channel")),
+                "{contexts:?}"
+            );
+            assert_eq!(
+                bound_action(cx, "ctrl-shift-tab", contexts),
+                Some(action_of("Previous chat or channel")),
+                "{contexts:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]

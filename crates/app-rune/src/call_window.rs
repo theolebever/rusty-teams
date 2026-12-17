@@ -15,7 +15,11 @@ pub struct CallWindow {
 
 impl CallWindow {
     pub fn new(app: AppHandle<UiState<Bridge>>) -> Self {
-        Self { app, shown: false, prepared: false }
+        Self {
+            app,
+            shown: false,
+            prepared: false,
+        }
     }
 
     pub fn open(&self) {

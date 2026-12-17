@@ -42,4 +42,3 @@ pub fn spawn_abortable<T: Send + 'static>(
     });
     (receiver, task.abort_handle())
 }
-

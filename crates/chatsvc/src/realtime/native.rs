@@ -16,6 +16,7 @@ use super::RealtimeConfig;
 use super::callback::{CallbackReply, decode_callback};
 use super::event::{RealtimeEvent, StatusEvent, StatusKind, decode_payload};
 use super::host::ic3_scope;
+use super::liveness::Liveness;
 use super::runner::CallbackPipes;
 
 const REGISTRAR: &str = "https://teams.cloud.microsoft/registrar/prod/V2/registrations";
@@ -23,6 +24,12 @@ const UI_VERSION: &str = "1415/26091712213";
 const CLIENT_VERSION: &str = "2026.36.01.1";
 const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(100);
+/// A frame this recent already proves the socket delivers.
+const FRESH_FRAME: Duration = Duration::from_secs(3);
+/// How long the proof request may go unanswered before the socket counts as dead.
+const PROOF_WAIT: Duration = Duration::from_secs(4);
+/// The loss reason when the socket did not answer the proof request; the reconnect skips the backoff.
+const NO_PROOF: &str = "no_answer_to_probe";
 const REREGISTER_AFTER: Duration = Duration::from_secs(40 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,7 +44,6 @@ const MAX_PRESENCE_FIELD: usize = 128;
 const MAX_SENDER_NAME: usize = 256;
 const MAX_RESOURCE_TYPE: usize = 64;
 const MAX_LOSS_DETAIL: usize = 200;
-const TOKEN_BODY: &str = "return token;";
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -305,9 +311,18 @@ struct PendingReply {
     deadline: tokio::time::Instant,
 }
 
+enum ConnectStop {
+    Retry,
+    AuthRefused,
+    Stopped(Option<oneshot::Sender<()>>),
+}
+
 enum Ended {
     Stopped(Option<oneshot::Sender<()>>),
-    Lost { was_ready: bool },
+    Lost {
+        was_ready: bool,
+        reason: &'static str,
+    },
 }
 
 /// Trouter over a websocket of its own; only the token lookup and the registrar calls run in the app tab, which may stay parked.
@@ -326,6 +341,7 @@ pub(super) struct NativeTrouter {
     ack_counter: u64,
     surl: String,
     registered_at: Option<Instant>,
+    liveness: Liveness,
 }
 
 struct Connection {
@@ -338,6 +354,7 @@ struct Connection {
     activity_due: Option<tokio::time::Instant>,
     activity_resend_due: Option<tokio::time::Instant>,
     pending: HashMap<i64, PendingReply>,
+    proof_due: Option<tokio::time::Instant>,
 }
 
 fn far_future() -> tokio::time::Instant {
@@ -353,6 +370,7 @@ impl NativeTrouter {
         callbacks: CallbackPipes,
         activity: watch::Receiver<bool>,
         resend: Arc<Notify>,
+        liveness: Liveness,
     ) -> Self {
         let retry_signal = config.retry.clone();
         NativeTrouter {
@@ -370,25 +388,19 @@ impl NativeTrouter {
             ack_counter: 0,
             surl: String::new(),
             registered_at: None,
+            liveness,
         }
     }
 
     pub(super) async fn token(&mut self) -> session::Result<String> {
-        let value = self
+        // Held in Rust like the registrar's token for the same scope, so a reconnect or a
+        // restarted start does not run another lookup in the tab.
+        let token = self
             .session
-            .run_with_token(
-                App::Teams,
-                &ic3_scope(),
-                TOKEN_BODY,
-                &json!({}),
-                self.force_refresh,
-            )
+            .access_token(App::Teams, &ic3_scope(), self.force_refresh)
             .await?;
         self.force_refresh = false;
-        value
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| session::Error::Cdp("token lookup gave no text".into()))
+        Ok(token)
     }
 
     pub(super) async fn run(mut self, mut stop: oneshot::Receiver<oneshot::Sender<()>>) {
@@ -396,12 +408,16 @@ impl NativeTrouter {
         loop {
             let connected = tokio::select! {
                 connected = self.connect() => connected,
-                done = &mut stop => Err(done.ok()),
+                done = &mut stop => Err(ConnectStop::Stopped(done.ok())),
             };
             let ended = match connected {
                 Ok(connection) => self.drive(connection, &mut stop).await,
-                Err(Some(done)) => Ended::Stopped(Some(done)),
-                Err(None) => Ended::Lost { was_ready: false },
+                Err(ConnectStop::Stopped(done)) => Ended::Stopped(done),
+                Err(ConnectStop::AuthRefused) => return,
+                Err(ConnectStop::Retry) => Ended::Lost {
+                    was_ready: false,
+                    reason: "not_connected",
+                },
             };
             match ended {
                 Ended::Stopped(done) => {
@@ -411,12 +427,17 @@ impl NativeTrouter {
                     }
                     return;
                 }
-                Ended::Lost { was_ready } => {
+                Ended::Lost { was_ready, reason } => {
                     if was_ready {
-                        self.forward(&status_payload("disconnected", "closed"));
+                        self.forward(&status_payload("disconnected", reason));
                     }
-                    self.retry += 1;
-                    let delay = Duration::from_secs(1u64 << self.retry.min(5)).min(MAX_BACKOFF);
+                    // A caller waits for proof: the new socket gives it, so connect at once.
+                    let delay = if reason == NO_PROOF {
+                        Duration::ZERO
+                    } else {
+                        self.retry += 1;
+                        Duration::from_secs(1u64 << self.retry.min(5)).min(MAX_BACKOFF)
+                    };
                     tokio::select! {
                         _ = sleep(delay) => {}
                         done = &mut stop => {
@@ -432,6 +453,8 @@ impl NativeTrouter {
                                 None => std::future::pending().await,
                             }
                         } => self.retry = 0,
+                        // Someone waits for proof: reconnect now, the new socket gives it.
+                        _ = self.liveness.asked() => self.retry = 0,
                         _ = self.output.closed() => return,
                     }
                 }
@@ -439,15 +462,21 @@ impl NativeTrouter {
         }
     }
 
-    async fn connect(&mut self) -> Result<Connection, Option<oneshot::Sender<()>>> {
+    async fn connect(&mut self) -> Result<Connection, ConnectStop> {
         let token = match self.token().await {
             Ok(token) => token,
             Err(error) => {
+                let auth_refused =
+                    error.refresh_refused() || matches!(error, session::Error::LoginRequired(_));
                 self.forward(&status_payload(
                     "disconnected",
                     &format!("token_failed: {}", short(&error.to_string())),
                 ));
-                return Err(None);
+                return Err(if auth_refused {
+                    ConnectStop::AuthRefused
+                } else {
+                    ConnectStop::Retry
+                });
             }
         };
         session::ensure_crypto_provider();
@@ -464,11 +493,11 @@ impl NativeTrouter {
                     "disconnected",
                     &format!("connect_failed: {}", short(&error.to_string())),
                 ));
-                return Err(None);
+                return Err(ConnectStop::Retry);
             }
             Err(_) => {
                 self.forward(&status_payload("disconnected", "connect_failed: timed out"));
-                return Err(None);
+                return Err(ConnectStop::Retry);
             }
         };
         Ok(Connection {
@@ -481,6 +510,7 @@ impl NativeTrouter {
             activity_due: None,
             activity_resend_due: None,
             pending: HashMap::new(),
+            proof_due: None,
         })
     }
 
@@ -502,26 +532,47 @@ impl NativeTrouter {
                 .unwrap_or_else(far_future);
             tokio::select! {
                 frame = connection.socket.next() => {
-                    let Some(Ok(message)) = frame else { return Ended::Lost { was_ready: connection.ready } };
+                    let Some(Ok(message)) = frame else { return Ended::Lost { was_ready: connection.ready, reason: "socket_ended" } };
+                    // Any frame from the server, websocket pings included, shows the socket delivers.
+                    connection.last_frame = Instant::now();
+                    if connection.proof_due.take().is_some() {
+                        self.liveness.prove(false);
+                    }
                     let text = match message {
                         Message::Text(text) => text.to_string(),
-                        Message::Close(_) => return Ended::Lost { was_ready: connection.ready },
+                        Message::Close(_) => return Ended::Lost { was_ready: connection.ready, reason: "closed_by_server" },
                         _ => continue,
                     };
-                    connection.last_frame = Instant::now();
                     if !self.on_frame(&mut connection, &text).await {
                         let _ = connection.socket.close(None).await;
-                        return Ended::Lost { was_ready: connection.ready };
+                        return Ended::Lost { was_ready: connection.ready, reason: "frame_refused" };
                     }
                 }
                 _ = sleep_until(connect_deadline), if !connection.ready => {
                     let _ = connection.socket.close(None).await;
-                    return Ended::Lost { was_ready: false };
+                    return Ended::Lost { was_ready: false, reason: "connect_timed_out" };
+                }
+                _ = self.liveness.asked() => {
+                    // This uses up the request. Not ready yet: the coming trouter.connected proves
+                    // the socket. Otherwise the activity state is sent again, because Trouter
+                    // acknowledges it (see the activity ack handling); any frame back proves it.
+                    if connection.ready {
+                        if connection.last_frame.elapsed() < FRESH_FRAME {
+                            self.liveness.prove(false);
+                        } else if connection.proof_due.is_none() {
+                            self.transmit_activity(&mut connection, true).await;
+                            connection.proof_due = Some(tokio::time::Instant::now() + PROOF_WAIT);
+                        }
+                    }
+                }
+                _ = sleep_until(connection.proof_due.unwrap_or_else(far_future)), if connection.proof_due.is_some() => {
+                    let _ = connection.socket.close(None).await;
+                    return Ended::Lost { was_ready: connection.ready, reason: NO_PROOF };
                 }
                 _ = ping.tick() => {
                     if connection.last_frame.elapsed() > SILENCE_LIMIT {
                         let _ = connection.socket.close(None).await;
-                        return Ended::Lost { was_ready: connection.ready };
+                        return Ended::Lost { was_ready: connection.ready, reason: "silent_too_long" };
                     }
                     self.send_event(&mut connection, "ping", json!([])).await;
                     if connection.ready && self.registered_at.is_some_and(|at| at.elapsed() > REREGISTER_AFTER) {
@@ -598,6 +649,7 @@ impl NativeTrouter {
                         let endpoint = json!({"channel": "endpoint", "endpointId": self.endpoint_id, "trouterUri": format!("{}/unifiedPresenceService", self.surl)});
                         self.forward(&endpoint.to_string());
                         self.forward(&status_payload("connected", ""));
+                        self.liveness.prove(true);
                     }
                     Some("trouter.message_loss") => {
                         let args = event.get("args").cloned().unwrap_or(Value::Null);
@@ -836,6 +888,182 @@ fn short(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod drive {
+        use super::super::*;
+        use crate::realtime::Confirmed;
+        use session::{BoxFuture, Diagnosis, OpenedTab, SessionConfig, Transport};
+        use tokio::net::TcpListener;
+
+        /// The drive loop under test never reaches the browser.
+        struct NoBrowser;
+
+        impl Transport for NoBrowser {
+            fn check(&self) -> BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn open(&self, _: App, _: bool) -> BoxFuture<'_, session::Result<Option<OpenedTab>>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn wake(&self, _: App) -> BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn diagnose(&self) -> BoxFuture<'_, session::Result<Diagnosis>> {
+                Box::pin(async { Ok(Diagnosis::default()) })
+            }
+        }
+
+        struct Rig {
+            trouter: NativeTrouter,
+            connection: Connection,
+            server: WebSocketStream<TcpStream>,
+            liveness: Liveness,
+            // Kept so the loop's channels stay open.
+            _events: mpsc::UnboundedReceiver<RealtimeEvent>,
+            _callbacks: mpsc::UnboundedReceiver<super::super::super::callback::TrouterCallback>,
+            _replies: mpsc::UnboundedSender<CallbackReply>,
+            _activity: watch::Sender<bool>,
+        }
+
+        /// A ready connection whose last frame came `quiet` ago, over a local websocket.
+        async fn rig(quiet: Duration) -> Rig {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let accept = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio_tungstenite::accept_async(stream).await.unwrap()
+            });
+            let stream = TcpStream::connect(address).await.unwrap();
+            let (socket, _) = tokio_tungstenite::client_async(
+                format!("ws://{address}/"),
+                MaybeTlsStream::Plain(stream),
+            )
+            .await
+            .unwrap();
+            let server = accept.await.unwrap();
+            let session = Session::with_transport(Arc::new(NoBrowser), SessionConfig::default())
+                .await
+                .unwrap();
+            let (output, events) = mpsc::unbounded_channel();
+            let (callback_output, callbacks) = mpsc::unbounded_channel();
+            let (replies_sender, replies) = mpsc::unbounded_channel();
+            let (activity_sender, activity) = watch::channel(true);
+            let liveness = Liveness::checked();
+            let trouter = NativeTrouter::new(
+                session,
+                RealtimeConfig::default(),
+                address.to_string(),
+                output,
+                CallbackPipes {
+                    output: callback_output,
+                    replies,
+                },
+                activity,
+                Arc::new(Notify::new()),
+                liveness.clone(),
+            );
+            let connection = Connection {
+                socket,
+                token: String::new(),
+                ready: true,
+                last_frame: Instant::now() - quiet,
+                sent_activity: Some(true),
+                activity_ack_id: 0,
+                activity_due: None,
+                activity_resend_due: None,
+                pending: HashMap::new(),
+                proof_due: None,
+            };
+            Rig {
+                trouter,
+                connection,
+                server,
+                liveness,
+                _events: events,
+                _callbacks: callbacks,
+                _replies: replies_sender,
+                _activity: activity_sender,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_socket_that_answers_the_probe_is_kept() {
+            let Rig {
+                mut trouter,
+                connection,
+                mut server,
+                liveness,
+                _events,
+                _callbacks,
+                _replies,
+                _activity,
+            } = rig(Duration::from_secs(20)).await;
+            let (_stop_sender, mut stop) = oneshot::channel();
+            let drive = tokio::spawn(async move { trouter.drive(connection, &mut stop).await });
+            let confirm =
+                tokio::spawn(async move { liveness.confirm(Duration::from_secs(10)).await });
+            // The probe is the activity state, sent with an ack id; the server acknowledges it.
+            let probe = server.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(probe.contains("user.activity"), "{probe}");
+            let id = probe[2..].split('+').next().unwrap().to_owned();
+            server
+                .send(Message::Text(format!("6:::{id}+[]").into()))
+                .await
+                .unwrap();
+            assert_eq!(confirm.await.unwrap(), Confirmed::Alive);
+            assert!(!drive.is_finished());
+            drive.abort();
+        }
+
+        #[tokio::test]
+        async fn a_recent_frame_proves_the_socket_without_a_probe() {
+            let Rig {
+                mut trouter,
+                connection,
+                server: _server,
+                liveness,
+                _events,
+                _callbacks,
+                _replies,
+                _activity,
+            } = rig(Duration::ZERO).await;
+            let (_stop_sender, mut stop) = oneshot::channel();
+            let drive = tokio::spawn(async move { trouter.drive(connection, &mut stop).await });
+            assert_eq!(
+                liveness.confirm(Duration::from_secs(1)).await,
+                Confirmed::Alive
+            );
+            drive.abort();
+        }
+
+        #[tokio::test]
+        async fn a_socket_that_stays_silent_is_dropped_for_a_reconnect() {
+            let Rig {
+                mut trouter,
+                connection,
+                server,
+                liveness,
+                _events,
+                _callbacks,
+                _replies,
+                _activity,
+            } = rig(Duration::from_secs(20)).await;
+            let (_stop_sender, mut stop) = oneshot::channel();
+            let started = Instant::now();
+            let drive = tokio::spawn(async move { trouter.drive(connection, &mut stop).await });
+            liveness.confirm(Duration::from_millis(100)).await;
+            let ended = drive.await.unwrap();
+            assert!(matches!(
+                ended,
+                Ended::Lost {
+                    reason: NO_PROOF,
+                    ..
+                }
+            ));
+            assert!(started.elapsed() >= PROOF_WAIT);
+            drop(server);
+        }
+    }
 
     #[test]
     fn frames_split_into_type_and_data() {

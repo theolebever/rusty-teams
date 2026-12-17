@@ -3,5 +3,6 @@ pub use app_backend::notify::badge;
 pub mod platform;
 pub mod sound_cache;
 pub mod tray_status;
+pub mod wake;
 
 pub use chatsvc::sounds;

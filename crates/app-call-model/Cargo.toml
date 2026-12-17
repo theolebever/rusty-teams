@@ -14,10 +14,8 @@ agents.workspace = true
 calling.workspace = true
 chatsvc.workspace = true
 chrono.workspace = true
-directories.workspace = true
 graph.workspace = true
 log = "0.4"
-mcp.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,5 +23,4 @@ session.workspace = true
 store.workspace = true
 teams-core.workspace = true
 tokio.workspace = true
-uuid.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }

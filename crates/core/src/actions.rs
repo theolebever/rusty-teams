@@ -6,6 +6,7 @@ use graph::{
 };
 use store::MessageRecord;
 
+use crate::avatars::GroupPicture;
 use crate::engine::{Conversation, META_USER_ID, SyncEngine};
 use crate::error::{Error, Result};
 use crate::external_image::external_image_url;
@@ -56,7 +57,16 @@ impl<R: Remote> SyncEngine<R> {
         mentions: &[MentionInput],
         extras: &MessageExtras,
     ) -> Result<MessageRecord> {
-        let conversation = self.resolve(conversation_id).await?;
+        let conversation = match self.resolve(conversation_id).await? {
+            // A flat send in a channel meeting's chat is sent to chatsvc under the meeting's
+            // thread id, as Teams sends it. It is not a new channel post.
+            Conversation::Channel { .. }
+                if thread_root_id.is_none() && is_meeting_thread(conversation_id) =>
+            {
+                Conversation::Chat
+            }
+            resolved => resolved,
+        };
         let (html, mentions) = outgoing(&conversation, html, mentions)?;
         let sent = match (conversation, thread_root_id) {
             (Conversation::Chat, None) => {
@@ -132,6 +142,19 @@ impl<R: Remote> SyncEngine<R> {
         mentions: &[MentionInput],
         extras: &MessageExtras,
     ) -> Result<MessageRecord> {
+        self.reply_in_thread_with_extras(conversation_id, message_id, None, html, mentions, extras)
+            .await
+    }
+
+    pub async fn reply_in_thread_with_extras(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        expected_root: Option<&str>,
+        html: &str,
+        mentions: &[MentionInput],
+        extras: &MessageExtras,
+    ) -> Result<MessageRecord> {
         let conversation = self.resolve(conversation_id).await?;
         let (html, mentions) = outgoing(&conversation, html, mentions)?;
         let quoted = self
@@ -151,6 +174,10 @@ impl<R: Remote> SyncEngine<R> {
                 )
             }
         };
+        // A restored quote must not redirect a send or an outbox retry to another post.
+        if expected_root.is_some() && expected_root != root_id.as_deref() {
+            return Err(Error::Unsupported("a quote outside the selected thread"));
+        }
         if let Some(quoted) = &quoted
             && let Some((sent, html)) = self
                 .quote_reply_via_chatsvc(
@@ -674,6 +701,26 @@ impl<R: Remote> SyncEngine<R> {
         Ok(())
     }
 
+    /// Teams' "Change picture" for a group chat: the picture made by `prepare_group_picture` is set on the
+    /// chat, which then shows it without fetching it back.
+    pub async fn set_chat_picture(&self, chat_id: &str, picture: GroupPicture) -> Result<()> {
+        let picture_url = self.remote.set_chat_picture(chat_id, &picture.jpeg).await?;
+        if let Ok(mut set) = self.set_pictures.lock() {
+            set.insert(
+                chat_id.to_owned(),
+                (picture_url.clone(), std::time::Instant::now()),
+            );
+        }
+        self.cache_chat_picture(&picture_url, picture.jpeg)?;
+        if let Some(mut chat) = self.store.chat(chat_id)? {
+            chat.picture_url = Some(picture_url);
+            chat.picture_known = true;
+            self.store.upsert_chats(std::slice::from_ref(&chat))?;
+        }
+        let _ = self.events.send(crate::events::CoreEvent::SidebarChanged);
+        Ok(())
+    }
+
     pub async fn leave_chat(&self, chat_id: &str) -> Result<()> {
         let user_id = self.my_user_id().await?;
         self.remote.remove_chat_member(chat_id, &user_id).await?;
@@ -791,23 +838,46 @@ impl<R: Remote> SyncEngine<R> {
         html: &str,
         mentions: &[MentionInput],
     ) -> Result<()> {
+        self.edit_post_html(conversation_id, message_id, html, mentions, None)
+            .await
+    }
+
+    /// `subject` replaces the subject of a channel post, an empty one removes it; `None` keeps it.
+    pub async fn edit_post_html(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        html: &str,
+        mentions: &[MentionInput],
+        subject: Option<&str>,
+    ) -> Result<()> {
         let conversation = self.resolve(conversation_id).await?;
         let (mut html, mentions) = outgoing(&conversation, html, mentions)?;
         let target = self.message_target(conversation_id, message_id)?;
         let mut extras = MessageExtras::default();
+        let mut stored_subject = None;
         if let Some(record) = self
             .store
             .messages_by_id(conversation_id, &[message_id.to_owned()])?
             .remove(message_id)
         {
             let preserved = crate::stored::edit_preserved(&record);
+            if !preserved.quote_html.is_empty() {
+                html = format!("{}{html}", preserved.quote_html);
+            }
             html.push_str(&preserved.images_html);
             extras.files = preserved.files;
             extras.kept = preserved.kept;
+            stored_subject = record.subject;
         }
+        let subject = edited_subject(subject, stored_subject);
         self.remote
-            .edit_message(&target, &html, &mentions, &extras)
+            .edit_message(&target, &html, &mentions, &extras, subject.as_deref())
             .await?;
+        if subject.as_deref() == Some("") {
+            self.store
+                .clear_message_subject(conversation_id, message_id)?;
+        }
         self.refresh_message(conversation_id, message_id).await?;
         Ok(())
     }
@@ -925,19 +995,16 @@ impl<R: Remote> SyncEngine<R> {
         html: &str,
         extras: &MessageExtras,
     ) -> Result<MessageRecord> {
-        let record = message_record(conversation_id, sent)
+        let mut record = message_record(conversation_id, sent)
             .ok_or(Error::Unsupported("a send answer without a creation time"))?;
+        if let Some(links_json) = &extras.links_json {
+            record.links_json = links_json.clone();
+        }
         let _ = self.seed_sent_images(&record, html, extras);
         self.store.upsert_messages(std::slice::from_ref(&record))?;
-        self.update_chat_preview(std::slice::from_ref(&record))?;
-        let mut state = self.store.sync_state(conversation_id)?.unwrap_or_default();
-        if state
-            .newest_seen
-            .is_some_and(|newest| newest < record.created_at)
-        {
-            state.newest_seen = Some(record.created_at);
-            self.store.set_sync_state(conversation_id, &state)?;
-        }
+        self.update_chat_preview(std::slice::from_ref(&record), false)?;
+        // `newest_seen` stays: messages by others may be missing before this one, and the next sync
+        // reads only back to it.
         self.announce(conversation_id, true);
         Ok(record)
     }
@@ -986,6 +1053,19 @@ pub(crate) fn outgoing(
     Ok(apply_mentions(html, mentions))
 }
 
+/// A channel meeting's chat: its conversation id is the meeting's thread (`19:meeting_…`).
+fn is_meeting_thread(conversation_id: &str) -> bool {
+    conversation_id.starts_with("19:meeting_")
+}
+
 fn missing_attachment_id() -> Error {
     graph::Error::Upload("the uploaded file has no attachment id".into()).into()
+}
+
+fn edited_subject(new: Option<&str>, stored: Option<String>) -> Option<String> {
+    match new.map(str::trim) {
+        Some("") => stored.map(|_| String::new()),
+        Some(subject) => Some(subject.to_owned()),
+        None => stored,
+    }
 }

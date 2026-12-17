@@ -10,6 +10,7 @@ calling.workspace = true
 chatsvc.workspace = true
 chrono.workspace = true
 directories.workspace = true
+futures-util.workspace = true
 graph.workspace = true
 keyring = { version = "3", features = [
     "apple-native",

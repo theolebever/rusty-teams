@@ -3,8 +3,8 @@
 
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
-use app_base::notify::platform;
 use app_backend::notify::badge::badge_for;
+use app_base::notify::platform;
 
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// The count drawn last, so an unchanged count costs nothing; `usize::MAX` before the first.
@@ -25,7 +25,9 @@ fn handle() -> Option<platform::NativeHandle> {
 
 /// Flashes the taskbar button until the window comes to the front.
 pub fn flash() {
-    if let Some(handle) = handle() { platform::flash(handle); }
+    if let Some(handle) = handle() {
+        platform::flash(handle);
+    }
 }
 
 /// Whether a count reached the taskbar button yet (it needs the window's handle).
@@ -37,8 +39,12 @@ pub fn drawn() -> bool {
 pub fn set_badge(count: usize) {
     let Some(handle) = handle() else { return };
     let previous = SHOWN.swap(count, Ordering::Relaxed);
-    if previous == count { return; }
-    if count == 0 && previous != usize::MAX { platform::stop_flash(handle); }
+    if previous == count {
+        return;
+    }
+    if count == 0 && previous != usize::MAX {
+        platform::stop_flash(handle);
+    }
     #[cfg(windows)]
     {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};

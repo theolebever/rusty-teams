@@ -2,14 +2,14 @@
 //! limited to what Rune has a screen for. `on_key` is the window's fallback key handler: it only
 //! sees keys the focused control did not take, so composer formatting and field editing win.
 
+use crate::ui::{HOVER, INK, LINE, MUTED, WHITE, c, text, ts};
 use rune::*;
-use crate::ui::{c, text, ts, HOVER, INK, LINE, MUTED, WHITE};
 
-use crate::screens::{navigate, Screen};
+use crate::screens::{Screen, navigate};
+use crate::types::Actions;
+use crate::ui::{UiState, open_chat};
 use crate::view_chatlist::Pill;
 use teams_core::ForcedKind;
-use crate::types::Actions;
-use crate::ui::{open_chat, UiState};
 
 /// State of the keyboard-driven surfaces. `Default` is the closed, scrolled-to-end state.
 #[derive(Default)]
@@ -49,7 +49,12 @@ enum Group {
 }
 
 impl Group {
-    const ALL: [Group; 4] = [Group::General, Group::Navigation, Group::Messages, Group::Calls];
+    const ALL: [Group; 4] = [
+        Group::General,
+        Group::Navigation,
+        Group::Messages,
+        Group::Calls,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -96,7 +101,12 @@ struct Shortcut {
 }
 
 const fn sc(group: Group, label: &'static str, chord: &'static str, action: Action) -> Shortcut {
-    Shortcut { group, label, chord, action }
+    Shortcut {
+        group,
+        label,
+        chord,
+        action,
+    }
 }
 
 // `mod` is Ctrl here and Cmd on macOS. Left out: Alt+R (reply to the message under the
@@ -106,49 +116,244 @@ const SHORTCUTS: &[Shortcut] = &[
     sc(Group::General, "Zoom in", "mod+equal", Action::ZoomIn),
     sc(Group::General, "Zoom out", "mod+minus", Action::ZoomOut),
     sc(Group::General, "Reset zoom", "mod+0", Action::ZoomReset),
-    sc(Group::General, "Search chats and messages", "mod+k", Action::Switcher),
-    sc(Group::General, "Search chats and messages", "mod+e", Action::Switcher),
-    sc(Group::General, "Filter chats", "mod+shift+f", Action::FilterChats),
+    sc(
+        Group::General,
+        "Search chats and messages",
+        "mod+k",
+        Action::Switcher,
+    ),
+    sc(
+        Group::General,
+        "Search chats and messages",
+        "mod+e",
+        Action::Switcher,
+    ),
+    sc(
+        Group::General,
+        "Filter chats",
+        "mod+shift+f",
+        Action::FilterChats,
+    ),
     sc(Group::General, "New chat", "mod+n", Action::NewChat),
-    sc(Group::General, "Keyboard shortcuts", "mod+.", Action::Shortcuts),
-    sc(Group::General, "Settings", "mod+comma", Action::Screen(Screen::Settings)),
-    sc(Group::General, "Set presence status to Available", "alt+shift+q", Action::Presence(ForcedKind::Available)),
-    sc(Group::General, "Set presence status to Busy", "alt+shift+y", Action::Presence(ForcedKind::Busy)),
-    sc(Group::General, "Set presence status to Do Not Disturb", "alt+shift+u", Action::Presence(ForcedKind::DoNotDisturb)),
-    sc(Group::General, "Set presence status to Be Right Back", "alt+shift+k", Action::Presence(ForcedKind::BeRightBack)),
-    sc(Group::General, "Set presence status to Away", "alt+shift+w", Action::Presence(ForcedKind::Away)),
-    sc(Group::Navigation, "Open Activity", "mod+1", Action::Screen(Screen::Activity)),
-    sc(Group::Navigation, "Show Chats", "mod+2", Action::Screen(Screen::Chat)),
-    sc(Group::Navigation, "Show Teams", "mod+3", Action::Screen(Screen::Teams)),
+    sc(
+        Group::General,
+        "Keyboard shortcuts",
+        "mod+.",
+        Action::Shortcuts,
+    ),
+    sc(
+        Group::General,
+        "Settings",
+        "mod+comma",
+        Action::Screen(Screen::Settings),
+    ),
+    sc(
+        Group::General,
+        "Set presence status to Available",
+        "alt+shift+q",
+        Action::Presence(ForcedKind::Available),
+    ),
+    sc(
+        Group::General,
+        "Set presence status to Busy",
+        "alt+shift+y",
+        Action::Presence(ForcedKind::Busy),
+    ),
+    sc(
+        Group::General,
+        "Set presence status to Do Not Disturb",
+        "alt+shift+u",
+        Action::Presence(ForcedKind::DoNotDisturb),
+    ),
+    sc(
+        Group::General,
+        "Set presence status to Be Right Back",
+        "alt+shift+k",
+        Action::Presence(ForcedKind::BeRightBack),
+    ),
+    sc(
+        Group::General,
+        "Set presence status to Away",
+        "alt+shift+w",
+        Action::Presence(ForcedKind::Away),
+    ),
+    sc(
+        Group::Navigation,
+        "Open Activity",
+        "mod+1",
+        Action::Screen(Screen::Activity),
+    ),
+    sc(
+        Group::Navigation,
+        "Show Chats",
+        "mod+2",
+        Action::Screen(Screen::Chat),
+    ),
+    sc(
+        Group::Navigation,
+        "Show Teams",
+        "mod+3",
+        Action::Screen(Screen::Teams),
+    ),
     sc(Group::Navigation, "Open Saved", "mod+4", Action::Saved),
-    sc(Group::Navigation, "Open Calendar", "mod+shift+4", Action::Screen(Screen::Calendar)),
-    sc(Group::Navigation, "Show Calls", "mod+5", Action::Screen(Screen::Calls)),
-    sc(Group::Navigation, "Open Agents", "mod+6", Action::Screen(Screen::Agents)),
-    sc(Group::Navigation, "Previous chat", "alt+up", Action::PreviousChat),
+    sc(
+        Group::Navigation,
+        "Open Calendar",
+        "mod+shift+4",
+        Action::Screen(Screen::Calendar),
+    ),
+    sc(
+        Group::Navigation,
+        "Show Calls",
+        "mod+5",
+        Action::Screen(Screen::Calls),
+    ),
+    sc(
+        Group::Navigation,
+        "Open Agents",
+        "mod+6",
+        Action::Screen(Screen::Agents),
+    ),
+    sc(
+        Group::Navigation,
+        "Previous chat",
+        "alt+up",
+        Action::PreviousChat,
+    ),
     sc(Group::Navigation, "Next chat", "alt+down", Action::NextChat),
-    sc(Group::Navigation, "Previous unread chat", "ctrl+alt+up", Action::PreviousUnread),
-    sc(Group::Navigation, "Next unread chat", "ctrl+alt+down", Action::NextUnread),
-    sc(Group::Navigation, "Go to a specific chat or channel", "mod+g", Action::Switcher),
-    sc(Group::Navigation, "Go to a specific chat or channel", "ctrl+tab", Action::Switcher),
-    sc(Group::Navigation, "Go to compose box", "mod+r", Action::Compose),
-    sc(Group::Navigation, "Filter chat list by unread chats only", "ctrl+alt+u", Action::Filter(Some(Pill::Unread))),
-    sc(Group::Navigation, "Filter chat list by chats only", "ctrl+alt+c", Action::Filter(Some(Pill::Chats))),
-    sc(Group::Navigation, "Filter chat list by meeting chats only", "ctrl+alt+b", Action::Filter(Some(Pill::Meetings))),
-    sc(Group::Navigation, "Filter chat list by muted chats only", "ctrl+alt+q", Action::Filter(Some(Pill::Muted))),
-    sc(Group::Navigation, "Remove all filters in the chat list", "ctrl+alt+z", Action::Filter(None)),
+    sc(
+        Group::Navigation,
+        "Previous unread chat",
+        "ctrl+alt+up",
+        Action::PreviousUnread,
+    ),
+    sc(
+        Group::Navigation,
+        "Next unread chat",
+        "ctrl+alt+down",
+        Action::NextUnread,
+    ),
+    sc(
+        Group::Navigation,
+        "Go to a specific chat or channel",
+        "mod+g",
+        Action::Switcher,
+    ),
+    sc(
+        Group::Navigation,
+        "Go to a specific chat or channel",
+        "ctrl+tab",
+        Action::Switcher,
+    ),
+    sc(
+        Group::Navigation,
+        "Go to compose box",
+        "mod+r",
+        Action::Compose,
+    ),
+    sc(
+        Group::Navigation,
+        "Filter chat list by unread chats only",
+        "ctrl+alt+u",
+        Action::Filter(Some(Pill::Unread)),
+    ),
+    sc(
+        Group::Navigation,
+        "Filter chat list by chats only",
+        "ctrl+alt+c",
+        Action::Filter(Some(Pill::Chats)),
+    ),
+    sc(
+        Group::Navigation,
+        "Filter chat list by meeting chats only",
+        "ctrl+alt+b",
+        Action::Filter(Some(Pill::Meetings)),
+    ),
+    sc(
+        Group::Navigation,
+        "Filter chat list by muted chats only",
+        "ctrl+alt+q",
+        Action::Filter(Some(Pill::Muted)),
+    ),
+    sc(
+        Group::Navigation,
+        "Remove all filters in the chat list",
+        "ctrl+alt+z",
+        Action::Filter(None),
+    ),
     sc(Group::Messages, "Find in chat", "mod+f", Action::Find),
-    sc(Group::Messages, "Jump to newest message", "mod+j", Action::JumpNewest),
-    sc(Group::Messages, "Reply to the last message", "alt+shift+r", Action::ReplyToLast),
-    sc(Group::Messages, "Expand compose box", "mod+shift+x", Action::ExpandCompose),
-    sc(Group::Calls, "Join the meeting from its reminder", "mod+shift+j", Action::JoinReminder),
-    sc(Group::Calls, "Mute or unmute", "mod+shift+m", Action::Call(crate::calls::Shortcut::Mute)),
-    sc(Group::Calls, "Turn camera on or off", "mod+shift+o", Action::Call(crate::calls::Shortcut::Camera)),
-    sc(Group::Calls, "Hang up or leave", "mod+shift+h", Action::Call(crate::calls::Shortcut::Hangup)),
-    sc(Group::Calls, "Raise or lower hand", "mod+shift+k", Action::Call(crate::calls::Shortcut::Hand)),
-    sc(Group::Calls, "Share or stop sharing", "mod+shift+e", Action::Call(crate::calls::Shortcut::Share)),
-    sc(Group::Calls, "Accept video call", "mod+shift+a", Action::Call(crate::calls::Shortcut::Accept(true))),
-    sc(Group::Calls, "Accept audio call", "mod+shift+s", Action::Call(crate::calls::Shortcut::Accept(false))),
-    sc(Group::Calls, "Decline call", "mod+shift+d", Action::Call(crate::calls::Shortcut::Decline)),
+    sc(
+        Group::Messages,
+        "Jump to newest message",
+        "mod+j",
+        Action::JumpNewest,
+    ),
+    sc(
+        Group::Messages,
+        "Reply to the last message",
+        "alt+shift+r",
+        Action::ReplyToLast,
+    ),
+    sc(
+        Group::Messages,
+        "Expand compose box",
+        "mod+shift+x",
+        Action::ExpandCompose,
+    ),
+    sc(
+        Group::Calls,
+        "Join the meeting from its reminder",
+        "mod+shift+j",
+        Action::JoinReminder,
+    ),
+    sc(
+        Group::Calls,
+        "Mute or unmute",
+        "mod+shift+m",
+        Action::Call(crate::calls::Shortcut::Mute),
+    ),
+    sc(
+        Group::Calls,
+        "Turn camera on or off",
+        "mod+shift+o",
+        Action::Call(crate::calls::Shortcut::Camera),
+    ),
+    sc(
+        Group::Calls,
+        "Hang up or leave",
+        "mod+shift+h",
+        Action::Call(crate::calls::Shortcut::Hangup),
+    ),
+    sc(
+        Group::Calls,
+        "Raise or lower hand",
+        "mod+shift+k",
+        Action::Call(crate::calls::Shortcut::Hand),
+    ),
+    sc(
+        Group::Calls,
+        "Share or stop sharing",
+        "mod+shift+e",
+        Action::Call(crate::calls::Shortcut::Share),
+    ),
+    sc(
+        Group::Calls,
+        "Accept video call",
+        "mod+shift+a",
+        Action::Call(crate::calls::Shortcut::Accept(true)),
+    ),
+    sc(
+        Group::Calls,
+        "Accept audio call",
+        "mod+shift+s",
+        Action::Call(crate::calls::Shortcut::Accept(false)),
+    ),
+    sc(
+        Group::Calls,
+        "Decline call",
+        "mod+shift+d",
+        Action::Call(crate::calls::Shortcut::Decline),
+    ),
 ];
 
 /// "mod+shift+4" as "Ctrl+Shift+4".
@@ -160,7 +365,10 @@ fn display(chord: &str) -> String {
             "comma" => ",".to_owned(),
             other => {
                 let mut chars = other.chars();
-                chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
             }
         })
         .collect::<Vec<_>>()
@@ -175,7 +383,10 @@ pub fn on_key<A: Actions + 'static>(s: &mut UiState<A>, ev: &KeyEvent, tx: &mut 
     if s.nav.find.open && crate::find::on_key(s, ev, tx) {
         return true;
     }
-    let Some(shortcut) = SHORTCUTS.iter().find(|shortcut| Chord::parse(shortcut.chord).is_ok_and(|chord| chord.matches_tx(ev, tx))) else {
+    let Some(shortcut) = SHORTCUTS
+        .iter()
+        .find(|shortcut| Chord::parse(shortcut.chord).is_ok_and(|chord| chord.matches_tx(ev, tx)))
+    else {
         return false;
     };
     run(s, shortcut.action, tx)
@@ -221,8 +432,16 @@ fn run<A: Actions + 'static>(s: &mut UiState<A>, action: Action, tx: &mut Tx) ->
         }
         Action::JumpNewest => tx.scroll_to_bottom("messages"),
         Action::Presence(kind) => {
-            if s.read_only { return false; }
-            crate::status_menu::set_forced(s, Some(teams_core::ForcedAvailability { kind, expires_at: None }));
+            if s.read_only {
+                return false;
+            }
+            crate::status_menu::set_forced(
+                s,
+                Some(teams_core::ForcedAvailability {
+                    kind,
+                    expires_at: None,
+                }),
+            );
         }
         Action::Saved => {
             close_popups(s);
@@ -240,13 +459,23 @@ fn run<A: Actions + 'static>(s: &mut UiState<A>, action: Action, tx: &mut Tx) ->
         }
         Action::ReplyToLast => {
             let channel = crate::ui::active_target(s).is_some_and(|target| target.channel);
-            if channel || s.read_only { return false; }
-            let Some(last) = s.messages.iter().rev().find(|m| !m.system && !m.deleted) else { return false };
-            s.compose.reply = Some(crate::types::ReplyReference { message_id: last.id.clone(), sender: last.sender.clone(), text: last.text.clone() });
+            if channel || s.read_only {
+                return false;
+            }
+            let Some(last) = s.messages.iter().rev().find(|m| !m.system && !m.deleted) else {
+                return false;
+            };
+            s.compose.reply = Some(crate::types::ReplyReference {
+                message_id: last.id.clone(),
+                sender: last.sender.clone(),
+                text: last.text.clone(),
+            });
             tx.focus("composer", false);
         }
         Action::ExpandCompose => {
-            if s.selected.is_none() || s.read_only { return false; }
+            if s.selected.is_none() || s.read_only {
+                return false;
+            }
             s.format_open = !s.format_open;
         }
         Action::JoinReminder => return crate::reminders::join(s),
@@ -263,7 +492,8 @@ pub(crate) fn zoom<A: Actions>(s: &mut UiState<A>, direction: i32) {
         _ => appearance::DEFAULT_ZOOM,
     };
     s.actions.set_appearance(s.appearance);
-    s.toast.show(format!("{}%", appearance::zoom_percent(s.appearance.zoom)));
+    s.toast
+        .show(format!("{}%", appearance::zoom_percent(s.appearance.zoom)));
 }
 
 fn close_popups<A: Actions>(s: &mut UiState<A>) {
@@ -315,7 +545,12 @@ pub fn overlays<A: Actions + 'static>(s: &UiState<A>) -> Vec<El> {
 }
 
 /// A card pinned near the top of the window; clicking outside or Escape closes it.
-pub(crate) fn card<A: Actions + 'static>(key: &str, width: f32, body: El, close: fn(&mut UiState<A>)) -> El {
+pub(crate) fn card<A: Actions + 'static>(
+    key: &str,
+    width: f32,
+    body: El,
+    close: fn(&mut UiState<A>),
+) -> El {
     col()
         .key(key.to_owned())
         .absolute(0.0, 0.0)
@@ -324,21 +559,44 @@ pub(crate) fn card<A: Actions + 'static>(key: &str, width: f32, body: El, close:
         .items_center()
         .pt(72.0)
         .modal(true, close)
-        .child(col().w(width).max_h(520.0).radius(8.0).border(1.0, c(LINE)).fill(c(WHITE)).child(body))
+        .child(
+            col()
+                .w(width)
+                .max_h(520.0)
+                .radius(8.0)
+                .border(1.0, c(LINE))
+                .fill(c(WHITE))
+                .child(body),
+        )
 }
 
 fn dialog<A: Actions + 'static>() -> El {
     let mut list = col().w_full().px(16.0).pb(12.0).gap(2.0);
     for group in Group::ALL {
-        list = list.child(text(group.title()).font(ts(12.0, 600.0)).color(c(MUTED)).pt(10.0).pb(4.0));
+        list = list.child(
+            text(group.title())
+                .font(ts(12.0, 600.0))
+                .color(c(MUTED))
+                .pt(10.0)
+                .pb(4.0),
+        );
         for shortcut in SHORTCUTS.iter().filter(|shortcut| shortcut.group == group) {
             list = list.child(
                 row()
                     .w_full()
                     .h(28.0)
                     .center_y()
-                    .child(text(shortcut.label).font(ts(13.0, 400.0)).color(c(INK)).grow(1.0))
-                    .child(text(display(shortcut.chord)).font(ts(12.0, 600.0)).color(c(MUTED))),
+                    .child(
+                        text(shortcut.label)
+                            .font(ts(13.0, 400.0))
+                            .color(c(INK))
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(display(shortcut.chord))
+                            .font(ts(12.0, 600.0))
+                            .color(c(MUTED)),
+                    ),
             );
         }
     }
@@ -351,7 +609,12 @@ fn dialog<A: Actions + 'static>() -> El {
                 .h(48.0)
                 .px(16.0)
                 .center_y()
-                .child(text("Keyboard shortcuts").font(ts(16.0, 600.0)).color(c(INK)).grow(1.0))
+                .child(
+                    text("Keyboard shortcuts")
+                        .font(ts(16.0, 600.0))
+                        .color(c(INK))
+                        .grow(1.0),
+                )
                 .child(
                     row()
                         .key("shortcuts-close")
@@ -363,8 +626,20 @@ fn dialog<A: Actions + 'static>() -> El {
                         .child(crate::icons::sym("close", 16.0).color(c(MUTED))),
                 ),
         )
-        .child(col().key("shortcuts-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
-    card("shortcuts-dialog", 520.0, body, |s: &mut UiState<A>| s.nav.shortcuts_open = false)
+        .child(
+            col()
+                .key("shortcuts-list")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(list),
+        );
+    card("shortcuts-dialog", 520.0, body, |s: &mut UiState<A>| {
+        s.nav.shortcuts_open = false
+    })
 }
 
 #[cfg(test)]
@@ -393,12 +668,19 @@ mod tests {
     }
 
     fn chat(id: &str, title: &str, unread: bool) -> ChatRow {
-        ChatRow { id: id.into(), title: title.into(), preview: String::new(), unread, when: String::new() }
+        ChatRow {
+            id: id.into(),
+            title: title.into(),
+            preview: String::new(),
+            unread,
+            when: String::new(),
+        }
     }
 
     fn msg(i: usize, text: &str) -> MessageRow {
         MessageRow {
-            forwarded: false, importance: Default::default(),
+            forwarded: false,
+            importance: Default::default(),
             sender_id: None,
             system: false,
             id: format!("m{i}"),
@@ -415,15 +697,34 @@ mod tests {
     }
 
     pub(crate) fn rt() -> Runtime<UiState<Fake>> {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Fake::default()), crate::ui::view::<Fake>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Fake::default()),
+            crate::ui::view::<Fake>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.on_key = Some(on_key::<Fake>);
         rt.update(|s, _| {
-            s.apply(Update::Chats(vec![chat("a", "Alpha", false), chat("b", "Bravo", true), chat("c", "Charlie", false)]));
+            s.apply(Update::Chats(vec![
+                chat("a", "Alpha", false),
+                chat("b", "Bravo", true),
+                chat("c", "Charlie", false),
+            ]));
             s.selected = Some("a".into());
             s.apply(Update::Messages {
                 conversation_id: "a".into(),
-                rows: (0..80).map(|i| msg(i, &format!("note {i} {}", if i % 20 == 5 { "needle" } else { "hay" }))).collect(),
+                rows: (0..80)
+                    .map(|i| {
+                        msg(
+                            i,
+                            &format!("note {i} {}", if i % 20 == 5 { "needle" } else { "hay" }),
+                        )
+                    })
+                    .collect(),
             });
         });
         rt.frame(0.0);
@@ -438,7 +739,11 @@ mod tests {
     }
 
     pub(crate) fn ctrl() -> Mods {
-        Mods { cmd: true, ctrl: true, ..Default::default() }
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Default::default()
+        }
     }
 
     pub(crate) fn type_text(rt: &mut Runtime<UiState<Fake>>, text: &str) {
@@ -449,8 +754,14 @@ mod tests {
     fn find_matches_unicode_and_ignores_deleted_and_system_messages() {
         let rows = vec![
             msg(0, "ÉCOLE"),
-            MessageRow { deleted: true, ..msg(1, "école") },
-            MessageRow { system: true, ..msg(2, "école") },
+            MessageRow {
+                deleted: true,
+                ..msg(1, "école")
+            },
+            MessageRow {
+                system: true,
+                ..msg(2, "école")
+            },
             msg(3, "une école"),
         ];
         assert_eq!(crate::find::matches(&rows, " École "), vec![0, 3]);
@@ -480,18 +791,35 @@ mod tests {
     #[test]
     fn presence_saved_filter_and_reply_shortcuts() {
         let mut rt = rt();
-        let alt_shift = Mods { alt: true, shift: true, ..Default::default() };
+        let alt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
         press(&mut rt, Key::Text("y".into()), alt_shift);
-        assert_eq!(rt.state.own.status.forced.map(|forced| forced.kind), Some(ForcedKind::Busy));
+        assert_eq!(
+            rt.state.own.status.forced.map(|forced| forced.kind),
+            Some(ForcedKind::Busy)
+        );
         press(&mut rt, Key::Command('4'), ctrl());
         assert!(rt.state.chatlist.quick_view == Some(crate::quick_views::QuickView::Saved));
-        let ctrl_alt = Mods { alt: true, ..ctrl() };
+        let ctrl_alt = Mods {
+            alt: true,
+            ..ctrl()
+        };
         press(&mut rt, Key::Command('u'), ctrl_alt);
         assert!(rt.state.chatlist.filters.contains(&Pill::Unread));
         press(&mut rt, Key::Command('z'), ctrl_alt);
         assert!(rt.state.chatlist.filters.is_empty());
         press(&mut rt, Key::Text("r".into()), alt_shift);
-        assert_eq!(rt.state.compose.reply.as_ref().map(|reply| reply.message_id.as_str()), Some("m79"));
+        assert_eq!(
+            rt.state
+                .compose
+                .reply
+                .as_ref()
+                .map(|reply| reply.message_id.as_str()),
+            Some("m79")
+        );
     }
 
     #[test]
@@ -500,19 +828,31 @@ mod tests {
         press(&mut rt, Key::Command('k'), ctrl());
         assert!(rt.state.nav.switcher.is_some());
         type_text(&mut rt, "bra");
-        assert_eq!(rt.state.nav.switcher.as_ref().map(|s| s.edit.text.as_str()), Some("bra"));
+        assert_eq!(
+            rt.state.nav.switcher.as_ref().map(|s| s.edit.text.as_str()),
+            Some("bra")
+        );
     }
 
     #[test]
     fn alt_arrows_walk_the_chat_list() {
         let mut rt = rt();
-        let alt = Mods { alt: true, ..Default::default() };
+        let alt = Mods {
+            alt: true,
+            ..Default::default()
+        };
         press(&mut rt, Key::Down, alt);
         assert_eq!(rt.state.selected.as_deref(), Some("b"));
         press(&mut rt, Key::Up, alt);
         press(&mut rt, Key::Up, alt);
         assert_eq!(rt.state.selected.as_deref(), Some("c"));
-        assert!(rt.state.actions.calls.borrow().contains(&"open b".to_string()));
+        assert!(
+            rt.state
+                .actions
+                .calls
+                .borrow()
+                .contains(&"open b".to_string())
+        );
     }
 
     #[test]
@@ -528,9 +868,19 @@ mod tests {
     #[test]
     fn mute_shortcut_needs_a_call() {
         let mut rt = rt();
-        let mods = Mods { shift: true, ..ctrl() };
+        let mods = Mods {
+            shift: true,
+            ..ctrl()
+        };
         press(&mut rt, Key::Command('m'), mods);
-        assert!(!rt.state.actions.calls.borrow().iter().any(|c| c.starts_with("call")));
+        assert!(
+            !rt.state
+                .actions
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c.starts_with("call"))
+        );
     }
 
     #[test]
@@ -570,15 +920,27 @@ mod tests {
         press(&mut rt, Key::Command('f'), ctrl());
         assert!(rt.state.nav.find.open);
         type_text(&mut rt, "needle");
-        assert_eq!(crate::find::matches(&rt.state.messages, "needle"), vec![5, 25, 45, 65]);
+        assert_eq!(
+            crate::find::matches(&rt.state.messages, "needle"),
+            vec![5, 25, 45, 65]
+        );
         press(&mut rt, Key::Enter, Mods::default());
-        assert_eq!(rt.state.nav.find.current, 3, "the first move lands on the newest match");
+        assert_eq!(
+            rt.state.nav.find.current, 3,
+            "the first move lands on the newest match"
+        );
         press(&mut rt, Key::Up, Mods::default());
         assert_eq!(rt.state.nav.find.current, 2);
         press(&mut rt, Key::Down, Mods::default());
         assert_eq!(rt.state.nav.find.current, 3);
         click(&mut rt, "find-older");
-        assert!(rt.state.actions.calls.borrow().contains(&"older a".to_string()));
+        assert!(
+            rt.state
+                .actions
+                .calls
+                .borrow()
+                .contains(&"older a".to_string())
+        );
         press(&mut rt, Key::Escape, Mods::default());
         assert!(!rt.state.nav.find.open);
     }

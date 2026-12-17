@@ -22,7 +22,11 @@ pub fn apply<S>(cx: &mut Cx<S>, settings: &AppearanceSettings) {
 
 /// Identifies the resolved theme, for keys that cache built rows (`virtual_rows_version`).
 pub fn version() -> String {
-    format!("{}:{:?}", schemes::active_scheme().id, schemes::active_shade())
+    format!(
+        "{}:{:?}",
+        schemes::active_scheme().id,
+        schemes::active_shade()
+    )
 }
 
 #[cfg(test)]
@@ -42,19 +46,31 @@ mod tests {
 
     impl Actions for Quiet {
         fn open(&self, _conversation_id: &str) {}
-        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {}
+        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {
+        }
     }
 
     fn rt(system_dark: bool) -> Runtime<UiState<Quiet>> {
-        let env = Env { system_dark, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Quiet), crate::ui::view::<Quiet>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Quiet),
+            crate::ui::view::<Quiet>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
         rt
     }
 
     fn choose(rt: &mut Runtime<UiState<Quiet>>, theme: ThemeChoice) {
         rt.update(move |s, _| {
-            s.apply(Update::Appearance(AppearanceSettings { theme, ..Default::default() }));
+            s.apply(Update::Appearance(AppearanceSettings {
+                theme,
+                ..Default::default()
+            }));
         });
         rt.frame(1.0 / 60.0);
     }
@@ -63,7 +79,12 @@ mod tests {
     fn rune_uses_the_chosen_color_scheme() {
         let mut rt = rt(false);
         assert_eq!(schemes::active_scheme().id, schemes::default_scheme().id);
-        rt.update(|s, _| s.apply(Update::Appearance(AppearanceSettings { color_scheme: &schemes::TEAMS, ..Default::default() })));
+        rt.update(|s, _| {
+            s.apply(Update::Appearance(AppearanceSettings {
+                color_scheme: &schemes::TEAMS,
+                ..Default::default()
+            }))
+        });
         rt.frame(1.0 / 60.0);
         assert_eq!(schemes::active_scheme().id, "teams");
         assert_eq!(schemes::active_palette().accent, 0x5b5fc7);
@@ -116,7 +137,11 @@ mod tests {
             "#DADDF5", "#C4314B", "#FFF4CE",
         ] {
             let raw = rune::color::hex(hex).expect("valid literal");
-            assert_ne!(crate::settings::color(hex), raw, "{hex} leaks the light theme");
+            assert_ne!(
+                crate::settings::color(hex),
+                raw,
+                "{hex} leaks the light theme"
+            );
         }
     }
 
@@ -133,8 +158,12 @@ mod tests {
         assert_ne!(mapped, raw, "the find highlight leaks a fixed light yellow");
 
         let palette = schemes::active_palette();
-        let selection = rune::color::hex(&format!("#{:06X}", palette.selection)).expect("8-digit palette literal");
-        assert_eq!(mapped, selection, "the highlight must follow the palette's selection role");
+        let selection = rune::color::hex(&format!("#{:06X}", palette.selection))
+            .expect("8-digit palette literal");
+        assert_eq!(
+            mapped, selection,
+            "the highlight must follow the palette's selection role"
+        );
 
         // Also check the other shades: the mapping must never fall back to the hard-coded yellow.
         schemes::set_thread_shade(Some(Shade::Light));
@@ -162,10 +191,15 @@ mod tests {
         schemes::set_thread_scheme(Some("rusty-teams"));
         schemes::set_thread_shade(Some(Shade::Dark));
         let palette = schemes::active_palette();
-        let background = rune::color::hex(&format!("#{:06X}", palette.background)).expect("palette literal");
-        let hover = rune::color::hex(&format!("#{:06X}", palette.popup_hover)).expect("palette literal");
+        let background =
+            rune::color::hex(&format!("#{:06X}", palette.background)).expect("palette literal");
+        let hover =
+            rune::color::hex(&format!("#{:06X}", palette.popup_hover)).expect("palette literal");
         assert_eq!(crate::settings::color("#F5F5F5"), background);
-        assert_ne!(background, hover, "dark background and hover must be distinguishable");
+        assert_ne!(
+            background, hover,
+            "dark background and hover must be distinguishable"
+        );
         assert_ne!(crate::settings::color("#F5F5F5"), hover);
     }
 }

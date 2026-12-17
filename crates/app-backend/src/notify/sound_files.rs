@@ -9,7 +9,8 @@ const SOUND_DIRECTORY: &str = "sounds";
 const PARTIAL_SUFFIX: &str = ".partial";
 
 pub fn cache_directory() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", store::DATA_DIR_NAME)
+    store::account::process()
+        .dirs()
         .map(|directories| directories.cache_dir().join(SOUND_DIRECTORY))
 }
 

@@ -13,9 +13,6 @@ pub mod hosted;
 #[cfg(all(windows, feature = "gpui"))]
 use app_base::task_dialog::sdk;
 
-#[cfg(all(windows, feature = "gpui"))]
-pub use hosted::install_host;
-
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct UrlDialog {
@@ -43,8 +40,13 @@ pub enum UrlDialogNext {
 }
 
 #[cfg(all(windows, feature = "gpui"))]
-pub fn open_url_dialog(dialog: UrlDialog, engine: Option<Arc<Engine>>, cx: &mut App) {
-    hosted::open(dialog, engine, cx);
+pub fn open_url_dialog(
+    dialog: UrlDialog,
+    host: Option<Arc<webview::WebViewTransport>>,
+    engine: Option<Arc<Engine>>,
+    cx: &mut App,
+) {
+    hosted::open(dialog, host, engine, cx);
 }
 
 #[cfg(all(not(windows), feature = "gpui"))]

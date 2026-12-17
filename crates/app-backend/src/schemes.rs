@@ -614,6 +614,15 @@ mod tests {
                     );
                 }
             }
+            for ground in palette.avatar_palette {
+                let ratio = contrast(0xffffff, ground);
+                assert!(
+                    ratio >= 4.5,
+                    "{} {:?}: white initials on #{ground:06x} are {ratio:.2}",
+                    scheme.id,
+                    palette.shade
+                );
+            }
             assert!(
                 contrast(palette.on_accent, palette.accent) >= 4.5,
                 "{} {:?}: on_accent",

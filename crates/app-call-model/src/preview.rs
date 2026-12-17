@@ -19,11 +19,29 @@ use super::pictures::CallPictures;
 const PREVIEW_MAX_WIDTH: u32 = 640;
 const FPS_WINDOW: Duration = Duration::from_millis(900);
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum BackgroundStatus {
+    WaitingForDownload {
+        missing: bool,
+    },
+    Loading,
+    #[default]
+    Applied,
+    Failed(u64),
+}
+
+#[derive(Default)]
+struct BackgroundRequest {
+    id: u64,
+    pick: BackgroundPick,
+    status: BackgroundStatus,
+}
+
 pub struct CameraPreview {
     hub: Arc<VideoHub>,
     pictures: CallPictures,
     blur: Arc<BlurSettings>,
-    background_request: Arc<Mutex<u64>>,
+    background_request: Arc<Mutex<BackgroundRequest>>,
     capture: Option<Capture>,
     frames: Arc<AtomicU64>,
     failure: Arc<Mutex<Option<String>>>,
@@ -38,7 +56,7 @@ impl CameraPreview {
             hub: VideoHub::new(sender),
             pictures: CallPictures::default(),
             blur: Arc::new(BlurSettings::default()),
-            background_request: Arc::new(Mutex::new(0)),
+            background_request: Arc::new(Mutex::new(BackgroundRequest::default())),
             capture: None,
             frames: Arc::new(AtomicU64::new(0)),
             failure: Arc::new(Mutex::new(None)),
@@ -74,6 +92,7 @@ impl CameraPreview {
                 }
             },
             move |reason| *failure.lock().expect("preview failure lock") = Some(reason),
+            |_| {},
         );
         match started {
             Ok(capture) => self.capture = Some(capture),
@@ -91,40 +110,78 @@ impl CameraPreview {
         }
     }
 
-    pub fn set_background(&self, choice: BackgroundChoice) {
+    pub fn sync_background(&mut self, library: &BackgroundLibrary, pick: &BackgroundPick) -> bool {
         let mut latest = self
             .background_request
             .lock()
             .expect("background request lock");
-        *latest += 1;
-        let request = *latest;
-        match choice {
-            BackgroundChoice::None => self.apply_background(false, None),
-            BackgroundChoice::Blur => self.apply_background(true, None),
+        let selection = library.selection_revision;
+        if &latest.pick == pick {
+            match latest.status {
+                BackgroundStatus::Applied | BackgroundStatus::Loading => return false,
+                BackgroundStatus::Failed(revision) if revision == selection => return false,
+                _ => {}
+            }
+        }
+        let choice = library
+            .choice_for(pick)
+            .unwrap_or(BackgroundChoice::Pending);
+        let waiting = BackgroundStatus::WaitingForDownload {
+            missing: library.selection_missing(),
+        };
+        if choice == BackgroundChoice::Pending && &latest.pick == pick && latest.status == waiting {
+            return false;
+        }
+        latest.id += 1;
+        latest.pick = pick.clone();
+        latest.status = match choice {
+            BackgroundChoice::None | BackgroundChoice::Blur => {
+                self.blur.set_picture(None);
+                self.blur.set_enabled(choice == BackgroundChoice::Blur);
+                BackgroundStatus::Applied
+            }
+            BackgroundChoice::Pending => {
+                self.blur.wait_for_background();
+                waiting
+            }
             BackgroundChoice::Image(path) => {
+                self.blur.wait_for_background();
+                let request = latest.id;
                 let blur = self.blur.clone();
                 let latest_request = self.background_request.clone();
                 std::thread::spawn(move || {
-                    let Ok(picture) = BackgroundPicture::load(&path) else {
+                    let picture = BackgroundPicture::load(&path);
+                    let mut latest = latest_request.lock().expect("background request lock");
+                    if latest.id != request {
                         return;
-                    };
-                    let latest = latest_request.lock().expect("background request lock");
-                    if *latest == request {
+                    }
+                    if let Ok(picture) = picture {
                         blur.set_picture(Some(Arc::new(picture)));
                         blur.set_enabled(true);
+                        latest.status = BackgroundStatus::Applied;
+                    } else {
+                        latest.status = BackgroundStatus::Failed(selection);
                     }
                 });
+                BackgroundStatus::Loading
             }
-        }
+        };
+        true
+    }
+
+    pub fn background_failed(&self) -> bool {
+        let latest = self
+            .background_request
+            .lock()
+            .expect("background request lock");
+        matches!(
+            latest.status,
+            BackgroundStatus::Failed(_) | BackgroundStatus::WaitingForDownload { missing: true }
+        )
     }
 
     pub fn set_effects(&self, effects: CameraEffects) {
         self.blur.set_effects(effects);
-    }
-
-    fn apply_background(&self, enabled: bool, picture: Option<Arc<BackgroundPicture>>) {
-        self.blur.set_picture(picture);
-        self.blur.set_enabled(enabled);
     }
 
     pub fn take_frames(&mut self) {
@@ -177,61 +234,148 @@ pub fn frames_per_second(frames: u64, elapsed: Duration) -> f32 {
     frames as f32 / elapsed.as_secs_f32()
 }
 
-pub fn preview_backgrounds(library: &BackgroundLibrary) -> Vec<(BackgroundPick, String)> {
-    let defaults = library
-        .shown()
-        .iter()
-        .filter(|image| library.cached_image(&image.id).is_some())
-        .map(|image| {
-            (
-                BackgroundPick::Default(image.id.clone()),
-                image.name.clone(),
-            )
-        });
-    let customs = library
-        .customs
-        .iter()
-        .filter(|path| path.exists())
-        .map(|path| {
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            (BackgroundPick::Custom(path.clone()), name)
-        });
-    [
-        (BackgroundPick::None, "None".to_owned()),
-        (BackgroundPick::Blur, "Blur".to_owned()),
-    ]
-    .into_iter()
-    .chain(defaults)
-    .chain(customs)
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{
-        BackgroundLibrary, BackgroundPick, CameraPreview, frames_per_second, preview_backgrounds,
-    };
+    use super::{BackgroundStatus, CameraPreview, frames_per_second};
+    use crate::background::{BackgroundLibrary, BackgroundPick};
+
+    fn wait_for_decode(preview: &CameraPreview) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while preview.background_request.lock().unwrap().status == BackgroundStatus::Loading {
+            assert!(Instant::now() < deadline, "preview decode never finished");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_saved_background_downloads_even_with_a_complete_thumbnail_catalog() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("config.json"),
+            r#"{"videoBackgroundImages":[{"id":"office","src":"office.png"}]}"#,
+        )
+        .unwrap();
+        let mut library = BackgroundLibrary::new(directory.path().to_owned());
+        let image = library.find("office").unwrap().clone();
+        let thumbnail = library.cache.thumbnail_path(&image);
+        std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+        std::fs::write(thumbnail, b"thumbnail").unwrap();
+        assert!(!library.needs_refresh());
+
+        let pick = BackgroundPick::from_meta("default:office");
+        let (mut preview, _receiver) = CameraPreview::new();
+        assert!(preview.sync_background(&library, &pick));
+        assert!(preview.blur.enabled());
+        assert_eq!(library.begin_download(&pick), Some(image.clone()));
+        assert_eq!(library.begin_download(&pick), None, "already downloading");
+        library.finish_download(&image.id);
+        assert_eq!(library.begin_download(&pick), Some(image.clone()), "retry");
+        let path = library.cache.image_path(&image);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbImage::new(2, 2).save(&path).unwrap();
+        library.finish_download(&image.id);
+        assert_eq!(library.begin_download(&pick), None);
+        assert!(preview.sync_background(&library, &pick));
+        wait_for_decode(&preview);
+        assert_eq!(
+            preview.background_request.lock().unwrap().status,
+            BackgroundStatus::Applied
+        );
+    }
+
+    #[test]
+    fn a_failed_preview_background_stays_covered_and_retries_only_on_reselection() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = BackgroundLibrary::new(directory.path().to_owned());
+        let path = directory.path().join("office.png");
+        std::fs::write(&path, b"not a picture").unwrap();
+        let pick = BackgroundPick::Custom(path.clone());
+        let (mut preview, _receiver) = CameraPreview::new();
+        assert!(preview.sync_background(&library, &pick));
+        wait_for_decode(&preview);
+        assert!(preview.background_failed());
+        assert!(preview.blur.enabled());
+
+        image::RgbImage::new(2, 2).save(&path).unwrap();
+        assert!(!preview.sync_background(&library, &pick));
+        assert!(preview.background_failed());
+        library.selection_revision += 1;
+        assert!(preview.sync_background(&library, &pick));
+        wait_for_decode(&preview);
+        assert_eq!(
+            preview.background_request.lock().unwrap().status,
+            BackgroundStatus::Applied
+        );
+        assert!(!preview.background_failed());
+        assert!(preview.blur.enabled());
+        assert!(!preview.sync_background(&library, &pick));
+    }
+
+    #[test]
+    fn a_missing_catalog_entry_reports_failure_until_a_retry_recovers_the_preview() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = BackgroundLibrary::new(directory.path().to_owned());
+        let pick = BackgroundPick::from_meta("default:office");
+        let (mut preview, _receiver) = CameraPreview::new();
+        assert!(preview.sync_background(&library, &pick));
+        assert!(!preview.background_failed());
+        assert!(library.begin_refresh(&pick));
+        library.finish_refresh(&pick, None);
+        assert!(preview.sync_background(&library, &pick));
+        assert!(preview.background_failed());
+        assert!(preview.blur.enabled());
+        assert!(!preview.sync_background(&library, &pick));
+
+        let catalog = calling::background::parse_catalog(&serde_json::json!({
+            "videoBackgroundImages": [{"id": "office", "src": "office.png"}]
+        }));
+        assert!(library.begin_refresh(&pick));
+        library.finish_refresh(&pick, Some(catalog));
+        assert!(preview.sync_background(&library, &pick));
+        assert!(!preview.background_failed());
+        assert!(preview.blur.enabled());
+
+        let image = library.begin_download(&pick).unwrap();
+        assert!(library.begin_refresh(&pick));
+        library.finish_refresh(&pick, Some(vec![]));
+        let path = library.cache.image_path(&image);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbImage::new(2, 2).save(path).unwrap();
+        library.finish_download(&image.id);
+        assert!(preview.sync_background(&library, &pick));
+        wait_for_decode(&preview);
+        assert_eq!(
+            preview.background_request.lock().unwrap().status,
+            BackgroundStatus::Applied
+        );
+    }
+
+    #[test]
+    fn a_missing_preview_background_keeps_the_camera_covered_until_none_is_chosen() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = BackgroundLibrary::new(directory.path().to_owned());
+        let (mut preview, _receiver) = CameraPreview::new();
+        let pick = BackgroundPick::Default("office".into());
+        assert!(library.begin_refresh(&pick));
+        library.finish_refresh(&pick, None);
+        assert!(preview.sync_background(&library, &pick));
+        assert!(preview.background_failed());
+        assert!(preview.blur.enabled());
+        assert!(!preview.sync_background(&library, &pick));
+        library.selection_revision += 1;
+        assert!(!library.selection_missing());
+        assert!(preview.sync_background(&library, &BackgroundPick::None));
+        assert!(!preview.background_failed());
+        assert!(!preview.blur.enabled());
+    }
 
     #[test]
     fn frames_per_second_divides_by_elapsed_time() {
         assert_eq!(frames_per_second(30, Duration::from_secs(1)), 30.);
         assert_eq!(frames_per_second(15, Duration::from_millis(500)), 30.);
         assert_eq!(frames_per_second(10, Duration::ZERO), 0.);
-    }
-
-    #[test]
-    fn the_background_choices_start_with_none_and_blur() {
-        let library =
-            BackgroundLibrary::new(std::env::temp_dir().join("teams-preview-test-no-cache"));
-        let picks: Vec<BackgroundPick> = preview_backgrounds(&library)
-            .into_iter()
-            .map(|(pick, _)| pick)
-            .collect();
-        assert_eq!(picks, vec![BackgroundPick::None, BackgroundPick::Blur]);
     }
 
     #[test]

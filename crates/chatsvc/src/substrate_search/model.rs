@@ -246,30 +246,16 @@ pub fn parse_suggestions(body: &Value) -> Suggestions {
     for group in wire.groups {
         let items = group.suggestions.iter();
         match group.group_type.as_str() {
-            "People" => suggestions
-                .people
-                .extend(items.filter_map(person)),
-            "Chat" => suggestions
-                .chats
-                .extend(items.filter_map(chat)),
-            "Channel" => suggestions
-                .channels
-                .extend(items.filter_map(channel)),
-            "Team" => suggestions
-                .teams
-                .extend(items.filter_map(team)),
+            "People" => suggestions.people.extend(items.filter_map(person)),
+            "Chat" => suggestions.chats.extend(items.filter_map(chat)),
+            "Channel" => suggestions.channels.extend(items.filter_map(channel)),
+            "Team" => suggestions.teams.extend(items.filter_map(team)),
             "Message" => suggestions
                 .messages
                 .extend(items.filter_map(|item| message(item, None))),
-            "File" => suggestions
-                .files
-                .extend(items.filter_map(file)),
-            "Event" => suggestions
-                .events
-                .extend(items.filter_map(event)),
-            "Text" => suggestions
-                .texts
-                .extend(items.filter_map(text)),
+            "File" => suggestions.files.extend(items.filter_map(file)),
+            "Event" => suggestions.events.extend(items.filter_map(event)),
+            "Text" => suggestions.texts.extend(items.filter_map(text)),
             _ => {}
         }
     }

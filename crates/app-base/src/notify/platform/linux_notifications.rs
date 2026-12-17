@@ -9,8 +9,8 @@ use futures_util::StreamExt;
 use zbus::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::APP_NAME;
 use crate::linux_desktop::DESKTOP_ID;
+use crate::notify::wake::Waker;
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -30,6 +30,7 @@ pub struct NotificationImage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusNotification {
     pub logical_key: String,
+    pub message_count: Option<u32>,
     pub replace_key: String,
     pub summary: String,
     pub body: String,
@@ -77,6 +78,7 @@ struct Published {
 #[derive(Default)]
 struct History {
     by_replace: HashMap<String, u32>,
+    logical_keys: HashMap<u32, String>,
     /// Replace keys, oldest first, to drop the oldest beyond [`HISTORY_LIMIT`].
     order: std::collections::VecDeque<String>,
 }
@@ -88,7 +90,7 @@ const HISTORY_LIMIT: usize = 200;
 const CLOSED_EXPIRED: u32 = 1;
 
 impl History {
-    fn keep(&mut self, replace_key: String, dbus_id: u32) {
+    fn keep(&mut self, replace_key: String, dbus_id: u32, logical_key: String) {
         // Only a conversation's entry can be withdrawn; `conversation:` alone is a status toast
         // for someone without a 1:1 chat.
         if !replace_key
@@ -99,10 +101,15 @@ impl History {
         }
         self.order.retain(|kept| *kept != replace_key);
         self.order.push_back(replace_key.clone());
-        self.by_replace.insert(replace_key, dbus_id);
+        if let Some(previous) = self.by_replace.insert(replace_key, dbus_id) {
+            self.logical_keys.remove(&previous);
+        }
+        self.logical_keys.insert(dbus_id, logical_key);
         while self.order.len() > HISTORY_LIMIT {
-            if let Some(oldest) = self.order.pop_front() {
-                self.by_replace.remove(&oldest);
+            if let Some(oldest) = self.order.pop_front()
+                && let Some(dbus_id) = self.by_replace.remove(&oldest)
+            {
+                self.logical_keys.remove(&dbus_id);
             }
         }
     }
@@ -111,9 +118,15 @@ impl History {
         self.by_replace.get(replace_key).copied()
     }
 
+    fn logical_key(&self, dbus_id: u32) -> Option<&String> {
+        self.logical_keys.get(&dbus_id)
+    }
+
     fn take(&mut self, replace_key: &str) -> Option<u32> {
         self.order.retain(|kept| kept != replace_key);
-        self.by_replace.remove(replace_key)
+        let dbus_id = self.by_replace.remove(replace_key)?;
+        self.logical_keys.remove(&dbus_id);
+        Some(dbus_id)
     }
 
     /// The desktop closed the notification itself (the user dismissed it, or cleared the list).
@@ -122,6 +135,7 @@ impl History {
             return;
         }
         self.by_replace.retain(|_, kept| *kept != dbus_id);
+        self.logical_keys.remove(&dbus_id);
         let by_replace = &self.by_replace;
         self.order.retain(|kept| by_replace.contains_key(kept));
     }
@@ -140,7 +154,8 @@ struct Startup {
 }
 
 impl DesktopNotifications {
-    pub fn start() -> Option<Self> {
+    /// Clicks, replies and closes wake `waker`'s loop, which then polls them.
+    pub fn start(waker: Waker) -> Option<Self> {
         let (command_tx, command_rx) = channel();
         let (event_tx, event_rx) = channel();
         let (ready_tx, ready_rx) = channel();
@@ -157,7 +172,7 @@ impl DesktopNotifications {
                         return;
                     }
                 };
-                runtime.block_on(worker(command_rx, event_tx, ready_tx));
+                runtime.block_on(worker(command_rx, event_tx, ready_tx, waker));
             })
             .ok()?;
         Some(Self {
@@ -254,10 +269,17 @@ fn fingerprint(note: &BusNotification) -> u64 {
     note.timeout_ms.hash(&mut hasher);
     note.urgency.hash(&mut hasher);
     note.category.hash(&mut hasher);
-    note.image
-        .as_ref()
-        .map(|image| (image.width, image.height, image.rgba.len()))
-        .hash(&mut hasher);
+    // Some desktops show a replacement as a fresh banner. Include a cached
+    // avatar on delivery, but don't resend a message just because it loaded.
+    if let Some(count) = note.message_count {
+        // Bundled messages can have identical text when previews are off.
+        count.hash(&mut hasher);
+    } else {
+        note.image
+            .as_ref()
+            .map(|image| (image.width, image.height, image.rgba.len()))
+            .hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -265,6 +287,7 @@ async fn worker(
     commands: Receiver<Command>,
     events: Sender<NotificationEvent>,
     ready: Sender<Result<(), String>>,
+    waker: Waker,
 ) {
     let connection = match Connection::session().await {
         Ok(connection) => connection,
@@ -305,9 +328,10 @@ async fn worker(
             message = action_stream.next() => {
                 let Some(message) = message else { break };
                 if let Ok(message) = message
-                    && let Some(event) = parse_action_invoked(&message, &by_dbus)
+                    && let Some(event) = parse_action_invoked(&message, &by_dbus, &history)
                 {
                     let _ = events.send(event);
+                    waker.wake();
                 }
             }
             message = async {
@@ -317,9 +341,10 @@ async fn worker(
                 }
             } => {
                 if let Some(Ok(message)) = message
-                    && let Some(event) = parse_replied(&message, &by_dbus)
+                    && let Some(event) = parse_replied(&message, &by_dbus, &history)
                 {
                     let _ = events.send(event);
+                    waker.wake();
                 }
             }
             message = async {
@@ -334,6 +359,7 @@ async fn worker(
                     }
                     if let Some(event) = parse_closed(&message, &by_dbus) {
                         let _ = events.send(event);
+                        waker.wake();
                     }
                 }
             }
@@ -411,7 +437,11 @@ async fn apply_sync(
             true
         } else {
             by_dbus.remove(&published.dbus_id);
-            history.keep(key.clone(), published.dbus_id);
+            history.keep(
+                key.clone(),
+                published.dbus_id,
+                published.logical_key.clone(),
+            );
             false
         }
     });
@@ -530,7 +560,7 @@ async fn notify(
             Some(INTERFACE),
             "Notify",
             &(
-                APP_NAME,
+                &*crate::app_name(),
                 replaces_id,
                 "",
                 note.summary.as_str(),
@@ -569,9 +599,10 @@ async fn receive_signal(
 fn parse_action_invoked(
     message: &zbus::Message,
     by_dbus: &HashMap<u32, String>,
+    history: &History,
 ) -> Option<NotificationEvent> {
     let (id, action_key): (u32, String) = message.body().deserialize().ok()?;
-    let logical_key = by_dbus.get(&id)?.clone();
+    let logical_key = by_dbus.get(&id).or(history.logical_key(id))?.clone();
     if action_key == "inline-reply" {
         return None;
     }
@@ -588,9 +619,10 @@ fn parse_action_invoked(
 fn parse_replied(
     message: &zbus::Message,
     by_dbus: &HashMap<u32, String>,
+    history: &History,
 ) -> Option<NotificationEvent> {
     let (id, text): (u32, String) = message.body().deserialize().ok()?;
-    let logical_key = by_dbus.get(&id)?.clone();
+    let logical_key = by_dbus.get(&id).or(history.logical_key(id))?.clone();
     Some(NotificationEvent::Reply { logical_key, text })
 }
 
@@ -652,9 +684,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fingerprint_changes_with_body() {
+    fn a_late_avatar_does_not_reannounce_a_message_but_new_content_does() {
         let mut note = BusNotification {
             logical_key: "message:1".into(),
+            message_count: Some(1),
             replace_key: "conversation:a".into(),
             summary: "Priya".into(),
             body: "one".into(),
@@ -665,15 +698,27 @@ mod tests {
             image: None,
         };
         let first = fingerprint(&note);
+        note.image = Some(NotificationImage {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        });
+        assert_eq!(first, fingerprint(&note));
         note.body = "two".into();
+        assert_ne!(first, fingerprint(&note));
+        note.body = "one".into();
+        note.message_count = Some(2);
+        assert_ne!(first, fingerprint(&note));
+        note.message_count = Some(1);
+        note.logical_key = "message:2".into();
         assert_ne!(first, fingerprint(&note));
     }
 
     #[test]
     fn history_keeps_one_entry_per_replace_key() {
         let mut history = History::default();
-        history.keep("conversation:a".into(), 7);
-        history.keep("conversation:a".into(), 9);
+        history.keep("conversation:a".into(), 7, "message:7".into());
+        history.keep("conversation:a".into(), 9, "message:9".into());
         assert_eq!(history.take("conversation:a"), Some(9));
         assert_eq!(history.take("conversation:a"), None);
     }
@@ -681,8 +726,8 @@ mod tests {
     #[test]
     fn history_forgets_what_the_desktop_closed() {
         let mut history = History::default();
-        history.keep("conversation:a".into(), 7);
-        history.keep("conversation:b".into(), 8);
+        history.keep("conversation:a".into(), 7, "message:7".into());
+        history.keep("conversation:b".into(), 8, "message:8".into());
         history.forget(7, 2);
         assert_eq!(history.take("conversation:a"), None);
         assert_eq!(history.take("conversation:b"), Some(8));
@@ -691,15 +736,15 @@ mod tests {
     #[test]
     fn history_keeps_only_conversations() {
         let mut history = History::default();
-        history.keep("conversation:".into(), 7);
-        history.keep("ring:1".into(), 8);
+        history.keep("conversation:".into(), 7, "message:7".into());
+        history.keep("ring:1".into(), 8, "ring:1".into());
         assert!(history.by_replace.is_empty());
     }
 
     #[test]
     fn history_keeps_an_expired_entry() {
         let mut history = History::default();
-        history.keep("conversation:a".into(), 7);
+        history.keep("conversation:a".into(), 7, "message:7".into());
         history.forget(7, CLOSED_EXPIRED);
         assert_eq!(history.take("conversation:a"), Some(7));
     }
@@ -708,11 +753,37 @@ mod tests {
     fn history_drops_the_oldest_beyond_the_limit() {
         let mut history = History::default();
         for index in 0..=HISTORY_LIMIT {
-            history.keep(format!("conversation:{index}"), index as u32);
+            history.keep(
+                format!("conversation:{index}"),
+                index as u32,
+                format!("message:{index}"),
+            );
         }
         assert_eq!(history.take("conversation:0"), None);
         assert_eq!(history.take("conversation:1"), Some(1));
         assert_eq!(history.by_replace.len(), HISTORY_LIMIT - 1);
+        assert_eq!(history.logical_keys.len(), HISTORY_LIMIT - 1);
+    }
+
+    #[test]
+    fn history_finds_the_logical_key_of_a_kept_entry() {
+        let mut history = History::default();
+        history.keep("conversation:a".into(), 7, "message:1".into());
+        assert_eq!(
+            history.logical_key(7).map(String::as_str),
+            Some("message:1")
+        );
+        history.keep("conversation:a".into(), 9, "message:2".into());
+        assert_eq!(history.logical_key(7), None);
+        assert_eq!(
+            history.logical_key(9).map(String::as_str),
+            Some("message:2")
+        );
+        history.forget(9, 2);
+        assert_eq!(history.logical_key(9), None);
+        history.keep("conversation:b".into(), 11, "message:3".into());
+        history.take("conversation:b");
+        assert_eq!(history.logical_key(11), None);
     }
 
     #[test]

@@ -35,13 +35,15 @@ pub fn rows(app: &Entity<AppState>, cx: &App) -> Vec<Div> {
         .unwrap_or_default();
     let region_label = |region: Option<Region>| match region {
         Some(region) => region.label(),
+        // `LANG=C` or no locale at all: nothing to name in brackets.
+        None if system_region.is_empty() => tr("settings.appearance.language.follow_system"),
         None => tr_with(
             "settings.appearance.region.follow_system",
             &[("region", &system_region)],
         ),
     };
     let mut regions = Region::ALL.to_vec();
-    regions.sort_by_cached_key(|region| region.label());
+    regions.sort_by_cached_key(|region| store::name_sort_key(&region.label()));
 
     vec![
         control_row(

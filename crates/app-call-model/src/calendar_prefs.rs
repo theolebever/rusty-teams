@@ -14,6 +14,8 @@ pub const CALENDAR_PREFS_KEY: &str = "calendar.prefs";
 
 /// Groups in the calendar list are keyed by this id for Outlook.
 pub const OUTLOOK_GROUP: &str = "outlook";
+/// The Microsoft 365 group calendars under "Groups".
+pub const OUTLOOK_GROUPS: &str = "outlook-groups";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +135,9 @@ pub struct CalendarPrefs {
     pub work_hours: WorkHours,
     /// Mailbox language (`en-CH`), cached; Outlook takes the default week start from it.
     pub mailbox_locale: Option<String>,
+    /// A click on a meeting opens its full details instead of the small card. Off by default, as
+    /// Teams always opens the card first.
+    pub open_expanded: bool,
 }
 
 impl CalendarPrefs {
@@ -205,6 +210,17 @@ mod tests {
         assert_eq!(prefs.weekend_work_week, WeekendWorkWeek::NextWeek);
         assert_eq!(prefs.work_hours.minute_range(), (8 * 60, 17 * 60));
         assert!(!prefs.work_hours.is_work_day(Weekday::Sat));
+        assert!(!prefs.open_expanded);
+    }
+
+    #[test]
+    fn opening_meetings_in_the_full_view_is_kept_and_old_records_leave_it_off() {
+        let prefs = CalendarPrefs {
+            open_expanded: true,
+            ..CalendarPrefs::default()
+        };
+        assert!(CalendarPrefs::from_json(&prefs.to_json()).open_expanded);
+        assert!(!CalendarPrefs::from_json(r#"{"time_scale":"min15"}"#).open_expanded);
     }
 
     #[test]

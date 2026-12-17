@@ -141,6 +141,26 @@ const MIGRATIONS: &[Migration] = &[
         script: include_str!("migrations/0033_full_chat_refresh_for_external_people.sql"),
         after: None,
     },
+    Migration {
+        script: include_str!("migrations/0034_agent_proposal_subject.sql"),
+        after: None,
+    },
+    Migration {
+        script: include_str!("migrations/0035_chat_picture.sql"),
+        after: None,
+    },
+    Migration {
+        script: include_str!("migrations/0036_calendar_events.sql"),
+        after: None,
+    },
+    Migration {
+        script: include_str!("migrations/0037_chat_history_by_link.sql"),
+        after: None,
+    },
+    Migration {
+        script: include_str!("migrations/0038_chat_line_never_known.sql"),
+        after: None,
+    },
 ];
 
 pub fn latest_version() -> i64 {

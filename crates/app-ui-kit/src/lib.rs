@@ -1,7 +1,7 @@
 pub mod card_chart;
 pub mod channel_tabs;
 pub mod draft_style;
-pub mod layout;
+pub use app_base::layout;
 pub mod long_press;
 pub mod reaction_proposal_pill;
 pub mod render;
@@ -10,5 +10,7 @@ pub mod settings_controls;
 pub mod spinner;
 pub mod widgets;
 
+#[cfg(test)]
+mod scrollable_layout;
 #[cfg(test)]
 mod touch_scroll;

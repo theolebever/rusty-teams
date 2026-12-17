@@ -100,9 +100,13 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .wrap()
         }))
         .children((!picker.expired).then(|| {
-            crate::controls::button::<A>("account-cancel", "Cancel", crate::controls::Variant::Secondary, crate::controls::Size::Sm, |s: &mut UiState<A>, _| {
-                s.account_picker = None
-            })
+            crate::controls::button::<A>(
+                "account-cancel",
+                "Cancel",
+                crate::controls::Variant::Secondary,
+                crate::controls::Size::Sm,
+                |s: &mut UiState<A>, _| s.account_picker = None,
+            )
         }));
     col()
         .key("account-picker-body")
@@ -196,7 +200,11 @@ fn choice<A: Actions + 'static>(
         .gap(10.0)
         .center_y()
         .radius(6.0)
-        .fill(if primary { rgb(palette.accent).alpha(0.14) } else { Color::TRANSPARENT })
+        .fill(if primary {
+            rgb(palette.accent).alpha(0.14)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(rgb(palette.row_hover))
         .role("button")
         .label(label.to_owned())

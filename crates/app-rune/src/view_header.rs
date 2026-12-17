@@ -2,14 +2,14 @@
 //! as the GPUI app draws them (`crates/app/src/views/conversation.rs` `render_header`,
 //! `crates/app-ui-kit/src/channel_tabs.rs`, `crates/app/src/views/pin_banner.rs`).
 
+use crate::ui::text;
 use app_backend::schemes::active_palette;
 use rune::*;
-use crate::ui::text;
 
 use crate::avatar::rgb;
 use crate::icons::sym;
 use crate::types::{Actions, PinnedRow};
-use crate::ui::{c, ts, UiState, HOVER, INK, LINE, MUTED};
+use crate::ui::{HOVER, INK, LINE, MUTED, UiState, c, ts};
 
 const HEADER_H: f32 = 60.0;
 const HEADER_PAD: f32 = 20.0;
@@ -48,7 +48,8 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
     let subline = if channel.is_some() {
         Some("Posts".to_owned())
     } else if one_on_one {
-        crate::avatar::chat_presence(s.details.get(id)).map(|presence| presence_label(presence).to_owned())
+        crate::avatar::chat_presence(s.details.get(id))
+            .map(|presence| presence_label(presence).to_owned())
     } else {
         None
     };
@@ -57,13 +58,32 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         .min_w(0.0)
         .gap(4.0)
         .center_y()
-        .child(text(title.to_owned()).font(ts(15.0, 600.0)).color(c(INK)).truncate().min_w(0.0))
-        .children((group && !s.read_only).then(|| crate::controls::icon_button::<A>("rename-chat", "edit", "Rename chat", s.rename_open, |_, _| {})
+        .child(
+            text(title.to_owned())
+                .font(ts(15.0, 600.0))
+                .color(c(INK))
+                .truncate()
+                .min_w(0.0),
+        )
+        .children((group && !s.read_only).then(|| {
+            crate::controls::icon_button::<A>(
+                "rename-chat",
+                "edit",
+                "Rename chat",
+                s.rename_open,
+                |_, _| {},
+            )
             .on_press_tx(|s: &mut UiState<A>, _| {
                 s.rename_open = !s.rename_open;
-                let title = s.chats.iter().find(|c| Some(&c.id) == s.selected.as_ref()).map(|c| c.title.as_str()).unwrap_or_default();
+                let title = s
+                    .chats
+                    .iter()
+                    .find(|c| Some(&c.id) == s.selected.as_ref())
+                    .map(|c| c.title.as_str())
+                    .unwrap_or_default();
                 s.rename_title = TextEdit::new(title);
-            })));
+            })
+        }));
     let mut title_block = col()
         .grow(1.0)
         .shrink()
@@ -72,7 +92,13 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         .gap(1.0)
         .child(names);
     if let Some(subline) = subline {
-        title_block = title_block.child(text(subline).font(ts(12.0, 400.0)).color(c(MUTED)).truncate().min_w(0.0));
+        title_block = title_block.child(
+            text(subline)
+                .font(ts(12.0, 400.0))
+                .color(c(MUTED))
+                .truncate()
+                .min_w(0.0),
+        );
     }
 
     let mut bar = row()
@@ -82,10 +108,26 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         .px(HEADER_PAD)
         .gap(if compact { 4.0 } else { HEADER_GAP })
         .center_y()
-        .child(crate::profile::link::<A>(crate::avatar::chat(s, title, id, LEAD), "header-avatar".into(), crate::profile::direct_user(s, id), title))
+        .child(crate::profile::link::<A>(
+            crate::avatar::chat(s, title, id, LEAD),
+            "header-avatar".into(),
+            crate::profile::direct_user(s, id),
+            title,
+        ))
         .child(title_block)
-        .child(tab(if channel.is_some() { "Posts" } else { "Chat" }, !s.shared_open).key("tab-chat").on_press(|s: &mut UiState<A>| s.shared_open = false))
-        .child(tab("Shared", s.shared_open).key("tab-shared").on_press(|s: &mut UiState<A>| s.shared_open = true))
+        .child(
+            tab(
+                if channel.is_some() { "Posts" } else { "Chat" },
+                !s.shared_open,
+            )
+            .key("tab-chat")
+            .on_press(|s: &mut UiState<A>| s.shared_open = false),
+        )
+        .child(
+            tab("Shared", s.shared_open)
+                .key("tab-shared")
+                .on_press(|s: &mut UiState<A>| s.shared_open = true),
+        )
         .child(el().grow(1.0));
     if calls {
         bar = bar.child(call_split::<A>(id, group, compact));
@@ -103,24 +145,51 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
                 .hover(c(HOVER))
                 .on_press(|s: &mut UiState<A>| crate::members::toggle(s))
                 .child(sym("group", GLYPH).color(rgb(palette.text_soft)))
-                .child(text(count.to_string()).font(ts(13.0, 400.0)).color(rgb(palette.text_soft))),
+                .child(
+                    text(count.to_string())
+                        .font(ts(13.0, 400.0))
+                        .color(rgb(palette.text_soft)),
+                ),
         );
     }
     if one_on_one && calls {
-        bar = bar.child(crate::controls::icon_button::<A>("add-people", "person_add", "Add people", false, |s: &mut UiState<A>, _| {
-            s.chatlist.manage.members_open = true;
-            s.chatlist.manage.adding = true;
-        }));
+        bar = bar.child(crate::controls::icon_button::<A>(
+            "add-people",
+            "person_add",
+            "Add people",
+            false,
+            |s: &mut UiState<A>, _| {
+                s.chatlist.manage.members_open = true;
+                s.chatlist.manage.adding = true;
+            },
+        ));
     }
     if channel.is_none() && (calls || count.is_some()) {
         bar = bar.child(el().w(1.0).h(DIVIDER_H).mx(4.0).fill(c(LINE)));
     }
     bar = bar
-        .child(crate::controls::icon_button::<A>("search-toggle", "search", "Search", s.search_open, |s: &mut UiState<A>, _| toggle_search(s)))
-        .child(crate::controls::icon_button::<A>("side-panel", "right_panel_open", "Conversation details", s.details_open, |s: &mut UiState<A>, _| {
-            s.details_open = !s.details_open;
-            if s.details_open && let Some(id) = &s.selected && s.channel(id).is_some() { s.actions.load_channel_description(id); }
-        }));
+        .child(crate::controls::icon_button::<A>(
+            "search-toggle",
+            "search",
+            "Search",
+            s.search_open,
+            |s: &mut UiState<A>, _| toggle_search(s),
+        ))
+        .child(crate::controls::icon_button::<A>(
+            "side-panel",
+            "right_panel_open",
+            "Conversation details",
+            s.details_open,
+            |s: &mut UiState<A>, _| {
+                s.details_open = !s.details_open;
+                if s.details_open
+                    && let Some(id) = &s.selected
+                    && s.channel(id).is_some()
+                {
+                    s.actions.load_channel_description(id);
+                }
+            },
+        ));
     if channel.is_none() {
         bar = bar.child(more_button::<A>(id));
     }
@@ -134,17 +203,37 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         block = block.child(search_row(s));
     }
     if s.rename_open {
-        block = block.child(row().w_full().padding(8.0).gap(8.0)
-            .child(text_input(&s.rename_title, ts(14.0, 400.0)).key("rename-title").label("Chat name").grow(1.0)
-                .on_edit(|s: &mut UiState<A>| &mut s.rename_title))
-            .child(crate::screens::button("Save", "rename-save", |s: &mut UiState<A>, _| {
-                if !s.rename_title.text.trim().is_empty() {
-                    if let Some(id) = &s.selected { s.actions.rename_chat(id, &s.rename_title.text); }
-                    s.rename_open = false;
-                }
-            })));
+        block = block.child(
+            row()
+                .w_full()
+                .padding(8.0)
+                .gap(8.0)
+                .child(
+                    text_input(&s.rename_title, ts(14.0, 400.0))
+                        .key("rename-title")
+                        .label("Chat name")
+                        .grow(1.0)
+                        .on_edit(|s: &mut UiState<A>| &mut s.rename_title),
+                )
+                .child(crate::screens::button(
+                    "Save",
+                    "rename-save",
+                    |s: &mut UiState<A>, _| {
+                        if !s.rename_title.text.trim().is_empty() {
+                            if let Some(id) = &s.selected {
+                                s.actions.rename_chat(id, &s.rename_title.text);
+                            }
+                            s.rename_open = false;
+                        }
+                    },
+                )),
+        );
     }
-    if let Some(pinned) = s.pinned.get(s.pin_index.min(s.pinned.len().saturating_sub(1))).filter(|pinned| pinned.conversation_id == id) {
+    if let Some(pinned) = s
+        .pinned
+        .get(s.pin_index.min(s.pinned.len().saturating_sub(1)))
+        .filter(|pinned| pinned.conversation_id == id)
+    {
         let message_id = pinned.message_id.clone();
         let mut bar = pinned_bar(pinned).on_press_tx(move |s: &mut UiState<A>, tx: &mut Tx| {
             if s.messages.iter().any(|m| m.id == message_id) {
@@ -154,9 +243,15 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
             }
         });
         if s.pinned.len() > 1 {
-            bar = bar.child(crate::screens::button(&format!("{} / {} · Next", s.pin_index + 1, s.pinned.len()), "pin-next", |s: &mut UiState<A>, _| {
-                if !s.pinned.is_empty() { s.pin_index = (s.pin_index + 1) % s.pinned.len(); }
-            }));
+            bar = bar.child(crate::screens::button(
+                &format!("{} / {} · Next", s.pin_index + 1, s.pinned.len()),
+                "pin-next",
+                |s: &mut UiState<A>, _| {
+                    if !s.pinned.is_empty() {
+                        s.pin_index = (s.pin_index + 1) % s.pinned.len();
+                    }
+                },
+            ));
         }
         block = block.child(col().w_full().padding(PIN_INSET).child(bar));
     }
@@ -164,28 +259,75 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
 }
 
 pub fn details<A: Actions + 'static>(s: &UiState<A>, id: &str) -> El {
-    let mut body = col().key("conversation-details").w(320.0).h_full().padding(12.0).gap(10.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+    let mut body = col()
+        .key("conversation-details")
+        .w(320.0)
+        .h_full()
+        .padding(12.0)
+        .gap(10.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(text("Details").font(ts(16.0, 600.0)))
-        .child(crate::screens::button("Close", "details-close", |s: &mut UiState<A>, _| s.details_open = false));
+        .child(crate::screens::button(
+            "Close",
+            "details-close",
+            |s: &mut UiState<A>, _| s.details_open = false,
+        ));
     if let Some(channel) = s.channel(id) {
         body = body.child(text(channel.name.clone()).font(ts(14.0, 600.0)).wrap());
-        if let Some(team) = s.teams.iter().find(|team| team.channels.iter().any(|channel| channel.id == id)) {
+        if let Some(team) = s
+            .teams
+            .iter()
+            .find(|team| team.channels.iter().any(|channel| channel.id == id))
+        {
             body = body.child(text(team.name.clone()).font(ts(13.0, 400.0)).wrap());
         }
-        body = body.child(text(if s.chatlist.channel_details.get(id).is_some_and(|details| details.private) { "Private channel" } else { "Standard channel" }).font(ts(12.0, 400.0)));
-        body = body.child(text(match s.channel_descriptions.get(id) {
-            Some(Ok(description)) if description.is_empty() => "No description".into(),
-            Some(Ok(description)) => description.clone(), Some(Err(error)) => error.clone(), None => "Loading description…".into(),
-        }).font(ts(13.0, 400.0)).wrap());
-    } else { body = body.child(crate::members::panel(s, id)); }
-    body = body.child(crate::screens::button("Shared files and links", "details-shared", |s: &mut UiState<A>, _| { s.shared_open = true; s.details_open = false; }));
+        body = body.child(
+            text(
+                if s.chatlist
+                    .channel_details
+                    .get(id)
+                    .is_some_and(|details| details.private)
+                {
+                    "Private channel"
+                } else {
+                    "Standard channel"
+                },
+            )
+            .font(ts(12.0, 400.0)),
+        );
+        body = body.child(
+            text(match s.channel_descriptions.get(id) {
+                Some(Ok(description)) if description.is_empty() => "No description".into(),
+                Some(Ok(description)) => description.clone(),
+                Some(Err(error)) => error.clone(),
+                None => "Loading description…".into(),
+            })
+            .font(ts(13.0, 400.0))
+            .wrap(),
+        );
+    } else {
+        body = body.child(crate::members::panel(s, id));
+    }
+    body = body.child(crate::screens::button(
+        "Shared files and links",
+        "details-shared",
+        |s: &mut UiState<A>, _| {
+            s.shared_open = true;
+            s.details_open = false;
+        },
+    ));
     for pin in &s.pinned {
         let message_id = pin.message_id.clone();
-        body = body.child(crate::screens::button(&format!("Pinned · {}", pin.text), &format!("details-pin-{}", pin.message_id), move |s: &mut UiState<A>, tx| {
-            s.shared_open = false;
-            tx.scroll_center_in_instant("messages", format!("msg-{message_id}"));
-        }));
+        body = body.child(crate::screens::button(
+            &format!("Pinned · {}", pin.text),
+            &format!("details-pin-{}", pin.message_id),
+            move |s: &mut UiState<A>, tx| {
+                s.shared_open = false;
+                tx.scroll_center_in_instant("messages", format!("msg-{message_id}"));
+            },
+        ));
     }
     body
 }
@@ -202,7 +344,11 @@ fn toggle_search<A: Actions>(s: &mut UiState<A>) {
 fn tab(label: &str, active: bool) -> El {
     let palette = active_palette();
     let bar = el().h(TAB_BAR).w_full().radius(TAB_BAR / 2.0);
-    let bar = if active { bar.fill(rgb(palette.accent)) } else { bar };
+    let bar = if active {
+        bar.fill(rgb(palette.accent))
+    } else {
+        bar
+    };
     col()
         .h_full()
         .px(TAB_PAD)
@@ -221,20 +367,35 @@ fn tab(label: &str, active: bool) -> El {
 /// `meet_options`.
 fn call_split<A: Actions + 'static>(id: &str, group: bool, compact: bool) -> El {
     let palette = active_palette();
-    let (key, icon) = if group { ("meet-now", "videocam") } else { ("audio-call", "call") };
+    let (key, icon) = if group {
+        ("meet-now", "videocam")
+    } else {
+        ("audio-call", "call")
+    };
     let id = id.to_owned();
     let start = row()
         .key(format!("{key}-start"))
         .h(CALL_H)
         .center_y()
         .label(if group { "Meet now" } else { "Audio call" })
-        .on_press(move |s: &mut UiState<A>| if group { s.actions.meet_now(&id) } else { s.actions.start_chat_call(&id, false) });
+        .on_press(move |s: &mut UiState<A>| {
+            if group {
+                s.actions.meet_now(&id)
+            } else {
+                s.actions.start_chat_call(&id, false)
+            }
+        });
     let start = if group && !compact {
-        start.px(8.0).gap(6.0)
+        start
+            .px(8.0)
+            .gap(6.0)
             .child(sym(icon, GLYPH).color(rgb(palette.text_soft)))
             .child(text("Meet now").font(ts(14.0, 600.0)).color(c(INK)))
     } else {
-        start.w(CALL_H).center().child(sym(icon, GLYPH).color(rgb(palette.text_soft)))
+        start
+            .w(CALL_H)
+            .center()
+            .child(sym(icon, GLYPH).color(rgb(palette.text_soft)))
     };
     row()
         .key(key)
@@ -258,35 +419,66 @@ fn call_split<A: Actions + 'static>(id: &str, group: bool, compact: bool) -> El 
 /// The call menu: a group offers only an audio call (its video call is Meet now); a 1:1 offers
 /// video, then audio.
 pub fn meet_options<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
-    if !s.nav.meet_more { return None; }
+    if !s.nav.meet_more {
+        return None;
+    }
     let id = s.selected.as_deref()?;
     let group = crate::chat_menu::is_group(s, id);
     let p = active_palette();
-    let mut menu = col().key("meet-options-menu").w(200.0).padding(6.0).gap(4.0).radius(8.0).fill(rgb(p.popup)).border(1.0, rgb(p.border))
+    let mut menu = col()
+        .key("meet-options-menu")
+        .w(200.0)
+        .padding(6.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(rgb(p.popup))
+        .border(1.0, rgb(p.border))
         .anchored("call-options", Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut UiState<A>| s.nav.meet_more = false);
     if !group {
-        menu = menu.child(crate::controls::menu_item::<A>("call-option-video", "Video call", Some("videocam"), false, |s: &mut UiState<A>| {
-            s.nav.meet_more = false;
-            if let Some(id) = &s.selected { s.actions.start_chat_call(id, true); }
-        }));
+        menu = menu.child(crate::controls::menu_item::<A>(
+            "call-option-video",
+            "Video call",
+            Some("videocam"),
+            false,
+            |s: &mut UiState<A>| {
+                s.nav.meet_more = false;
+                if let Some(id) = &s.selected {
+                    s.actions.start_chat_call(id, true);
+                }
+            },
+        ));
     }
-    Some(menu.child(crate::controls::menu_item::<A>("call-option-audio", "Audio call", Some("call"), false, |s: &mut UiState<A>| {
-        s.nav.meet_more = false;
-        if let Some(id) = &s.selected { s.actions.start_chat_call(id, false); }
-    })))
+    Some(menu.child(crate::controls::menu_item::<A>(
+        "call-option-audio",
+        "Audio call",
+        Some("call"),
+        false,
+        |s: &mut UiState<A>| {
+            s.nav.meet_more = false;
+            if let Some(id) = &s.selected {
+                s.actions.start_chat_call(id, false);
+            }
+        },
+    )))
 }
 
 /// The "..." button that opens the chat menu for the selected chat, at the pointer position
 /// last seen over it (as the chat list rows do).
 fn more_button<A: Actions + 'static>(id: &str) -> El {
     let id = id.to_owned();
-    crate::controls::icon_button::<A>("header-chat-more", "more_horiz", "More chat options", false, |_, _| {})
-        .on_pointer_move(|s: &mut UiState<A>, at| s.chatlist.manage.anchor = (at.x, at.y))
-        .on_press_tx(move |s: &mut UiState<A>, _| {
-            let (x, y) = s.chatlist.manage.anchor;
-            crate::chat_menu::open_menu(s, &id, x, y);
-        })
+    crate::controls::icon_button::<A>(
+        "header-chat-more",
+        "more_horiz",
+        "More chat options",
+        false,
+        |_, _| {},
+    )
+    .on_pointer_move(|s: &mut UiState<A>, at| s.chatlist.manage.anchor = (at.x, at.y))
+    .on_press_tx(move |s: &mut UiState<A>, _| {
+        let (x, y) = s.chatlist.manage.anchor;
+        crate::chat_menu::open_menu(s, &id, x, y);
+    })
 }
 
 fn presence_label(presence: crate::avatar::Presence) -> &'static str {
@@ -341,7 +533,11 @@ fn pinned_bar(pinned: &PinnedRow) -> El {
         .child(sym("keep", 14.0).color(rgb(palette.accent_text)))
         .child(text("Pinned").font(ts(12.0, 400.0)).color(c(MUTED)));
     if !pinned.sender.is_empty() {
-        bar = bar.child(text(pinned.sender.clone()).font(ts(13.0, 600.0)).color(c(INK)));
+        bar = bar.child(
+            text(pinned.sender.clone())
+                .font(ts(13.0, 600.0))
+                .color(c(INK)),
+        );
     }
     bar.child(
         text(pinned.text.clone())
@@ -360,19 +556,31 @@ mod tests {
     use rune::{Env, Runtime};
 
     #[derive(Default)]
-    struct Quiet { calls: std::cell::RefCell<Vec<String>> }
+    struct Quiet {
+        calls: std::cell::RefCell<Vec<String>>,
+    }
 
     impl Actions for Quiet {
-        fn rename_chat(&self, id: &str, title: &str) { self.calls.borrow_mut().push(format!("rename {id} {title}")); }
-        fn meet_now(&self, id: &str) { self.calls.borrow_mut().push(format!("call {id}")); }
-        fn start_chat_call(&self, id: &str, video: bool) { self.calls.borrow_mut().push(format!("chat {id} {video}")); }
+        fn rename_chat(&self, id: &str, title: &str) {
+            self.calls.borrow_mut().push(format!("rename {id} {title}"));
+        }
+        fn meet_now(&self, id: &str) {
+            self.calls.borrow_mut().push(format!("call {id}"));
+        }
+        fn start_chat_call(&self, id: &str, video: bool) {
+            self.calls.borrow_mut().push(format!("chat {id} {video}"));
+        }
         fn open(&self, _conversation_id: &str) {}
-        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {}
+        fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {
+        }
     }
 
     /// A chat "c0" with three members (a group) unless a test changes it.
     fn runtime(selected: &str) -> Runtime<UiState<Quiet>> {
-        let env = Env { system_dark: false, scale: 1.0 };
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
         let mut state = UiState::new(Quiet::default());
         state.chats = vec![ChatRow {
             id: "c0".into(),
@@ -389,8 +597,19 @@ mod tests {
     }
 
     fn set_members(state: &mut UiState<Quiet>, count: usize) {
-        let members = (0..count).map(|i| store::MemberRecord { user_id: Some(format!("u{i}")), display_name: format!("Person {i}") }).collect();
-        state.details.insert("c0".into(), crate::types::ChatDetails { members, ..Default::default() });
+        let members = (0..count)
+            .map(|i| store::MemberRecord {
+                user_id: Some(format!("u{i}")),
+                display_name: format!("Person {i}"),
+            })
+            .collect();
+        state.details.insert(
+            "c0".into(),
+            crate::types::ChatDetails {
+                members,
+                ..Default::default()
+            },
+        );
         state.member_counts.insert("c0".into(), count);
     }
 
@@ -415,7 +634,12 @@ mod tests {
 
     fn pin_c0(rt: &mut Runtime<UiState<Quiet>>) {
         rt.update(|s, _| {
-            s.pinned = vec![PinnedRow { message_id: "pin".into(), conversation_id: "c0".into(), sender: "Mara".into(), text: "Rollout".into() }];
+            s.pinned = vec![PinnedRow {
+                message_id: "pin".into(),
+                conversation_id: "c0".into(),
+                sender: "Mara".into(),
+                text: "Rollout".into(),
+            }];
         });
         rt.frame(1.0 / 60.0);
     }
@@ -430,22 +654,43 @@ mod tests {
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("no element {key}"))
         };
-        for (key, label) in [("search-toggle", "Search"), ("rename-chat", "Rename chat"), ("side-panel", "Conversation details"), ("header-chat-more", "More chat options")] {
+        for (key, label) in [
+            ("search-toggle", "Search"),
+            ("rename-chat", "Rename chat"),
+            ("side-panel", "Conversation details"),
+            ("header-chat-more", "More chat options"),
+        ] {
             let e = by_key(key);
             assert_eq!(e.role, "button", "{key}");
-            assert_eq!(e.label.as_deref(), Some(label), "{key} has no accessible name");
+            assert_eq!(
+                e.label.as_deref(),
+                Some(label),
+                "{key} has no accessible name"
+            );
             assert!(e.focusable, "{key}");
-            assert!((e.rect[2] - 32.0).abs() < 0.5 && (e.rect[3] - 32.0).abs() < 0.5, "{key} is not 32x32");
+            assert!(
+                (e.rect[2] - 32.0).abs() < 0.5 && (e.rect[3] - 32.0).abs() < 0.5,
+                "{key} is not 32x32"
+            );
             assert!((e.radius - 6.0).abs() < 0.5, "{key} radius {}", e.radius);
         }
         rt.update(|s, _| s.nav.meet_more = true);
         rt.frame(1.0 / 60.0);
         let elements = rt.elements();
-        let e = elements.iter().find(|e| e.key.as_deref() == Some("call-option-audio")).expect("no audio call row");
+        let e = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("call-option-audio"))
+            .expect("no audio call row");
         assert_eq!(e.role, "menuitem");
-        assert!(e.label.is_some() && e.focusable, "audio call row is not an accessible menu row");
+        assert!(
+            e.label.is_some() && e.focusable,
+            "audio call row is not an accessible menu row"
+        );
         assert_eq!(e.fill.a, 0.0, "audio call row is filled at rest");
-        assert!(rt.find("call-option-video").is_none(), "a group's menu offers no video call");
+        assert!(
+            rt.find("call-option-video").is_none(),
+            "a group's menu offers no video call"
+        );
     }
 
     #[test]
@@ -456,9 +701,15 @@ mod tests {
             s.details.get_mut("c0").expect("details").kind = "group".into();
         });
         rt.frame(1.0 / 60.0);
-        assert!(rt.find("participants").is_some(), "a group keeps its member count");
+        assert!(
+            rt.find("participants").is_some(),
+            "a group keeps its member count"
+        );
         assert!(rt.find("meet-now").is_some() && rt.find("audio-call").is_none());
-        assert!(rt.find("add-people").is_none(), "a group has no add-people button");
+        assert!(
+            rt.find("add-people").is_none(),
+            "a group has no add-people button"
+        );
     }
 
     #[test]
@@ -466,14 +717,20 @@ mod tests {
         let mut rt = runtime("c0");
         make_one_on_one(&mut rt);
         assert!(rt.find("rename-chat").is_none(), "a 1:1 cannot be renamed");
-        assert!(rt.find("participants").is_none(), "a 1:1 has no member count");
+        assert!(
+            rt.find("participants").is_none(),
+            "a 1:1 has no member count"
+        );
         assert!(rt.find("meet-now").is_none(), "a 1:1 has no Meet now");
         click(&mut rt, "audio-call");
         assert_eq!(*rt.state.actions.calls.borrow(), ["chat c0 false"]);
         click(&mut rt, "call-options");
         assert!(rt.find("call-option-video").is_some() && rt.find("call-option-audio").is_some());
         click(&mut rt, "call-option-video");
-        assert_eq!(rt.state.actions.calls.borrow().last().map(String::as_str), Some("chat c0 true"));
+        assert_eq!(
+            rt.state.actions.calls.borrow().last().map(String::as_str),
+            Some("chat c0 true")
+        );
     }
 
     #[test]
@@ -488,7 +745,14 @@ mod tests {
     fn chat_more_button_opens_the_chat_menu_for_the_selected_chat() {
         let mut rt = runtime("c0");
         click(&mut rt, "header-chat-more");
-        assert!(rt.state.chatlist.manage.menu.as_ref().is_some_and(|(id, _, _)| id == "c0"));
+        assert!(
+            rt.state
+                .chatlist
+                .manage
+                .menu
+                .as_ref()
+                .is_some_and(|(id, _, _)| id == "c0")
+        );
         assert!(rt.find("chat-menu").is_some());
     }
 
@@ -496,7 +760,14 @@ mod tests {
     fn details_panel_and_multiple_pins_have_independent_controls() {
         let mut rt = runtime("c0");
         pin_c0(&mut rt);
-        rt.update(|s, _| s.pinned.push(PinnedRow { message_id: "second".into(), conversation_id: "c0".into(), sender: "Ada".into(), text: "Second".into() }));
+        rt.update(|s, _| {
+            s.pinned.push(PinnedRow {
+                message_id: "second".into(),
+                conversation_id: "c0".into(),
+                sender: "Ada".into(),
+                text: "Second".into(),
+            })
+        });
         rt.frame(0.1);
         click(&mut rt, "pin-next");
         assert_eq!(rt.state.pin_index, 1);
@@ -535,11 +806,23 @@ mod tests {
         rt.frame(0.1);
         rt.frame(0.2);
         let elements = rt.elements();
-        let rect = |key: &str| elements.iter().find(|e| e.path.ends_with(&format!("/{key}"))).unwrap().rect;
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.path.ends_with(&format!("/{key}")))
+                .unwrap()
+                .rect
+        };
         let field = rect("composer-field");
         let actions = rect("composer-actions");
-        assert!(field[2] >= 200.0, "input must retain usable width: {field:?}");
-        assert!(actions[1] >= field[1] + field[3], "actions {actions:?} overlap input {field:?}");
+        assert!(
+            field[2] >= 200.0,
+            "input must retain usable width: {field:?}"
+        );
+        assert!(
+            actions[1] >= field[1] + field[3],
+            "actions {actions:?} overlap input {field:?}"
+        );
     }
 
     #[test]
@@ -552,8 +835,15 @@ mod tests {
             rt.frame(0.2);
             let elements = rt.elements();
             for key in ["meet-now", "search-toggle", "side-panel"] {
-                let rect = elements.iter().find(|e| e.path.ends_with(&format!("/{key}"))).unwrap().rect;
-                assert!(rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0, "{key} exceeds window {width}: {rect:?}");
+                let rect = elements
+                    .iter()
+                    .find(|e| e.path.ends_with(&format!("/{key}")))
+                    .unwrap()
+                    .rect;
+                assert!(
+                    rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0,
+                    "{key} exceeds window {width}: {rect:?}"
+                );
             }
         }
     }
@@ -580,7 +870,10 @@ mod tests {
         rt.frame(1.0);
         click(&mut rt, "rename-save");
         click(&mut rt, "meet-now");
-        assert_eq!(*rt.state.actions.calls.borrow(), ["rename c0 New title", "call c0"]);
+        assert_eq!(
+            *rt.state.actions.calls.borrow(),
+            ["rename c0 New title", "call c0"]
+        );
     }
 
     #[test]
@@ -592,11 +885,18 @@ mod tests {
             rt.frame(1.0 / 60.0);
             let elements = rt.elements();
             let rect = |key: &str| {
-                elements.iter().find(|e| e.path.ends_with(&format!("/{key}"))).unwrap().rect
+                elements
+                    .iter()
+                    .find(|e| e.path.ends_with(&format!("/{key}")))
+                    .unwrap()
+                    .rect
             };
             let pin = rect("pinned-bar");
             let messages = rect("messages");
-            assert!(messages[1] >= pin[1] + pin[3], "messages {messages:?} overlap pin {pin:?}");
+            assert!(
+                messages[1] >= pin[1] + pin[3],
+                "messages {messages:?} overlap pin {pin:?}"
+            );
         }
     }
 

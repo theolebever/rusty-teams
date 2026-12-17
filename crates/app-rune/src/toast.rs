@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use app_backend::schemes::active_palette;
 use app_backend::backend::LiveState;
+use app_backend::schemes::active_palette;
 use chrono::{DateTime, Local, Utc};
 use rune::*;
 
@@ -41,8 +41,13 @@ fn banner_text(status: &str) -> Option<&'static str> {
         Some("Connecting...")
     } else if status.starts_with("Sign in") {
         Some("Sign-in required. Sign in to Teams in the window that opened.")
-    } else if status.starts_with("No browser") || status.starts_with("Open Teams") || status.starts_with("Failed") {
-        Some("Something went wrong while connecting to Teams. Reconnect to keep the conversation going.")
+    } else if status.starts_with("No browser")
+        || status.starts_with("Open Teams")
+        || status.starts_with("Failed")
+    {
+        Some(
+            "Something went wrong while connecting to Teams. Reconnect to keep the conversation going.",
+        )
     } else {
         None
     }
@@ -58,7 +63,10 @@ fn is_connection_line(status: &str) -> bool {
 impl State {
     pub fn live(&mut self, state: LiveState) {
         self.live = Some(state);
-        if matches!(state, LiveState::Connecting | LiveState::Reconnecting | LiveState::Failed) {
+        if matches!(
+            state,
+            LiveState::Connecting | LiveState::Reconnecting | LiveState::Failed
+        ) {
             self.live_bad_since.get_or_insert_with(Instant::now);
         } else {
             self.live_bad_since = None;
@@ -96,15 +104,27 @@ impl State {
     /// Expires the notice and shows the banner once due. True when something changed.
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        if self.notice.as_ref().is_some_and(|(_, shown)| now.duration_since(*shown) >= NOTICE_FOR) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, shown)| now.duration_since(*shown) >= NOTICE_FOR)
+        {
             self.notice = None;
             changed = true;
         }
-        if !self.banner && self.bad_since.is_some_and(|since| now.duration_since(since) >= SHOW_AFTER) {
+        if !self.banner
+            && self
+                .bad_since
+                .is_some_and(|since| now.duration_since(since) >= SHOW_AFTER)
+        {
             self.banner = true;
             changed = true;
         }
-        if !self.live_banner && self.live_bad_since.is_some_and(|since| now.duration_since(since) >= SHOW_AFTER) {
+        if !self.live_banner
+            && self
+                .live_bad_since
+                .is_some_and(|since| now.duration_since(since) >= SHOW_AFTER)
+        {
             self.live_banner = true;
             changed = true;
         }
@@ -116,13 +136,30 @@ impl State {
 /// (`splash::mark`), so they don't redraw the window every frame.
 pub fn reconnect<A: Actions + 'static>(s: &UiState<A>) -> El {
     let palette = active_palette();
-    col().key("reconnecting").w_full().grow(1.0).min_h(0.0).center().padding(24.0)
+    col()
+        .key("reconnecting")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .padding(24.0)
         .child(crate::splash::mark(1.0))
         .child(crate::splash::title("reconnect-title", "Connecting to Teams").mt(8.0))
-        .child(crate::splash::fading_line("reconnect-status", &s.toast.connection_status).wrap().mt(10.0))
+        .child(
+            crate::splash::fading_line("reconnect-status", &s.toast.connection_status)
+                .wrap()
+                .mt(10.0),
+        )
         .child(crate::splash::dots().mt(22.0))
-        .children(s.toast.last_sync.map(|at| text(format!("Last synced {}", at.with_timezone(&Local).format("%H:%M")))
-            .font(ts(12.0, 400.0)).color(rgb(palette.text_faint)).mt(18.0)))
+        .children(s.toast.last_sync.map(|at| {
+            text(format!(
+                "Last synced {}",
+                at.with_timezone(&Local).format("%H:%M")
+            ))
+            .font(ts(12.0, 400.0))
+            .color(rgb(palette.text_faint))
+            .mt(18.0)
+        }))
 }
 
 /// The amber strip for a bad connection, in the flow under the title bar.
@@ -148,9 +185,26 @@ pub fn banner<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
             .radius(8.0)
             .fill(rgb(palette.amber).alpha(0.14))
             .child(sym("status_away", 14.0).color(rgb(palette.amber)))
-            .child(text(text_line).font(ts(12.0, 400.0)).color(rgb(palette.foreground)).truncate().min_w(0.0).grow(1.0))
-            .children((connection.is_none() && live == Some(LiveState::Failed) && s.toast.retry_ready).then(||
-                crate::controls::button::<A>("live-retry", "Retry", crate::controls::Variant::Secondary, crate::controls::Size::Sm, |s: &mut UiState<A>, _| s.actions.retry_live()))),
+            .child(
+                text(text_line)
+                    .font(ts(12.0, 400.0))
+                    .color(rgb(palette.foreground))
+                    .truncate()
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+            .children(
+                (connection.is_none() && live == Some(LiveState::Failed) && s.toast.retry_ready)
+                    .then(|| {
+                        crate::controls::button::<A>(
+                            "live-retry",
+                            "Retry",
+                            crate::controls::Variant::Secondary,
+                            crate::controls::Size::Sm,
+                            |s: &mut UiState<A>, _| s.actions.retry_live(),
+                        )
+                    }),
+            ),
     )
 }
 
@@ -172,8 +226,21 @@ pub fn session_expired<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
             .radius(8.0)
             .fill(rgb(palette.amber).alpha(0.14))
             .child(sym("status_away", 14.0).color(rgb(palette.amber)))
-            .child(text("Session expired").font(ts(12.0, 400.0)).color(rgb(palette.foreground)).truncate().min_w(0.0).grow(1.0))
-            .child(crate::controls::button::<A>("session-sign-in", "Sign in again", crate::controls::Variant::Primary, crate::controls::Size::Sm, |s: &mut UiState<A>, _| crate::account_picker::open_picker(s, true))),
+            .child(
+                text("Session expired")
+                    .font(ts(12.0, 400.0))
+                    .color(rgb(palette.foreground))
+                    .truncate()
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+            .child(crate::controls::button::<A>(
+                "session-sign-in",
+                "Sign in again",
+                crate::controls::Variant::Primary,
+                crate::controls::Size::Sm,
+                |s: &mut UiState<A>, _| crate::account_picker::open_picker(s, true),
+            )),
     )
 }
 
@@ -193,8 +260,19 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
             .radius(8.0)
             .fill(rgb(palette.popup))
             .border(1.0, rgb(palette.border))
-            .child(text(message.clone()).font(ts(13.0, 400.0)).color(rgb(palette.foreground)).min_w(0.0))
-            .child(crate::controls::icon_button::<A>("toast-close", "close", "Dismiss", false, |s: &mut UiState<A>, _| s.toast.notice = None)),
+            .child(
+                text(message.clone())
+                    .font(ts(13.0, 400.0))
+                    .color(rgb(palette.foreground))
+                    .min_w(0.0),
+            )
+            .child(crate::controls::icon_button::<A>(
+                "toast-close",
+                "close",
+                "Dismiss",
+                false,
+                |s: &mut UiState<A>, _| s.toast.notice = None,
+            )),
     )
 }
 
@@ -228,7 +306,10 @@ mod tests {
         state.observe("Online");
         assert!(state.notice.is_none() && !state.banner);
         state.observe("Could not rename chat: offline");
-        assert_eq!(state.notice.as_ref().map(|n| n.0.as_str()), Some("Could not rename chat: offline"));
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.0.as_str()),
+            Some("Could not rename chat: offline")
+        );
         let start = Instant::now();
         assert!(!state.tick(start));
         assert!(state.tick(start + NOTICE_FOR));

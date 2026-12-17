@@ -13,7 +13,8 @@ impl<R: Remote> SyncEngine<R> {
         self.remote.allow_priority_messages().await
     }
 
-    pub async fn own_tenant_id(&self, chat_id: &str) -> Result<String> {
-        self.my_tenant_id(chat_id).await
+    /// The signed-in user's tenant (Rune's recording rights).
+    pub async fn own_tenant_id(&self) -> Result<String> {
+        self.my_tenant_id().await
     }
 }

@@ -7,13 +7,16 @@ use super::super::chat_members::members_popover;
 use super::super::chat_pop_out;
 use super::super::find_panel::{FindPanel, FindPanelEvent};
 use super::super::group_name::group_name_button;
+use super::super::group_picture::{
+    BUTTON_TOOLTIP as PICTURE_TOOLTIP, GROUP_PICTURE_BUTTON, open_group_picture_dialog,
+};
 use super::super::profile_card::opens_profile;
 use super::super::widgets::icon;
 use crate::app_state::Selection;
 use crate::data::{is_one_on_one, one_on_one_bot, others};
-use crate::sidebar_model::{AvatarSpec, Face};
+use crate::sidebar_model::{AvatarSpec, Face, group_picture};
 use crate::theme;
-use app_ui_kit::layout::{ISLAND_GAP, RAIL_WIDTH, SIDEBAR_WIDTH};
+use app_ui_kit::layout::{ISLAND_GAP, rail_space};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{button::Button, h_flex, v_flex};
 use teams_core::is_notes_chat;
@@ -37,17 +40,15 @@ impl ConversationView {
             return;
         }
         let app = self.app.clone();
-        let panel = cx.new(|cx| FindPanel::new(app, selection.clone(), window, cx));
+        let panel = cx.new(|cx| FindPanel::new(app, selection, window, cx));
         let subscription = cx.subscribe_in(
             &panel,
             window,
             move |this, _, event: &FindPanelEvent, window, cx| match event {
                 FindPanelEvent::Close => this.close_find(window, cx),
-                FindPanelEvent::Jump(message_id) => {
-                    let (selection, message_id) = (selection.clone(), message_id.clone());
-                    this.app.update(cx, |state, cx| {
-                        state.jump_to_message(selection, message_id, cx)
-                    });
+                FindPanelEvent::Jump(jump) => {
+                    this.app
+                        .update(cx, |state, cx| state.jump_to(jump.clone(), cx));
                 }
             },
         );
@@ -63,26 +64,49 @@ impl ConversationView {
             .update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
     }
-    pub(super) fn header_width(&self, window: &Window) -> f32 {
+    pub(super) fn header_width(&self, window: &Window, cx: &App) -> f32 {
         match self.header_width.get() {
             width if width > 0. => width,
             _ => {
-                f32::from(window.viewport_size().width)
-                    - RAIL_WIDTH
-                    - SIDEBAR_WIDTH
-                    - 2. * ISLAND_GAP
+                let window_width = f32::from(window.viewport_size().width);
+                let list_width = self.app.read(cx).chat_list_width.shown(window_width);
+                window_width - rail_space(window_width) - list_width - 2. * ISLAND_GAP
             }
         }
     }
-    pub(super) fn tabs_below_title(&self, window: &Window) -> bool {
-        self.header_width(window) < TABS_INLINE_MIN_WIDTH
+    pub(super) fn tabs_below_title(&self, window: &Window, cx: &App) -> bool {
+        self.header_width(window, cx) < TABS_INLINE_MIN_WIDTH
     }
+    /// The list asks for a group's picture only for rows it draws, and not for a muted chat's row.
+    fn request_group_picture(&self, current: &Current, cx: &mut Context<Self>) {
+        let Selection::Chat(chat_id) = &current.selection else {
+            return;
+        };
+        let app = self.app.read(cx);
+        let Some(key) = app
+            .sidebar
+            .chats
+            .iter()
+            .find(|chat| &chat.id == chat_id)
+            .and_then(group_picture)
+            .and_then(|picture| picture.user_id)
+            .filter(|key| app.directory.avatar(key).is_none())
+        else {
+            return;
+        };
+        let app = self.app.clone();
+        cx.defer(move |cx| {
+            app.update(cx, |state, cx| state.request_avatars(vec![key], cx));
+        });
+    }
+
     pub(super) fn render_header(
         &self,
         current: &Current,
         tabs: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.request_group_picture(current, cx);
         let app = self.app.read(cx);
         let directory = &app.directory;
         let me = directory.me.as_ref();
@@ -101,7 +125,9 @@ impl ConversationView {
                     let first = faces.first().cloned().map(face);
                     if let Some(bot) = one_on_one_bot(chat, me) {
                         lead = Some(bot_tile(directory, &face(bot), 36.));
-                    } else if is_one_on_one(chat) || faces.len() < 2 {
+                    } else if is_one_on_one(chat)
+                        || (faces.len() < 2 && group_picture(chat).is_none())
+                    {
                         let name = first
                             .as_ref()
                             .map_or(current.title.as_str(), |face| face.name.as_str());
@@ -131,13 +157,13 @@ impl ConversationView {
                             external = Some(chat_header_actions::external_badge());
                         }
                     } else {
-                        if chat.kind == GROUP_KIND
+                        let editable = chat.kind == GROUP_KIND
                             && me.is_some_and(|me| {
                                 chat.members
                                     .iter()
                                     .any(|member| member.user_id.as_deref() == Some(&me.user_id))
-                            })
-                        {
+                            });
+                        if editable {
                             rename = Some(group_name_button(
                                 &self.app,
                                 &self.group_name,
@@ -148,8 +174,37 @@ impl ConversationView {
                         if chat.title.trim().is_empty() {
                             names_title = Some(chat_header_actions::group_title(directory, &faces));
                         }
-                        let pair = AvatarSpec::Pair(face(faces[0].clone()), face(faces[1].clone()));
-                        lead = Some(spec_avatar(directory, &pair, 36., theme::surface()));
+                        let spec = match group_picture(chat) {
+                            Some(picture) => AvatarSpec::Single(picture),
+                            None => {
+                                AvatarSpec::Pair(face(faces[0].clone()), face(faces[1].clone()))
+                            }
+                        };
+                        let avatar = spec_avatar(directory, &spec, 36., theme::surface());
+                        lead = Some(if editable {
+                            let (app, chat_id) = (self.app.clone(), chat_id.clone());
+                            div()
+                                .id("group-picture-button")
+                                .debug_selector(|| GROUP_PICTURE_BUTTON.into())
+                                .flex_none()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new(tr(PICTURE_TOOLTIP)).build(window, cx)
+                                })
+                                .on_click(move |_, window, cx| {
+                                    open_group_picture_dialog(
+                                        app.clone(),
+                                        chat_id.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .child(avatar)
+                                .into_any_element()
+                        } else {
+                            avatar
+                        });
                         stack = Some(members_popover(
                             &self.app,
                             chat_id,
@@ -210,16 +265,16 @@ impl ConversationView {
                     .hover(|button| button.bg(theme::row_hover()))
                     .on_click(cx.listener(|this, _, _, cx| this.back_to_threads(cx)))
                     .child(icon(IconName::ChevronLeft, 16., theme::accent_text()))
-                    .child("Back to channel"),
+                    .child(tr("conversation.header.back_to_channel")),
             );
         }
         let channel_note = match current.mode {
             ViewMode::Flat => None,
-            ViewMode::ThreadList => Some("Posts"),
-            ViewMode::Thread(_) => Some("Conversation"),
+            ViewMode::ThreadList => Some(tr("conversation.tab.posts")),
+            ViewMode::Thread(_) => Some(tr("conversation.header.conversation")),
         };
         if let Some(note) = channel_note {
-            subline = note.to_owned();
+            subline = note;
         }
         let call_controls = if self.pinned && !self.popped_out {
             Vec::new()
@@ -229,18 +284,24 @@ impl ConversationView {
         let sync = &current.sync;
         let loading_window = current.window_request.is_some();
         if sync.failed {
-            subline = "Not up to date".to_owned();
+            subline = tr("conversation.header.not_up_to_date");
         } else if loading_window {
-            subline = "Loading message ...".to_owned();
+            subline = tr("conversation.header.loading_message");
         } else if sync.shown_at.is_some() {
             subline = if sync.slow {
-                "Taking longer than usual ..."
+                tr("conversation.header.taking_longer")
             } else {
-                "Loading messages ..."
-            }
-            .to_owned();
+                tr("conversation.header.loading_messages")
+            };
         }
-        let inline_tabs = tabs.map(|tabs| h_flex().h_full().flex_1().child(tabs));
+        let draggable = self.popped_out && cfg!(target_os = "linux");
+        let inline_tabs = tabs.map(|tabs| {
+            h_flex()
+                .h_full()
+                .flex_1()
+                .child(tabs)
+                .when(draggable, |row| row.child(drag_area(div().flex_1())))
+        });
         let overflow = self.header_overflows();
         let divided = !overflow
             && matches!(current.selection, Selection::Chat(_))
@@ -259,6 +320,7 @@ impl ConversationView {
                         Some(_) => column.flex_shrink(1.).max_w(px(HEADER_TITLE_MAX_WIDTH)),
                         None => column.flex_1(),
                     })
+                    .when(draggable, |column| drag_area(column.justify_center()))
                     .min_w_0()
                     .overflow_hidden()
                     .gap(px(1.))
@@ -321,13 +383,23 @@ impl ConversationView {
                 .ghost()
                 .size(px(POP_IN_BUTTON_SIZE))
                 .rounded(px(8.))
-                .tooltip(chat_pop_out::POP_IN_TOOLTIP)
+                .tooltip(chat_pop_out::pop_in_tooltip())
                 .on_click(move |_, window, cx| {
                     chat_pop_out::return_to_main_window(&app, &chat_id, window, cx)
                 })
                 .into_any_element(),
         )
     }
+}
+
+fn drag_area(area: Div) -> Div {
+    area.h_full()
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            // The group rename button inside the title claims its own mouse press.
+            if !window.default_prevented() {
+                window.start_window_move();
+            }
+        })
 }
 
 fn header_divider() -> Div {

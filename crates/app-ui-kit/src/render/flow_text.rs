@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::blocks::CODE_PADDING;
 use super::hooks::open_profile_link;
+use super::link_menu::LinkContextMenu;
 use super::link_tooltip::LinkTooltip;
 use super::selectable::{HIT_SLOP, PILL_INSET_Y, PILL_OUTSET, Participant, Pill, TIME_ROOM};
 
@@ -178,13 +179,69 @@ fn build_lines(
                 lines.push(std::mem::take(&mut line));
                 width = Pixels::ZERO;
             }
-            line.extend(word);
+            match wrap_width {
+                // A link or a rule wider than the line breaks between characters, as a browser
+                // breaks it with overflow-wrap.
+                Some(limit) if word_width > limit + px(WRAP_TOLERANCE) => {
+                    let mut start = atom.word.start;
+                    while start < atom.word.end {
+                        let rest = start..atom.word.end;
+                        let end = longest_fit(text, rest, limit - width, &mut pieces_of);
+                        let piece = pieces_of(&(start..end));
+                        width += piece.iter().map(|piece| piece.width).sum::<Pixels>();
+                        line.extend(piece);
+                        if end < atom.word.end {
+                            lines.push(std::mem::take(&mut line));
+                            width = Pixels::ZERO;
+                        }
+                        start = end;
+                    }
+                }
+                _ => {
+                    line.extend(word);
+                    width += word_width;
+                }
+            }
             line.extend(space);
-            width += word_width + space_width;
+            width += space_width;
         }
         lines.push(line);
     }
     lines
+}
+
+/// The end of the longest run from `range.start` that fits `room`, at least one grapheme, so an
+/// emoji sequence or a letter with its accent is never split across lines.
+fn longest_fit(
+    text: &str,
+    range: Range<usize>,
+    room: Pixels,
+    pieces_of: &mut impl FnMut(&Range<usize>) -> Vec<Piece>,
+) -> usize {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    let ends: Vec<usize> = text[range.clone()]
+        .grapheme_indices(true)
+        .skip(1)
+        .map(|(offset, _)| range.start + offset)
+        .chain(std::iter::once(range.end))
+        .collect();
+    let fits = |end: usize, pieces_of: &mut dyn FnMut(&Range<usize>) -> Vec<Piece>| {
+        let width: Pixels = pieces_of(&(range.start..end))
+            .iter()
+            .map(|piece| piece.width)
+            .sum();
+        width <= room + px(WRAP_TOLERANCE)
+    };
+    let (mut low, mut high) = (0, ends.len() - 1);
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if fits(ends[middle], pieces_of) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    ends[low]
 }
 
 fn place(
@@ -453,6 +510,7 @@ pub struct FlowPrepaint {
     fragments: Vec<PaintedFragment>,
     lines: Vec<Line>,
     tooltip: Option<LinkTooltip>,
+    menu: Option<LinkContextMenu>,
 }
 
 impl IntoElement for FlowText {
@@ -694,11 +752,15 @@ impl Element for FlowText {
             .participant
             .handle
             .register(registration, window, cx);
+        let has_links = !self.links.is_empty();
+        let menu = LinkContextMenu::prepaint(global_id, has_links, window, cx);
+        let menu_open = menu.as_ref().is_some_and(LinkContextMenu::is_open);
         FlowPrepaint {
             hitbox,
             fragments,
             lines: layout.lines.clone(),
-            tooltip: LinkTooltip::prepaint(global_id, !self.links.is_empty(), window),
+            tooltip: LinkTooltip::prepaint(global_id, has_links && !menu_open, window),
+            menu,
         }
     }
 
@@ -794,28 +856,36 @@ impl Element for FlowText {
         };
         window.set_cursor_style(cursor, &prepaint.hitbox);
         if !self.links.is_empty() {
-            let hover_layouts: Vec<(TextLayout, usize)> = prepaint
-                .fragments
-                .iter()
-                .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
-                .collect();
-            if let Some(tooltip) = &prepaint.tooltip {
-                let (tooltip_layouts, tooltip_links) = (hover_layouts.clone(), self.links.clone());
-                tooltip.paint(
-                    &prepaint.hitbox,
-                    move |position| {
-                        tooltip_layouts.iter().find_map(|(layout, start)| {
+            let hover_layouts = Rc::new(
+                prepaint
+                    .fragments
+                    .iter()
+                    .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
+                    .collect::<Vec<_>>(),
+            );
+            let hover_links = Rc::new(std::mem::take(&mut self.links));
+            let url_at = {
+                let (layouts, links) = (hover_layouts.clone(), hover_links.clone());
+                move |position| {
+                    layouts
+                        .iter()
+                        .find_map(|(layout, start): &(TextLayout, usize)| {
                             let index = layout.index_for_position(position).ok()?;
-                            tooltip_links
+                            links
                                 .iter()
                                 .find(|(range, _)| range.contains(&(start + index)))
                                 .map(|(_, url)| url.clone())
                         })
-                    },
-                    window,
-                );
+                }
+            };
+            if let Some(tooltip) = &prepaint.tooltip {
+                tooltip.paint(&prepaint.hitbox, url_at.clone(), window);
             }
-            let (hover_links, hover_hitbox) = (self.links.clone(), prepaint.hitbox.clone());
+            let left_pressed = prepaint.menu.as_ref().map(|menu| menu.left_pressed());
+            if let Some(menu) = &mut prepaint.menu {
+                menu.paint(&prepaint.hitbox, url_at.clone(), window, cx);
+            }
+            let hover_hitbox = prepaint.hitbox.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                 let over_link = hover_hitbox.is_hovered(window)
                     && hover_layouts.iter().any(|(layout, start)| {
@@ -831,40 +901,36 @@ impl Element for FlowText {
                     window.refresh();
                 }
             });
+            window.on_mouse_event(|event: &MouseMoveEvent, phase, window, _| {
+                if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
+                    window.refresh();
+                }
+            });
+            let hitbox = prepaint.hitbox.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if !phase.bubble() || event.button != MouseButton::Left {
+                    return;
+                }
+                let pressed_here = left_pressed
+                    .as_ref()
+                    .is_none_or(|pressed| pressed.replace(false));
+                if !pressed_here || !hitbox.is_hovered(window) {
+                    return;
+                }
+                if !TextSelection::selected_text(window, cx).is_empty() {
+                    return;
+                }
+                if let Some(url) = url_at(event.position)
+                    && !open_profile_link(&url, event.position, cx)
+                {
+                    super::hooks::open_link(&url, cx);
+                }
+            });
+            return;
         }
         window.on_mouse_event(|event: &MouseMoveEvent, phase, window, _| {
             if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
                 window.refresh();
-            }
-        });
-        if self.links.is_empty() {
-            return;
-        }
-        let links = std::mem::take(&mut self.links);
-        let hitbox = prepaint.hitbox.clone();
-        let layouts: Vec<(TextLayout, usize)> = prepaint
-            .fragments
-            .iter()
-            .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
-            .collect();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
-                return;
-            }
-            if !TextSelection::selected_text(window, cx).is_empty() {
-                return;
-            }
-            let url = layouts.iter().find_map(|(layout, offset)| {
-                let index = layout.index_for_position(event.position).ok()?;
-                links
-                    .iter()
-                    .find(|(range, _)| range.contains(&(offset + index)))
-                    .map(|(_, url)| url.clone())
-            });
-            if let Some(url) = url
-                && !open_profile_link(&url, event.position, cx)
-            {
-                super::hooks::open_link(&url, cx);
             }
         });
     }
@@ -926,6 +992,25 @@ mod tests {
         assert_eq!(ranges, vec![0..8, 8..11]);
         assert_eq!(flow.fragments[1].origin.y, px(BASE_HEIGHT));
         assert_eq!(flow.size.height, px(2. * BASE_HEIGHT));
+    }
+
+    #[test]
+    fn a_word_wider_than_the_line_keeps_each_letter_with_its_accent() {
+        // "e" plus a combining acute, three times: 30 px each; a 40 px line could take "e" + accent
+        // + the next "e" if it broke between code points.
+        let text = "e\u{301}e\u{301}e\u{301}";
+        let flow = layout(text, &[segment(0..text.len(), 1., 0.)], Some(40.));
+        let ranges: Vec<_> = flow.fragments.iter().map(|f| f.range.clone()).collect();
+        assert_eq!(ranges, vec![0..3, 3..6, 6..9]);
+    }
+
+    #[test]
+    fn a_word_wider_than_the_line_breaks_between_characters() {
+        let text = "go https://example.com/x";
+        let flow = layout(text, &[segment(0..text.len(), 1., 0.)], Some(100.));
+        let ranges: Vec<_> = flow.fragments.iter().map(|f| f.range.clone()).collect();
+        assert_eq!(ranges, vec![0..3, 3..13, 13..23, 23..24]);
+        assert!(flow.size.width <= px(100.));
     }
 
     #[test]
@@ -1020,6 +1105,167 @@ mod tests {
                 .expect("open test window")
                 .0
         })
+    }
+
+    /// Where `text` breaks on a line `width` wide.
+    fn breaks_at(wrapper: &mut gpui_kit::LineWrapper, text: &str, width: f32) -> Vec<usize> {
+        use gpui_kit::{IndentAdjustment, LineFragment};
+        wrapper
+            .wrap_line(
+                &[LineFragment::text(text)],
+                px(width),
+                IndentAdjustment::NoIndent,
+            )
+            .map(|boundary| boundary.ix)
+            .collect()
+    }
+
+    /// The narrowest width, in half pixels, that holds `text` on one line.
+    fn narrowest_fit(wrapper: &mut gpui_kit::LineWrapper, text: &str) -> f32 {
+        (1..2000)
+            .map(|step| step as f32 * 0.5)
+            .find(|width| breaks_at(wrapper, text, *width).is_empty())
+            .expect("the text fits somewhere")
+    }
+
+    /// Where `text` breaks when it is one step too narrow to fit on a line.
+    fn breaks_when_a_hair_too_narrow(cx: &mut TestAppContext, text: &str) -> Vec<usize> {
+        cx.update(|cx| {
+            let mut wrapper = cx
+                .text_system()
+                .line_wrapper(gpui_kit::font("Sans"), px(16.));
+            let fits = narrowest_fit(&mut wrapper, text);
+            breaks_at(&mut wrapper, text, fits - 0.5)
+        })
+    }
+
+    /// French sets a no-break space before `?`; the mark must wrap with its word, not
+    /// alone (the line wrapper in vendor/gpui-pre).
+    #[gpui_kit::test]
+    fn a_mark_after_a_no_break_space_wraps_with_its_word(cx: &mut TestAppContext) {
+        assert_eq!(
+            breaks_when_a_hair_too_narrow(cx, "aa bbbb\u{a0}?"),
+            [3],
+            "the line breaks before `bbbb`, not before `?`"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn every_no_break_glue_character_holds_the_next_mark(cx: &mut TestAppContext) {
+        for text in ["aa bbbb\u{202f}?", "aa bbbb\u{2011}/", "aa bbbb\u{a0}("] {
+            assert_eq!(
+                breaks_when_a_hair_too_narrow(cx, text),
+                [3],
+                "{text:?} breaks before `bbbb`"
+            );
+        }
+    }
+
+    /// A line break earlier in the text does not loosen the hold, also when the character
+    /// that overflowed the line before is the no-break space itself, with a mark or a word
+    /// after it.
+    #[gpui_kit::test]
+    fn the_hold_survives_an_earlier_line_break(cx: &mut TestAppContext) {
+        // The text, the piece that must stay whole, and where a break would split it.
+        const CASES: [(&str, &str, usize); 2] = [
+            ("? bbbb\u{a0}? c", "bbbb\u{a0}?", 8),
+            ("bb \u{a0}bb c", "\u{a0}bb", 5),
+        ];
+        cx.update(|cx| {
+            let mut wrapper = cx
+                .text_system()
+                .line_wrapper(gpui_kit::font("Sans"), px(16.));
+            for (text, piece, split) in CASES {
+                // From the width that holds the piece, so no break is forced inside it.
+                let mut width = narrowest_fit(&mut wrapper, piece);
+                loop {
+                    let breaks = breaks_at(&mut wrapper, text, width);
+                    assert!(!breaks.contains(&split), "{text:?}: {breaks:?} at {width}");
+                    if breaks.is_empty() {
+                        break;
+                    }
+                    width += 0.5;
+                }
+            }
+        });
+    }
+
+    /// Truncation to a number of lines counts its lines by the same rule. The mark's word
+    /// moves to the second line whole, so two lines no longer hold a text that they held
+    /// when the mark wrapped alone.
+    #[gpui_kit::test]
+    fn truncation_wraps_a_mark_after_a_no_break_space_with_its_word(cx: &mut TestAppContext) {
+        const FIRST_LINE: &str = "aa bbbb\u{a0}?";
+        const TEXT: &str = "aa bbbb\u{a0}? bbbb";
+        cx.update(|cx| {
+            let mut wrapper = cx
+                .text_system()
+                .line_wrapper(gpui_kit::font("Sans"), px(16.));
+            let fits = narrowest_fit(&mut wrapper, FIRST_LINE);
+            // `? bbbb` fits the second line, `bbbb ? bbbb` does not.
+            let (truncated, _) = wrapper.truncate_wrapped_line(
+                TEXT.into(),
+                px(fits - 0.5),
+                2,
+                "\u{2026}",
+                &[],
+                gpui_kit::TruncateFrom::End,
+            );
+            assert!(truncated.ends_with('\u{2026}'), "{truncated:?}");
+            assert!(truncated.starts_with("aa bbbb"), "{truncated:?}");
+            assert!(!truncated.contains("? bbbb"), "{truncated:?}");
+        });
+    }
+
+    /// Without glue before it, a slash is still a place to break, so paths and URLs keep
+    /// wrapping.
+    #[gpui_kit::test]
+    fn a_slash_without_glue_before_it_still_breaks(cx: &mut TestAppContext) {
+        assert_eq!(breaks_when_a_hair_too_narrow(cx, "aa bbbb/c"), [7]);
+    }
+
+    /// A question mark never starts a line (UAX #14 LB13), also right after a word.
+    #[gpui_kit::test]
+    fn a_question_mark_wraps_with_its_word(cx: &mut TestAppContext) {
+        assert_eq!(breaks_when_a_hair_too_narrow(cx, "aa bbbb?"), [3]);
+        assert_eq!(breaks_when_a_hair_too_narrow(cx, "aa bbbb?c"), [3]);
+    }
+
+    /// The same rule in the layout path that shapes wrapped text on screen.
+    #[gpui_kit::test]
+    fn shaped_text_keeps_a_mark_after_a_no_break_space_with_its_word(cx: &mut TestAppContext) {
+        use gpui_kit::{TextRun, font};
+        const TEXT: &str = "aa bbbb\u{a0}?";
+        let window = cx.add_empty_window();
+        let breaks = window.update(|window, _| {
+            let run = TextRun {
+                len: TEXT.len(),
+                font: font("Sans"),
+                color: gpui_kit::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shape = |width: f32| {
+                window
+                    .text_system()
+                    .shape_text(TEXT.into(), px(16.), &[run.clone()], Some(px(width)), None)
+                    .expect("shaped")
+                    .remove(0)
+            };
+            let fits = (1..2000)
+                .map(|step| step as f32 * 0.5)
+                .find(|width| shape(*width).wrap_boundaries.is_empty())
+                .expect("the text fits somewhere");
+            let line = shape(fits - 0.5);
+            line.wrap_boundaries
+                .iter()
+                .map(|boundary| {
+                    line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(breaks, [3], "the line breaks before `bbbb`, not before `?`");
     }
 
     #[gpui_kit::test]

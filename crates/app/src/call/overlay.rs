@@ -17,7 +17,7 @@ use super::share_overlay::{
 use crate::app_state::AppState;
 use crate::notify::platform::{self, NativeHandle, ScreenRect, ShareGeometry, WorkArea};
 use crate::views::call_mini_window::MiniWindowView;
-use crate::views::call_pop_out::{POP_OUT_SIZE, POP_OUT_TITLE, SharePopOutView};
+use crate::views::call_pop_out::{POP_OUT_SIZE, SharePopOutView, pop_out_title};
 use crate::views::call_share_gallery::ShareGalleryView;
 use crate::views::call_window::{
     CALL_WINDOW_MIN_SIZE, CALL_WINDOW_SIZE, CallWindowView, call_window_title,
@@ -52,6 +52,7 @@ struct Placed {
     handle: AnyWindowHandle,
     native: Option<NativeHandle>,
     rect: Option<ScreenRect>,
+    #[cfg(windows)]
     retry: Option<ScreenRect>,
     anchor: Option<NativeHandle>,
     visible: bool,
@@ -175,6 +176,9 @@ fn overlay_options(role: Role, rect: ScreenRect, scale: f32) -> WindowOptions {
         focus: false,
         show: true,
         kind: WindowKind::PopUp,
+        // Linux: asked for server decorations (GPUI's default), KWin puts a title bar on the
+        // popup. The window grows by the client frame instead (`Root::content_sized`).
+        window_decorations: Some(WindowDecorations::Client),
         is_movable: matches!(role, Role::Mini | Role::Gallery),
         is_resizable: false,
         is_minimizable: false,
@@ -248,6 +252,11 @@ impl CallWindows {
 
     pub fn app(&self) -> &Entity<AppState> {
         &self.app
+    }
+
+    /// The call windows show the call of the org that holds it.
+    pub fn follow(&mut self, app: &Entity<AppState>) {
+        self.app = app.clone();
     }
 
     pub fn pinned(&self) -> bool {
@@ -595,7 +604,12 @@ impl CallWindows {
             return;
         }
         if std::mem::take(&mut self.minimized_for_share) && self.minimized {
+            // Screen share auto-minimized the call window; restore it fully.
             self.return_to_call(cx);
+        } else {
+            // Window share (or screen share with no overlap): window was never
+            // minimized, but still needs to come to the front.
+            self.raise_stage(cx);
         }
         self.bar_collapsed = false;
         self.close(Role::Bar, cx);
@@ -649,9 +663,7 @@ impl CallWindows {
                 call.pictures
                     .live(&calling::VideoKey::Screen, Instant::now())
             })
-            .map(|image| {
-                (image.width as f32, image.height as f32)
-            });
+            .map(|image| (image.width as f32, image.height as f32));
         let limit = display_work_area(cx)
             .map(|work| {
                 (
@@ -672,7 +684,7 @@ impl CallWindows {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some(POP_OUT_TITLE.into()),
+                title: Some(pop_out_title().into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -834,7 +846,11 @@ impl CallWindows {
                         .into(),
                     Role::Border(_) => cx.new(|_| ShareBorderView).into(),
                 };
-                cx.new(|cx| base::Root::new(view, window, cx).bg(transparent_black()))
+                cx.new(|cx| {
+                    base::Root::new(view, window, cx)
+                        .content_sized()
+                        .bg(transparent_black())
+                })
             });
             let placed = opened.ok().map(|handle| {
                 let handle = AnyWindowHandle::from(handle);
@@ -859,6 +875,7 @@ impl CallWindows {
                     handle,
                     native,
                     rect: None,
+                    #[cfg(windows)]
                     retry: None,
                     anchor: None,
                     visible: true,

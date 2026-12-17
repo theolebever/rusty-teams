@@ -5,6 +5,49 @@ use tokio::sync::Mutex;
 use super::setup::{DriveState, DriveStep};
 use super::*;
 
+pub(super) fn tell_mixer_share(s: &mut DriveState, timeline: &Timeline) {
+    tell_share_update(
+        &s.remote,
+        &s.media_links,
+        &s.local_video,
+        &mut s.media_description_request,
+        timeline,
+    );
+}
+
+pub(super) async fn offer_share_stop(s: &mut DriveState, timeline: &Timeline) {
+    match offer_same_peer(
+        &s.current,
+        s.local_video.share_mid(),
+        &s.layout_plan,
+        s.layout,
+        s.direct_video_mid.as_deref().unwrap_or(CAMERA_MID),
+        s.local_hold,
+        s.local_video.camera_on(),
+        false,
+        &s.remote,
+        &s.links,
+        &s.media_leg_id,
+        &s.media_links,
+        &mut s.negotiator,
+    )
+    .await
+    {
+        Ok((browser_offer, signaled, reply_tags)) => {
+            timeline.record_sdp("local offer", &signaled.sdp);
+            s.same_peer = Some(SamePeerOffer {
+                browser_offer,
+                signaled,
+                change: Change::Share(false),
+                reply_tags,
+            });
+            s.same_peer_deadline = Some(Instant::now() + SAME_PEER_ANSWER_LIMIT);
+            s.same_peer_grace_until = None;
+        }
+        Err(error) => timeline.record("share offer failed", error.to_string()),
+    }
+}
+
 #[allow(unused_variables, unreachable_code, clippy::too_many_arguments)]
 pub(super) async fn on_command(
     s: &mut DriveState,
@@ -40,7 +83,7 @@ pub(super) async fn on_command(
                     control,
                 );
                 silence_for_hold(
-                    s.local_hold,
+                    s.local_hold || s.hold_asked(),
                     s.muted,
                     live.audio.as_ref(),
                     s.software_audio.as_ref(),
@@ -58,6 +101,7 @@ pub(super) async fn on_command(
                 control,
             );
             s.audio_disabled = true;
+            s.mic.cancel();
             sync_software_audio(
                 &s.factory,
                 options,
@@ -90,13 +134,9 @@ pub(super) async fn on_command(
                 if let Some(target) =
                     devices::input_switch(&s.device_lists.inputs, &s.input, &choice)
                 {
-                    timeline.record(
-                        "input device",
-                        format!(
-                            "{choice:?} applied={}",
-                            devices::select_input(&s.factory, &target)
-                        ),
-                    );
+                    let applied = devices::select_input(&s.factory, &target);
+                    timeline.record("input device", format!("{choice:?} applied={applied}"));
+                    super::mic_start::note_input_switch(s, applied);
                     s.applied_input = devices::applied_device(
                         &s.device_lists.inputs,
                         &target,
@@ -111,6 +151,7 @@ pub(super) async fn on_command(
                 }
             }
             s.input = choice;
+            s.mic.reopen(&s.input);
             control.send(CallUpdate::Selected {
                 input: s.input.clone(),
                 output: s.output.clone(),
@@ -139,11 +180,21 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::SetMicSettings(settings)) if !s.audio_disabled => {
-            let device_ns_changed =
-                s.mic_settings.ml_noise_suppression() != settings.ml_noise_suppression();
+            let device_track_changed = s.mic_settings.ml_noise_suppression()
+                != settings.ml_noise_suppression()
+                || s.mic_settings.device_track_options() != settings.device_track_options();
             s.mic_settings = settings;
             if let Some(audio) = live.audio.as_ref() {
                 s.track = audio.device_track(s.mic_settings).clone();
+            }
+            if s.mic.pending() && s.software_audio.is_none() {
+                // The call below would open the microphone now; `settle_microphone` does it later
+                // with these settings.
+                if let Err(error) = swap_audio_track(&s.current.peer, &s.track) {
+                    timeline.record("microphone track not swapped", error.to_string());
+                }
+                crate::noise_stage::apply_for_outgoing(s.mic_settings, true);
+                return Ok(DriveStep::Stay);
             }
             sync_software_audio(
                 &s.factory,
@@ -159,7 +210,7 @@ pub(super) async fn on_command(
                     &s.local_video,
                     live.audio.as_ref(),
                 ),
-                device_ns_changed,
+                device_track_changed,
                 &mut s.software_audio,
                 s.mic_settings,
                 control,
@@ -206,6 +257,11 @@ pub(super) async fn on_command(
             s.local_video.stop_camera();
             control.send(CallUpdate::Camera(false));
         }
+        Some(CallCommand::SetCamera(true)) if s.consent_pending => {
+            s.start_camera_pending = false;
+            drop_camera_preview(&mut s.local_video, control);
+            control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
+        }
         Some(CallCommand::SetCamera(on)) => {
             let direct = s.layout == Layout::OneToOne && s.negotiator.path() != MediaPath::Mixer;
             let waits = camera_waits(on, s.remote_set, s.next.is_some());
@@ -245,9 +301,6 @@ pub(super) async fn on_command(
                     }
                 }
                 control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
-            } else if on && s.consent_pending {
-                drop_camera_preview(&mut s.local_video, control);
-                control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
             } else if s.local_hold {
                 drop_camera_preview(&mut s.local_video, control);
                 control.send(CallUpdate::Notice(ON_HOLD_NOTICE.into()));
@@ -264,8 +317,7 @@ pub(super) async fn on_command(
                 match started {
                     Ok(()) if direct => {
                         match offer_same_peer(
-                            &s.current.peer,
-                            &s.current.gathered,
+                            &s.current,
                             s.local_video.share_mid(),
                             &s.layout_plan,
                             s.layout,
@@ -327,8 +379,7 @@ pub(super) async fn on_command(
             } else if direct {
                 s.local_video.stop_camera();
                 match offer_same_peer(
-                    &s.current.peer,
-                    &s.current.gathered,
+                    &s.current,
                     s.local_video.share_mid(),
                     &s.layout_plan,
                     s.layout,
@@ -379,21 +430,7 @@ pub(super) async fn on_command(
         }
         Some(CallCommand::SelectCamera(choice)) => {
             s.camera_choice = choice;
-            if s.local_video.camera_previewing()
-                && let Err(error) = s.local_video.preview_camera(&s.camera_choice)
-            {
-                control.send(CallUpdate::Notice(notice_with_detail(
-                    CAMERA_START_NOTICE,
-                    error,
-                )));
-            } else if s.local_video.camera_on()
-                && let Err(error) = s.local_video.start_camera(&s.camera_choice)
-            {
-                control.send(CallUpdate::Notice(notice_with_detail(
-                    CAMERA_START_NOTICE,
-                    error,
-                )));
-            }
+            select_camera(&mut s.local_video, &s.camera_choice, control).await;
         }
         Some(CallCommand::SetVideoQuality(quality)) => {
             s.local_video.set_video_quality(quality);
@@ -433,6 +470,7 @@ pub(super) async fn on_command(
                     &s.current.peer,
                     &s.factory,
                     &mut s.local_video,
+                    &s.layout_plan,
                     s.direct_video_mid.as_deref(),
                 )
             {
@@ -563,6 +601,7 @@ pub(super) async fn on_command(
                     &s.current.peer,
                     &s.factory,
                     &mut s.local_video,
+                    &s.layout_plan,
                     s.direct_video_mid.as_deref(),
                 )
             {
@@ -595,8 +634,7 @@ pub(super) async fn on_command(
                             timeline,
                         );
                         match offer_same_peer(
-                            &s.current.peer,
-                            &s.current.gathered,
+                            &s.current,
                             s.local_video.share_mid(),
                             &s.layout_plan,
                             s.layout,
@@ -614,6 +652,9 @@ pub(super) async fn on_command(
                         {
                             Ok((browser_offer, signaled, reply_tags)) => {
                                 timeline.record_sdp("local offer", &signaled.sdp);
+                                if let Err(error) = s.local_video.apply_pending_share_parameters() {
+                                    timeline.record("share parameters failed", error.to_string());
+                                }
                                 s.same_peer = Some(SamePeerOffer {
                                     browser_offer,
                                     signaled,
@@ -665,18 +706,7 @@ pub(super) async fn on_command(
                 match s.local_video.start_share(&source) {
                     Ok(()) => {
                         announce_share(control, &source);
-                        tell_media_descriptions(
-                            &s.remote,
-                            &s.media_links,
-                            MediaDescription::share_line(
-                                s.local_video
-                                    .share_mid()
-                                    .unwrap_or_else(|| SHARE_MID.to_owned()),
-                                true,
-                            ),
-                            &mut s.media_description_request,
-                            timeline,
-                        );
+                        tell_mixer_share(s, timeline);
                         sync_software_audio(
                             &s.factory,
                             options,
@@ -783,37 +813,7 @@ pub(super) async fn on_command(
                     control,
                     timeline,
                 );
-                match offer_same_peer(
-                    &s.current.peer,
-                    &s.current.gathered,
-                    s.local_video.share_mid(),
-                    &s.layout_plan,
-                    s.layout,
-                    s.direct_video_mid.as_deref().unwrap_or(CAMERA_MID),
-                    s.local_hold,
-                    s.local_video.camera_on(),
-                    false,
-                    &s.remote,
-                    &s.links,
-                    &s.media_leg_id,
-                    &s.media_links,
-                    &mut s.negotiator,
-                )
-                .await
-                {
-                    Ok((browser_offer, signaled, reply_tags)) => {
-                        timeline.record_sdp("local offer", &signaled.sdp);
-                        s.same_peer = Some(SamePeerOffer {
-                            browser_offer,
-                            signaled,
-                            change: Change::Share(false),
-                            reply_tags,
-                        });
-                        s.same_peer_deadline = Some(Instant::now() + SAME_PEER_ANSWER_LIMIT);
-                        s.same_peer_grace_until = None;
-                    }
-                    Err(error) => timeline.record("share offer failed", error.to_string()),
-                }
+                offer_share_stop(s, timeline).await;
             } else if s.local_video.sharing() {
                 s.local_video.stop_share();
                 sync_software_audio(
@@ -837,18 +837,7 @@ pub(super) async fn on_command(
                     timeline,
                 );
                 clear_share(control);
-                tell_media_descriptions(
-                    &s.remote,
-                    &s.media_links,
-                    MediaDescription::share_line(
-                        s.local_video
-                            .share_mid()
-                            .unwrap_or_else(|| SHARE_MID.to_owned()),
-                        false,
-                    ),
-                    &mut s.media_description_request,
-                    timeline,
-                );
+                tell_mixer_share(s, timeline);
             }
         }
         Some(CallCommand::SetShareSound(on)) => {
@@ -876,6 +865,9 @@ pub(super) async fn on_command(
         }
         Some(CallCommand::RefreshShareSources) => {
             refresh_share_sources(control.updates(), options.video, true)
+        }
+        Some(CallCommand::ListShareSources) => {
+            refresh_share_sources(control.updates(), options.video, false)
         }
         Some(CallCommand::SetHand(true)) => match s
             .remote
@@ -954,6 +946,10 @@ pub(super) async fn on_command(
                     &s.links,
                 )
                 .await;
+            s.admit_notices.clicked(AdmitAsk::One);
+            if result.is_err() {
+                s.admit_notices.shown(Instant::now());
+            }
             report_organizer_result(result, "admit", ADMIT_FAILED_NOTICE, control, timeline);
         }
         Some(CallCommand::AdmitAll) => {
@@ -972,6 +968,10 @@ pub(super) async fn on_command(
                 if result.is_err() {
                     break;
                 }
+            }
+            s.admit_notices.clicked(AdmitAsk::All);
+            if result.is_err() {
+                s.admit_notices.shown(Instant::now());
             }
             report_organizer_result(
                 result,
@@ -1354,14 +1354,23 @@ pub(super) async fn on_command(
             {
                 return Ok(DriveStep::Next);
             }
+            if hold {
+                // Before the request below, which can take a while. `settle_microphone` undoes it
+                // for a hold that fails.
+                silence_for_hold(
+                    true,
+                    s.muted,
+                    live.audio.as_ref(),
+                    s.software_audio.as_ref(),
+                );
+            }
             if hold && s.local_video.camera_on() {
                 s.local_video.stop_camera();
                 control.send(CallUpdate::Camera(false));
             }
             let camera = !hold && s.local_video.camera_on();
             match offer_same_peer(
-                &s.current.peer,
-                &s.current.gathered,
+                &s.current,
                 s.local_video.share_mid(),
                 &s.layout_plan,
                 s.layout,
@@ -1382,7 +1391,7 @@ pub(super) async fn on_command(
                     s.same_peer = Some(SamePeerOffer {
                         browser_offer,
                         signaled,
-                        change: Change::Hold(hold),
+                        change: if hold { Change::hold() } else { Change::Resume },
                         reply_tags,
                     });
                     s.same_peer_deadline = Some(Instant::now() + SAME_PEER_ANSWER_LIMIT);
@@ -1441,7 +1450,7 @@ pub(super) async fn on_command(
             });
         }
         Some(CallCommand::SetBackground(choice)) => {
-            apply_background(choice, &s.local_video, control, timeline).await
+            apply_background(choice, &s.local_video, control, timeline)
         }
         Some(CallCommand::SetIncomingVideo(enabled)) => {
             s.video.set_incoming_enabled(enabled);
@@ -1473,6 +1482,12 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::EndMeeting) => {
+            silence_for_hold(
+                true,
+                s.muted,
+                live.audio.as_ref(),
+                s.software_audio.as_ref(),
+            );
             stop_local_publish(
                 &mut s.local_video,
                 &s.remote,
@@ -1500,17 +1515,29 @@ pub(super) async fn on_command(
             return Ok(DriveStep::Stop);
         }
         Some(CallCommand::Hangup) | None => {
+            // The window closes now, so nobody may hear the user during the steps below.
+            silence_for_hold(
+                true,
+                s.muted,
+                live.audio.as_ref(),
+                s.software_audio.as_ref(),
+            );
             // Stop publishing before leave so remotes do not keep a frozen camera tile.
-            stop_local_publish(
-                &mut s.local_video,
-                &s.remote,
-                &s.media_links,
-                &mut s.media_description_request,
+            let control = &*control;
+            leave_then(
+                state,
                 control,
                 timeline,
+                stop_local_publish(
+                    &mut s.local_video,
+                    &s.remote,
+                    &s.media_links,
+                    &mut s.media_description_request,
+                    control,
+                    timeline,
+                ),
             )
             .await;
-            advance(state, CallSignal::LocalLeave, control);
             return Ok(DriveStep::Stop);
         }
     }

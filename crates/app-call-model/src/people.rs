@@ -3,8 +3,6 @@ use calling::{MeetingRole, Modality};
 use super::model::{CallKind, CallModel, Tile, TileState};
 
 const BOT_PREFIX: &str = "28:";
-const FLAT_TITLE: &str = "In this call";
-const OWN_NAME: &str = "You";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonRow {
@@ -44,17 +42,17 @@ pub struct PeopleSections {
 
 pub fn role_label(role: MeetingRole) -> &'static str {
     match role {
-        MeetingRole::Organizer => "Organizer",
-        MeetingRole::Presenter => "Presenter",
-        MeetingRole::Attendee => "Attendee",
+        MeetingRole::Organizer => crate::i18n::tr_static("calls.model.role_organizer"),
+        MeetingRole::Presenter => crate::i18n::tr_static("calls.model.role_presenter"),
+        MeetingRole::Attendee => crate::i18n::tr_static("calls.model.role_attendee"),
     }
 }
 
 fn group_title(role: MeetingRole) -> &'static str {
     match role {
-        MeetingRole::Organizer => "Organizers",
-        MeetingRole::Presenter => "Presenters",
-        MeetingRole::Attendee => "Attendees",
+        MeetingRole::Organizer => crate::i18n::tr_static("calls.model.group_organizers"),
+        MeetingRole::Presenter => crate::i18n::tr_static("calls.model.group_presenters"),
+        MeetingRole::Attendee => crate::i18n::tr_static("calls.model.group_attendees"),
     }
 }
 
@@ -79,7 +77,7 @@ fn own_row(model: &CallModel, role: Option<MeetingRole>) -> Option<PersonRow> {
     let mri = model.own_mri.clone()?;
     Some(PersonRow {
         mri,
-        name: OWN_NAME.to_owned(),
+        name: app_backend::ui_locale::tr("common.you"),
         user_id: None,
         own: true,
         label: role.map(role_label),
@@ -93,7 +91,7 @@ fn own_row(model: &CallModel, role: Option<MeetingRole>) -> Option<PersonRow> {
 }
 
 fn by_name(rows: &mut [PersonRow]) {
-    rows.sort_by_key(|row| (!row.own, row.name.to_lowercase()));
+    rows.sort_by_cached_key(|row| (!row.own, store::name_sort_key(&row.name)));
 }
 
 pub fn people_sections(model: &CallModel) -> PeopleSections {
@@ -161,7 +159,7 @@ pub fn people_sections(model: &CallModel) -> PeopleSections {
         let mut flat: Vec<PersonRow> = rows.into_iter().map(|(_, row)| row).collect();
         by_name(&mut flat);
         vec![PeopleGroup {
-            title: FLAT_TITLE,
+            title: crate::i18n::tr_static("calls.model.in_this_call"),
             rows: flat,
         }]
     };

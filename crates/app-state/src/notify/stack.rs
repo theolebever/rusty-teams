@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use app_base::notify::wake::Waker;
+
 use super::rules::{ChatKind, Incoming, Preview};
 
 pub const MAX_VISIBLE: usize = 3;
@@ -196,11 +198,24 @@ pub struct ToastModel {
     pub agent: Option<AgentToast>,
     pub status_change: bool,
     pub urgent: bool,
-    /// Set for a message in an org that is not open; clicking switches to that org.
+    /// Set for a message of an org the window does not show; clicking switches to that org.
     pub org: Option<app_base::orgs::Org>,
+    /// The loaded org whose state the message came from, when the window does not show it.
+    pub source: Option<ToastSource>,
 }
 
+/// Another loaded org's state. Rune shows one org at a time, so it never has one.
+#[cfg(feature = "gpui")]
+pub type ToastSource = gpui_kit::Entity<crate::app_state::AppState>;
+#[cfg(not(feature = "gpui"))]
+pub type ToastSource = std::convert::Infallible;
+
 impl ToastModel {
+    /// A message of an org that only its watch keeps live: nothing here can reply or mark it read.
+    pub fn watched(&self) -> bool {
+        self.org.is_some() && self.source.is_none()
+    }
+
     pub fn holds_open(&self) -> bool {
         self.reply != ReplyState::Closed
     }
@@ -211,6 +226,14 @@ impl ToastModel {
 
     pub fn is_leaving(&self) -> bool {
         self.fade.is_leaving()
+    }
+
+    pub fn takes_new_messages(&self) -> bool {
+        self.agent.is_none()
+            && !self.status_change
+            && !self.watched()
+            && !self.dismissed
+            && !self.is_leaving()
     }
 }
 
@@ -231,17 +254,29 @@ impl PushOutcome {
 pub struct ToastStack {
     toasts: Vec<ToastModel>,
     next_id: u64,
+    waker: Option<Waker>,
 }
 
 impl ToastStack {
+    /// A stack whose new toasts wake `waker`'s loop.
+    pub fn waking(waker: Waker) -> Self {
+        ToastStack {
+            waker: Some(waker),
+            ..ToastStack::default()
+        }
+    }
+
+    /// A new toast needs the notification center's fast tick; wake it if it sleeps.
+    fn add(&mut self, toast: ToastModel) {
+        self.toasts.push(toast);
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
+
     pub fn push(&mut self, incoming: &Incoming, now: Instant) -> PushOutcome {
         if let Some(existing) = self.toasts.iter_mut().find(|toast| {
-            toast.agent.is_none()
-                && !toast.status_change
-                && toast.org.is_none()
-                && !toast.dismissed
-                && !toast.is_leaving()
-                && toast.conversation_id == incoming.conversation_id
+            toast.takes_new_messages() && toast.conversation_id == incoming.conversation_id
         }) {
             let became_mention = incoming.mentions_me && !existing.mentions_me;
             existing.count += 1;
@@ -261,7 +296,7 @@ impl ToastStack {
         }
         self.next_id += 1;
         let queued = self.toasts.len() >= MAX_VISIBLE;
-        self.toasts.push(ToastModel {
+        self.add(ToastModel {
             id: self.next_id,
             conversation_id: incoming.conversation_id.clone(),
             message_id: incoming.message_id.clone(),
@@ -284,6 +319,7 @@ impl ToastStack {
             status_change: false,
             urgent: incoming.is_urgent(),
             org: None,
+            source: None,
         });
         PushOutcome {
             id: self.next_id,
@@ -301,7 +337,7 @@ impl ToastStack {
     ) -> u64 {
         self.next_id += 1;
         let queued = self.toasts.len() >= MAX_VISIBLE;
-        self.toasts.push(ToastModel {
+        self.add(ToastModel {
             id: self.next_id,
             conversation_id: conversation_id.to_owned(),
             message_id: message_id.to_owned(),
@@ -324,6 +360,7 @@ impl ToastStack {
             status_change: false,
             urgent: false,
             org: None,
+            source: None,
         });
         self.next_id
     }
@@ -338,7 +375,7 @@ impl ToastStack {
     ) -> u64 {
         self.next_id += 1;
         let queued = self.toasts.len() >= MAX_VISIBLE;
-        self.toasts.push(ToastModel {
+        self.add(ToastModel {
             id: self.next_id,
             conversation_id: conversation_id.to_owned(),
             message_id: String::new(),
@@ -361,6 +398,7 @@ impl ToastStack {
             status_change: true,
             urgent: false,
             org: None,
+            source: None,
         });
         self.next_id
     }
@@ -373,7 +411,7 @@ impl ToastStack {
     ) -> u64 {
         self.next_id += 1;
         let queued = self.toasts.len() >= MAX_VISIBLE;
-        self.toasts.push(ToastModel {
+        self.add(ToastModel {
             id: self.next_id,
             conversation_id: message.conversation_id.clone(),
             message_id: message.message_id.clone(),
@@ -400,6 +438,7 @@ impl ToastStack {
             status_change: false,
             urgent: false,
             org: Some(message.org.clone()),
+            source: None,
         });
         self.next_id
     }
@@ -541,6 +580,30 @@ mod tests {
             created_at: chrono::Utc::now(),
             importance: Default::default(),
         }
+    }
+
+    #[test]
+    fn only_a_message_of_a_watched_org_is_watched() {
+        let mut stack = ToastStack::default();
+        let now = Instant::now();
+        let own = stack.push(&incoming("a", false), now).id;
+        let message = crate::org_watch::OrgMessage {
+            org: app_base::orgs::Org {
+                id: "bbbb-02".into(),
+                name: "Fabrikam".into(),
+                guest: true,
+            },
+            conversation_id: "b".into(),
+            message_id: "m".into(),
+            chat_title: "Chat".into(),
+            sender_name: "Mara".into(),
+            preview: "Hello".into(),
+            direct: true,
+        };
+        let watched = stack.push_org_message(&message, now);
+        assert!(!stack.get(own).unwrap().watched());
+        assert!(stack.get(watched).unwrap().watched());
+        assert!(!stack.get(watched).unwrap().takes_new_messages());
     }
 
     #[test]

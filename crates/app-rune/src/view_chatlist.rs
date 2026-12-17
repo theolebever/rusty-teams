@@ -5,9 +5,9 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use crate::ui::text;
 use app_backend::schemes::active_palette;
 use rune::*;
-use crate::ui::text;
 
 use crate::avatar::avatar;
 use crate::icons::sym;
@@ -45,7 +45,6 @@ pub struct ChatListState {
     pub team_menu: crate::team_menu::State,
     pub copy_link: Option<String>,
     pub folders: Vec<teams_core::ChatFolder>,
-    pub favorites: Vec<String>,
     pub has_older: bool,
     pub loading_older: bool,
     pub new_section: bool,
@@ -112,7 +111,10 @@ pub fn visible_chats(state: &ChatListState, chats: &[ChatRow]) -> Vec<usize> {
                 _ => true,
             };
             kind && (!on(Pill::Unread) || chat.unread)
-                && chat.title.to_lowercase().contains(&state.filter.text.trim().to_lowercase())
+                && chat
+                    .title
+                    .to_lowercase()
+                    .contains(&state.filter.text.trim().to_lowercase())
         })
         .map(|(index, _)| index)
         .collect()
@@ -121,18 +123,32 @@ pub fn visible_chats(state: &ChatListState, chats: &[ChatRow]) -> Vec<usize> {
 /// Turns a filter chip on or off; a chip whose opposite is on stays off.
 pub(crate) fn toggle_filter<A: Actions>(s: &mut UiState<A>, pill: Pill) {
     let excludes = match pill {
-        Pill::Mentions => Some(Pill::Muted), Pill::Muted => Some(Pill::Mentions),
-        Pill::Chats => Some(Pill::Meetings), Pill::Meetings => Some(Pill::Chats), _ => None,
+        Pill::Mentions => Some(Pill::Muted),
+        Pill::Muted => Some(Pill::Mentions),
+        Pill::Chats => Some(Pill::Meetings),
+        Pill::Meetings => Some(Pill::Chats),
+        _ => None,
     };
-    if !excludes.is_some_and(|other| s.chatlist.filters.contains(&other)) { flip(&mut s.chatlist.filters, &pill); }
+    if !excludes.is_some_and(|other| s.chatlist.filters.contains(&other)) {
+        flip(&mut s.chatlist.filters, &pill);
+    }
 }
 
 pub(crate) fn filtered_chats<A: Actions>(s: &UiState<A>) -> Vec<usize> {
-    visible_chats(&s.chatlist, &s.chats).into_iter().filter(|&i| {
-        let id = &s.chats[i].id;
-        (!s.chatlist.filters.contains(&Pill::Muted) || s.details.get(id).is_some_and(|d| d.muted))
-            && (!s.chatlist.filters.contains(&Pill::Mentions) || s.screens.activity.items.iter().any(|item| crate::quick_views::is_mention(&item.activity_type) && !s.screens.activity.is_read(item) && &item.source_thread_id == id))
-    }).collect()
+    visible_chats(&s.chatlist, &s.chats)
+        .into_iter()
+        .filter(|&i| {
+            let id = &s.chats[i].id;
+            (!s.chatlist.filters.contains(&Pill::Muted)
+                || s.details.get(id).is_some_and(|d| d.muted))
+                && (!s.chatlist.filters.contains(&Pill::Mentions)
+                    || s.screens.activity.items.iter().any(|item| {
+                        crate::quick_views::is_mention(&item.activity_type)
+                            && !s.screens.activity.is_read(item)
+                            && &item.source_thread_id == id
+                    }))
+        })
+        .collect()
 }
 
 pub(crate) fn open_filter<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
@@ -141,14 +157,36 @@ pub(crate) fn open_filter<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
 }
 
 fn filter_field<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
-    s.chatlist.filter_open.then(|| row().w_full().px(16.0).pb(8.0).gap(6.0).center_y()
-        .child(text_input(&s.chatlist.filter, ts(13.0, 400.0)).key("chat-filter-input")
-            .label("Filter by person or chat name").placeholder("Filter by person or chat name", tone(active_palette().text_muted))
-            .color(tone(active_palette().foreground)).grow(1.0).min_w(0.0)
-            .on_edit(|s: &mut UiState<A>| &mut s.chatlist.filter))
-        .child(row().key("chat-filter-clear").size(24.0, 24.0).center().label("Clear filter text")
-            .on_press(|s: &mut UiState<A>| s.chatlist.filter.clear())
-            .child(sym("close", 14.0).color(tone(active_palette().text_muted)))))
+    s.chatlist.filter_open.then(|| {
+        row()
+            .w_full()
+            .px(16.0)
+            .pb(8.0)
+            .gap(6.0)
+            .center_y()
+            .child(
+                text_input(&s.chatlist.filter, ts(13.0, 400.0))
+                    .key("chat-filter-input")
+                    .label("Filter by person or chat name")
+                    .placeholder(
+                        "Filter by person or chat name",
+                        tone(active_palette().text_muted),
+                    )
+                    .color(tone(active_palette().foreground))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_edit(|s: &mut UiState<A>| &mut s.chatlist.filter),
+            )
+            .child(
+                row()
+                    .key("chat-filter-clear")
+                    .size(24.0, 24.0)
+                    .center()
+                    .label("Clear filter text")
+                    .on_press(|s: &mut UiState<A>| s.chatlist.filter.clear())
+                    .child(sym("close", 14.0).color(tone(active_palette().text_muted))),
+            )
+    })
 }
 
 fn is_meeting(id: &str) -> bool {
@@ -177,7 +215,9 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .scroll(ScrollSpec { stick_bottom: false });
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
     if searching {
         list = list.child(crate::search::results_list(s));
     } else {
@@ -186,7 +226,12 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
         list = list
             .child(quick_views(s))
             .child(folder_rows(s))
-            .child(col().w_full().px(6.0).child(section_header(s, CHATS, "Chats", unread)))
+            .child(
+                col()
+                    .w_full()
+                    .px(6.0)
+                    .child(section_header(s, CHATS, "Chats", unread)),
+            )
             .child(chat_rows(s));
     }
     col()
@@ -201,15 +246,29 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
         .children(filter_field(s))
         .child(filter_chips(s))
         .child(list)
-        .children(s.chatlist.has_older.then(|| crate::screens::button(
-            if s.chatlist.loading_older { "Loading…" } else { "Load older chats" }, "chats-load-older", |s: &mut UiState<A>, _| {
-                if !s.chatlist.loading_older { s.chatlist.loading_older = true; s.actions.load_older_chats(); }
-            })))
+        .children(s.chatlist.has_older.then(|| {
+            crate::screens::button(
+                if s.chatlist.loading_older {
+                    "Loading…"
+                } else {
+                    "Load older chats"
+                },
+                "chats-load-older",
+                |s: &mut UiState<A>, _| {
+                    if !s.chatlist.loading_older {
+                        s.chatlist.loading_older = true;
+                        s.actions.load_older_chats();
+                    }
+                },
+            )
+        }))
 }
 
 fn header<A: Actions + 'static>(s: &UiState<A>) -> El {
     let p = active_palette();
-    let filtering = s.chatlist.filter_open || !s.chatlist.filters.is_empty() || !s.chatlist.filter.text.trim().is_empty();
+    let filtering = s.chatlist.filter_open
+        || !s.chatlist.filters.is_empty()
+        || !s.chatlist.filter.text.trim().is_empty();
     let mut bar = row()
         .key("chat-header")
         .w_full()
@@ -236,8 +295,16 @@ fn header<A: Actions + 'static>(s: &UiState<A>) -> El {
             "chat-filter" => filtering,
             _ => false,
         };
-        let rest = if key == "chat-new" { tone(p.surface_raised) } else { Color::TRANSPARENT };
-        let icon_color = if key == "chat-filter" && active { p.accent_text } else { p.text_soft };
+        let rest = if key == "chat-new" {
+            tone(p.surface_raised)
+        } else {
+            Color::TRANSPARENT
+        };
+        let icon_color = if key == "chat-filter" && active {
+            p.accent_text
+        } else {
+            p.text_soft
+        };
         let mut button = row()
             .key(key)
             .size(ICON_BUTTON, ICON_BUTTON)
@@ -247,14 +314,25 @@ fn header<A: Actions + 'static>(s: &UiState<A>) -> El {
             .hover(tone(p.popup_hover))
             .child(sym(glyph, 16.0).color(tone(icon_color)));
         button = match key {
-            "chat-new" => button.label("New chat").help("New chat (Ctrl+N)").on_press(|s: &mut UiState<A>| crate::new_chat::open(s)),
-            "chat-more" => button.label("More options").help("More options").on_press(|s: &mut UiState<A>| s.chatlist.more = !s.chatlist.more),
-            _ => button.label("Filter chats").help("Filter chats (Ctrl+Shift+F)").on_press_tx(|s: &mut UiState<A>, tx| {
-                if s.chatlist.filter_open {
-                    s.chatlist.filter_open = false;
-                    s.chatlist.filter.clear();
-                } else { open_filter(s, tx); }
-            }),
+            "chat-new" => button
+                .label("New chat")
+                .help("New chat (Ctrl+N)")
+                .on_press(|s: &mut UiState<A>| crate::new_chat::open(s)),
+            "chat-more" => button
+                .label("More options")
+                .help("More options")
+                .on_press(|s: &mut UiState<A>| s.chatlist.more = !s.chatlist.more),
+            _ => button
+                .label("Filter chats")
+                .help("Filter chats (Ctrl+Shift+F)")
+                .on_press_tx(|s: &mut UiState<A>, tx| {
+                    if s.chatlist.filter_open {
+                        s.chatlist.filter_open = false;
+                        s.chatlist.filter.clear();
+                    } else {
+                        open_filter(s, tx);
+                    }
+                }),
         };
         bar = bar.child(button);
     }
@@ -277,8 +355,14 @@ fn status<A: Actions>(s: &UiState<A>) -> El {
 
 /// The overflow pills (Mentions, Muted) show only while active, as in GPUI; the shortcut can turn them on.
 fn filter_chips<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let overflow: Vec<Pill> = [Pill::Mentions, Pill::Muted].into_iter().filter(|pill| s.chatlist.filters.contains(pill)).collect();
-    col().w_full().child(chips(s, &Pill::ALL)).children((!overflow.is_empty()).then(|| chips(s, &overflow)))
+    let overflow: Vec<Pill> = [Pill::Mentions, Pill::Muted]
+        .into_iter()
+        .filter(|pill| s.chatlist.filters.contains(pill))
+        .collect();
+    col()
+        .w_full()
+        .child(chips(s, &Pill::ALL))
+        .children((!overflow.is_empty()).then(|| chips(s, &overflow)))
 }
 
 fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
@@ -293,16 +377,20 @@ fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
                 .px(12.0)
                 .center_y()
                 .radius(999.0)
-                .fill(if on { tone(p.accent) } else { Color::TRANSPARENT })
+                .fill(if on {
+                    tone(p.accent)
+                } else {
+                    Color::TRANSPARENT
+                })
                 .border(1.0, tone(if on { p.accent } else { p.border_strong }))
                 .hover(tone(if on { p.accent } else { p.row_hover }))
                 .label(pill.label())
                 .on_press(move |s: &mut UiState<A>| toggle_filter(s, pill))
-                .child(
-                    text(pill.label())
-                        .font(ts(12.0, 400.0))
-                        .color(tone(if on { p.on_accent } else { p.text_soft })),
-                ),
+                .child(text(pill.label()).font(ts(12.0, 400.0)).color(tone(if on {
+                    p.on_accent
+                } else {
+                    p.text_soft
+                }))),
         );
     }
     bar
@@ -325,8 +413,15 @@ fn section_header<A: Actions + 'static>(s: &UiState<A>, id: &str, label: &str, u
         .hover(tone(p.row_hover))
         .on_press(move |s: &mut UiState<A>| flip(&mut s.chatlist.collapsed, &key))
         .child(
-            sym(if open { "keyboard_arrow_down" } else { "keyboard_arrow_right" }, 12.0)
-                .color(tone(p.text_muted)),
+            sym(
+                if open {
+                    "keyboard_arrow_down"
+                } else {
+                    "keyboard_arrow_right"
+                },
+                12.0,
+            )
+            .color(tone(p.text_muted)),
         )
         .child(
             text(label.to_owned())
@@ -351,7 +446,11 @@ fn count_pill(count: u32) -> El {
         .center()
         .radius(9.0)
         .fill(tone(p.accent))
-        .child(text(count.to_string()).font(ts(11.0, 600.0)).color(tone(p.on_accent)))
+        .child(
+            text(count.to_string())
+                .font(ts(11.0, 600.0))
+                .color(tone(p.on_accent)),
+        )
 }
 
 fn quick_views<A: Actions + 'static>(s: &UiState<A>) -> El {
@@ -405,65 +504,162 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         let folder = s.chatlist.folders.iter().find(|folder| &folder.id == id)?;
         let rename_id = id.clone();
         let delete_id = id.clone();
-        let mut body = col().w_full().gap(8.0).padding(16.0)
+        let mut body = col()
+            .w_full()
+            .gap(8.0)
+            .padding(16.0)
             .child(text(format!("Section: {}", folder.name)).font(ts(18.0, 600.0)))
-            .child(text_input(&s.chatlist.folder_name, ts(14.0, 400.0)).key("folder-rename-field").label("Section name").w_full().on_edit(|s: &mut UiState<A>| &mut s.chatlist.folder_name))
-            .child(crate::screens::button("Rename", "folder-rename", move |s: &mut UiState<A>, _| {
-                let name = s.chatlist.folder_name.text.trim().to_owned();
-                if name.is_empty() { s.toast.show("Enter a section name"); return; }
-                s.actions.change_folders(teams_core::FolderChange::Rename { folder_id: rename_id.clone(), name });
-                s.chatlist.folder_edit = None;
-            }));
-        for other in s.chatlist.folders.iter().filter(|other| other.id != folder.id) {
+            .child(
+                text_input(&s.chatlist.folder_name, ts(14.0, 400.0))
+                    .key("folder-rename-field")
+                    .label("Section name")
+                    .w_full()
+                    .on_edit(|s: &mut UiState<A>| &mut s.chatlist.folder_name),
+            )
+            .child(crate::screens::button(
+                "Rename",
+                "folder-rename",
+                move |s: &mut UiState<A>, _| {
+                    let name = s.chatlist.folder_name.text.trim().to_owned();
+                    if name.is_empty() {
+                        s.toast.show("Enter a section name");
+                        return;
+                    }
+                    s.actions.change_folders(teams_core::FolderChange::Rename {
+                        folder_id: rename_id.clone(),
+                        name,
+                    });
+                    s.chatlist.folder_edit = None;
+                },
+            ));
+        for other in s
+            .chatlist
+            .folders
+            .iter()
+            .filter(|other| other.id != folder.id)
+        {
             let (source, target) = (id.clone(), other.id.clone());
-            body = body.child(crate::screens::button(&format!("Move to {}'s position", other.name), &format!("folder-move-{}", other.id), move |s: &mut UiState<A>, _| {
-                s.actions.change_folders(teams_core::FolderChange::Move { folder_id: source.clone(), target_folder_id: target.clone() });
-                s.chatlist.folder_edit = None;
-            }));
+            body = body.child(crate::screens::button(
+                &format!("Move to {}'s position", other.name),
+                &format!("folder-move-{}", other.id),
+                move |s: &mut UiState<A>, _| {
+                    s.actions.change_folders(teams_core::FolderChange::Move {
+                        folder_id: source.clone(),
+                        target_folder_id: target.clone(),
+                    });
+                    s.chatlist.folder_edit = None;
+                },
+            ));
         }
-        body = body.child(crate::screens::button(if s.chatlist.folder_delete_confirm { "Confirm delete section" } else { "Delete section" }, "folder-delete", move |s: &mut UiState<A>, _| {
+        body = body.child(crate::screens::button(
             if s.chatlist.folder_delete_confirm {
-                s.actions.change_folders(teams_core::FolderChange::Delete { folder_id: delete_id.clone() });
-                s.chatlist.folder_edit = None;
-            } else { s.chatlist.folder_delete_confirm = true; }
-        }));
-        return Some(crate::shortcuts::card("folder-dialog", 420.0, body, |s: &mut UiState<A>| s.chatlist.folder_edit = None));
+                "Confirm delete section"
+            } else {
+                "Delete section"
+            },
+            "folder-delete",
+            move |s: &mut UiState<A>, _| {
+                if s.chatlist.folder_delete_confirm {
+                    s.actions.change_folders(teams_core::FolderChange::Delete {
+                        folder_id: delete_id.clone(),
+                    });
+                    s.chatlist.folder_edit = None;
+                } else {
+                    s.chatlist.folder_delete_confirm = true;
+                }
+            },
+        ));
+        return Some(crate::shortcuts::card(
+            "folder-dialog",
+            420.0,
+            body,
+            |s: &mut UiState<A>| s.chatlist.folder_edit = None,
+        ));
     }
-    if !s.chatlist.more { return None; }
+    if !s.chatlist.more {
+        return None;
+    }
     let p = active_palette();
-    let mut menu = col().key("chat-more-menu").w(200.0).padding(6.0).gap(4.0).radius(8.0)
-        .fill(tone(p.popup)).border(1.0, tone(p.border))
+    let mut menu = col()
+        .key("chat-more-menu")
+        .w(200.0)
+        .padding(6.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(tone(p.popup))
+        .border(1.0, tone(p.border))
         .anchored("chat-more", Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut UiState<A>| s.chatlist.more = false);
     if !s.read_only {
-        menu = menu.child(crate::controls::menu_item::<A>("chats-read-all", "Mark all as read", None, false, |s: &mut UiState<A>| {
-            s.chatlist.more = false;
-            for chat in s.chats.iter().filter(|chat| chat.unread) { s.actions.set_chat_read(&chat.id, true); }
-        }));
+        menu = menu.child(crate::controls::menu_item::<A>(
+            "chats-read-all",
+            "Mark all as read",
+            None,
+            false,
+            |s: &mut UiState<A>| {
+                s.chatlist.more = false;
+                for chat in s.chats.iter().filter(|chat| chat.unread) {
+                    s.actions.set_chat_read(&chat.id, true);
+                }
+            },
+        ));
     }
-    menu = menu.child(crate::controls::menu_item::<A>("chats-collapse-all", "Collapse all sections", None, false, |s: &mut UiState<A>| {
-        s.chatlist.more = false;
-        s.chatlist.collapsed = [QUICK_VIEWS, TEAMS, CHATS].map(str::to_owned).to_vec();
-        s.expanded_teams.clear();
-        for folder in s.chatlist.folders.iter().filter(|folder| folder.expanded) { s.actions.set_folder_expanded(&folder.id, false); }
-    }));
+    menu = menu.child(crate::controls::menu_item::<A>(
+        "chats-collapse-all",
+        "Collapse all sections",
+        None,
+        false,
+        |s: &mut UiState<A>| {
+            s.chatlist.more = false;
+            s.chatlist.collapsed = [QUICK_VIEWS, TEAMS, CHATS].map(str::to_owned).to_vec();
+            s.expanded_teams.clear();
+            for folder in s.chatlist.folders.iter().filter(|folder| folder.expanded) {
+                s.actions.set_folder_expanded(&folder.id, false);
+            }
+        },
+    ));
     if !s.read_only {
         // GPUI: a rule separates the bulk actions from New section.
-        menu = menu.child(el().key("chats-more-rule").w_full().h(1.0).fill(tone(p.border)));
-        menu = menu.child(crate::controls::menu_item::<A>("chats-new-section", "New section", None, false, |s: &mut UiState<A>| s.chatlist.new_section = true));
+        menu = menu.child(
+            el().key("chats-more-rule")
+                .w_full()
+                .h(1.0)
+                .fill(tone(p.border)),
+        );
+        menu = menu.child(crate::controls::menu_item::<A>(
+            "chats-new-section",
+            "New section",
+            None,
+            false,
+            |s: &mut UiState<A>| s.chatlist.new_section = true,
+        ));
         if s.chatlist.new_section {
-            menu = menu.child(text_input(&s.chatlist.section_name, ts(13.0, 400.0)).key("section-name").label("Section name")
-                .placeholder("Section name", tone(p.text_muted)).color(tone(p.foreground)).w_full()
-                .on_edit(|s: &mut UiState<A>| &mut s.chatlist.section_name))
-                .child(crate::controls::menu_item::<A>("section-create", "Create", None, false, |s: &mut UiState<A>| {
-                    let name = s.chatlist.section_name.text.trim().to_owned();
-                    if !name.is_empty() {
-                        s.actions.change_folders(teams_core::FolderChange::Create { name });
-                        s.chatlist.section_name.clear();
-                        s.chatlist.new_section = false;
-                        s.chatlist.more = false;
-                    }
-                }));
+            menu = menu
+                .child(
+                    text_input(&s.chatlist.section_name, ts(13.0, 400.0))
+                        .key("section-name")
+                        .label("Section name")
+                        .placeholder("Section name", tone(p.text_muted))
+                        .color(tone(p.foreground))
+                        .w_full()
+                        .on_edit(|s: &mut UiState<A>| &mut s.chatlist.section_name),
+                )
+                .child(crate::controls::menu_item::<A>(
+                    "section-create",
+                    "Create",
+                    None,
+                    false,
+                    |s: &mut UiState<A>| {
+                        let name = s.chatlist.section_name.text.trim().to_owned();
+                        if !name.is_empty() {
+                            s.actions
+                                .change_folders(teams_core::FolderChange::Create { name });
+                            s.chatlist.section_name.clear();
+                            s.chatlist.new_section = false;
+                            s.chatlist.more = false;
+                        }
+                    },
+                ));
         }
     }
     Some(menu)
@@ -472,43 +668,103 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
 fn folder_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
     let mut list = col().key("chat-sections").w_full().px(6.0);
     let visible = filtered_chats(s);
-    for folder in s.chatlist.folders.iter().filter(|folder| matches!(folder.kind, teams_core::FolderKind::Favorites | teams_core::FolderKind::UserCreated)) {
-        let indices: Vec<_> = folder.conversation_ids.iter().filter_map(|id| visible.iter().copied().find(|&i| s.chats[i].id == *id)).collect();
+    for folder in s.chatlist.folders.iter().filter(|folder| {
+        matches!(
+            folder.kind,
+            teams_core::FolderKind::Favorites | teams_core::FolderKind::UserCreated
+        )
+    }) {
+        let indices: Vec<_> = folder
+            .conversation_ids
+            .iter()
+            .filter_map(|id| visible.iter().copied().find(|&i| s.chats[i].id == *id))
+            .collect();
         let id = folder.id.clone();
         let expanded = folder.expanded;
-        let label = if folder.kind == teams_core::FolderKind::Favorites { "Favorites" } else { &folder.name };
-        let mut section = col().key(format!("folder-{}", folder.id)).w_full()
-            .child(row().w_full().center_y().child(row().key(format!("section-folder-{}", folder.id)).grow(1.0).min_w(0.0).h(SECTION_H).px(10.0).gap(6.0).center_y()
-                .label(label.to_owned()).hover(tone(active_palette().row_hover))
-                .on_press(move |s: &mut UiState<A>| s.actions.set_folder_expanded(&id, !expanded))
-                .child(sym(if expanded { "keyboard_arrow_down" } else { "keyboard_arrow_right" }, 12.0).color(tone(active_palette().text_muted)))
-                .child(text(label.to_owned()).font(ts(12.0, 600.0)).color(tone(active_palette().text_soft))))
-                .children((folder.kind == teams_core::FolderKind::UserCreated && !s.read_only).then(|| {
-                    let (id, name) = (folder.id.clone(), folder.name.clone());
-                    row().key(format!("folder-more-{}", folder.id)).size(24.0, 24.0).center().label("Section options")
+        let label = if folder.kind == teams_core::FolderKind::Favorites {
+            "Favorites"
+        } else {
+            &folder.name
+        };
+        let mut section = col().key(format!("folder-{}", folder.id)).w_full().child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    row()
+                        .key(format!("section-folder-{}", folder.id))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(SECTION_H)
+                        .px(10.0)
+                        .gap(6.0)
+                        .center_y()
+                        .label(label.to_owned())
+                        .hover(tone(active_palette().row_hover))
                         .on_press(move |s: &mut UiState<A>| {
-                            s.chatlist.folder_edit = Some(id.clone()); s.chatlist.folder_name = TextEdit::new(&name); s.chatlist.folder_delete_confirm = false;
-                        }).child(sym("more_horiz", 14.0))
-                })));
+                            s.actions.set_folder_expanded(&id, !expanded)
+                        })
+                        .child(
+                            sym(
+                                if expanded {
+                                    "keyboard_arrow_down"
+                                } else {
+                                    "keyboard_arrow_right"
+                                },
+                                12.0,
+                            )
+                            .color(tone(active_palette().text_muted)),
+                        )
+                        .child(
+                            text(label.to_owned())
+                                .font(ts(12.0, 600.0))
+                                .color(tone(active_palette().text_soft)),
+                        ),
+                )
+                .children(
+                    (folder.kind == teams_core::FolderKind::UserCreated && !s.read_only).then(
+                        || {
+                            let (id, name) = (folder.id.clone(), folder.name.clone());
+                            row()
+                                .key(format!("folder-more-{}", folder.id))
+                                .size(24.0, 24.0)
+                                .center()
+                                .label("Section options")
+                                .on_press(move |s: &mut UiState<A>| {
+                                    s.chatlist.folder_edit = Some(id.clone());
+                                    s.chatlist.folder_name = TextEdit::new(&name);
+                                    s.chatlist.folder_delete_confirm = false;
+                                })
+                                .child(sym("more_horiz", 14.0))
+                        },
+                    ),
+                ),
+        );
         if expanded {
-            for i in indices { section = section.child(col().key(format!("chat-{}", s.chats[i].id)).w_full().child(chat_row(s, i))); }
-        }
-        list = list.child(section);
-    }
-    if s.chatlist.folders.is_empty() && !s.chatlist.favorites.is_empty() {
-        list = list.child(section_header(s, "favorites", "Favorites", 0));
-        if !collapsed(s, "favorites") {
-            for &i in visible.iter().filter(|&&i| s.chatlist.favorites.contains(&s.chats[i].id)) {
-                list = list.child(col().key(format!("chat-{}", s.chats[i].id)).w_full().child(chat_row(s, i)));
+            for i in indices {
+                section = section.child(
+                    col()
+                        .key(format!("chat-{}", s.chats[i].id))
+                        .w_full()
+                        .child(chat_row(s, i)),
+                );
             }
         }
+        list = list.child(section);
     }
     list
 }
 
 fn in_section<A: Actions>(s: &UiState<A>, id: &str) -> bool {
-    if s.chatlist.folders.is_empty() { return s.chatlist.favorites.iter().any(|item| item == id); }
-    s.chatlist.folders.iter().filter(|folder| matches!(folder.kind, teams_core::FolderKind::Favorites | teams_core::FolderKind::UserCreated))
+    s.chatlist
+        .folders
+        .iter()
+        .filter(|folder| {
+            matches!(
+                folder.kind,
+                teams_core::FolderKind::Favorites | teams_core::FolderKind::UserCreated
+            )
+        })
         .any(|folder| folder.conversation_ids.iter().any(|item| item == id))
 }
 
@@ -517,23 +773,39 @@ pub(crate) fn teams<A: Actions + 'static>(s: &UiState<A>) -> El {
         return el();
     }
     let p = active_palette();
-    let mut list = col()
-        .key("team-list")
-        .w_full()
-        .px(6.0);
-    if s.screens.screen != crate::screens::Screen::Teams { list = list.child(section_header(s, TEAMS, "Teams", 0)); }
+    let mut list = col().key("team-list").w_full().px(6.0);
+    if s.screens.screen != crate::screens::Screen::Teams {
+        list = list.child(section_header(s, TEAMS, "Teams", 0));
+    }
     if s.screens.screen != crate::screens::Screen::Teams && collapsed(s, TEAMS) {
         return list;
     }
     if !s.chatlist.pinned_channels.is_empty() {
-        list = list.child(text("Pinned channels").font(ts(12.0, 600.0)).color(tone(p.text_soft)).padding(10.0));
+        list = list.child(
+            text("Pinned channels")
+                .font(ts(12.0, 600.0))
+                .color(tone(p.text_soft))
+                .padding(10.0),
+        );
         for id in &s.chatlist.pinned_channels {
             if let Some(channel) = s.channel(id) {
-                list = list.child(col().key(format!("pinned-channel-{id}")).w_full().child(channel_row(s, channel)));
+                list = list.child(
+                    col()
+                        .key(format!("pinned-channel-{id}"))
+                        .w_full()
+                        .child(channel_row(s, channel)),
+                );
             }
         }
     }
-    for team in s.teams.iter().filter(|team| s.chatlist.show_hidden_teams || !s.chatlist.team_details.get(&team.id).is_some_and(|details| details.hidden)) {
+    for team in s.teams.iter().filter(|team| {
+        s.chatlist.show_hidden_teams
+            || !s
+                .chatlist
+                .team_details
+                .get(&team.id)
+                .is_some_and(|details| details.hidden)
+    }) {
         let expanded = s.expanded_teams.contains(&team.id);
         let id = team.id.clone();
         list = list.child(
@@ -546,11 +818,23 @@ pub(crate) fn teams<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .center_y()
                 .radius(8.0)
                 .hover(tone(p.row_hover))
-                .on_secondary_press({ let id = team.id.clone(); move |s: &mut UiState<A>, at, _| crate::team_menu::open(s, &id, false, at.x, at.y) })
+                .on_secondary_press({
+                    let id = team.id.clone();
+                    move |s: &mut UiState<A>, at, _| {
+                        crate::team_menu::open(s, &id, false, at.x, at.y)
+                    }
+                })
                 .on_press(move |s: &mut UiState<A>| flip(&mut s.expanded_teams, &id))
                 .child(
-                    sym(if expanded { "keyboard_arrow_down" } else { "keyboard_arrow_right" }, 12.0)
-                        .color(tone(p.text_muted)),
+                    sym(
+                        if expanded {
+                            "keyboard_arrow_down"
+                        } else {
+                            "keyboard_arrow_right"
+                        },
+                        12.0,
+                    )
+                    .color(tone(p.text_muted)),
                 )
                 .child(avatar(&team.name, TEAM_AVATAR, None))
                 .child(
@@ -565,22 +849,58 @@ pub(crate) fn teams<A: Actions + 'static>(s: &UiState<A>) -> El {
         );
         if expanded {
             let show_hidden = s.chatlist.show_hidden_channels.contains(&team.id);
-            for channel in team.channels.iter().filter(|channel| !channel.hidden || show_hidden) {
+            for channel in team
+                .channels
+                .iter()
+                .filter(|channel| !channel.hidden || show_hidden)
+            {
                 list = list.child(channel_row(s, channel));
             }
-            let hidden = team.channels.iter().filter(|channel| channel.hidden).count();
+            let hidden = team
+                .channels
+                .iter()
+                .filter(|channel| channel.hidden)
+                .count();
             if hidden > 0 {
                 let id = team.id.clone();
-                list = list.child(row().key(format!("team-hidden-{}", team.id)).w_full().h(32.0).pl(56.0).center_y()
-                    .hover(tone(p.row_hover)).on_press(move |s: &mut UiState<A>| flip(&mut s.chatlist.show_hidden_channels, &id))
-                    .child(text(if show_hidden { "Hide hidden channels".into() } else { format!("See all channels ({hidden} hidden)") })
-                        .font(ts(12.0, 400.0)).color(tone(p.accent))));
+                list = list.child(
+                    row()
+                        .key(format!("team-hidden-{}", team.id))
+                        .w_full()
+                        .h(32.0)
+                        .pl(56.0)
+                        .center_y()
+                        .hover(tone(p.row_hover))
+                        .on_press(move |s: &mut UiState<A>| {
+                            flip(&mut s.chatlist.show_hidden_channels, &id)
+                        })
+                        .child(
+                            text(if show_hidden {
+                                "Hide hidden channels".into()
+                            } else {
+                                format!("See all channels ({hidden} hidden)")
+                            })
+                            .font(ts(12.0, 400.0))
+                            .color(tone(p.accent)),
+                        ),
+                );
             }
         }
     }
-    if s.chatlist.team_details.values().any(|details| details.hidden) {
-        list = list.child(crate::screens::button(if s.chatlist.show_hidden_teams { "Hide hidden teams" } else { "See hidden teams" }, "teams-show-hidden",
-            |s: &mut UiState<A>, _| s.chatlist.show_hidden_teams = !s.chatlist.show_hidden_teams));
+    if s.chatlist
+        .team_details
+        .values()
+        .any(|details| details.hidden)
+    {
+        list = list.child(crate::screens::button(
+            if s.chatlist.show_hidden_teams {
+                "Hide hidden teams"
+            } else {
+                "See hidden teams"
+            },
+            "teams-show-hidden",
+            |s: &mut UiState<A>, _| s.chatlist.show_hidden_teams = !s.chatlist.show_hidden_teams,
+        ));
     }
     list
 }
@@ -598,10 +918,22 @@ fn channel_row<A: Actions + 'static>(s: &UiState<A>, channel: &ChannelRow) -> El
         .center_y()
         .radius(8.0)
         .hover(tone(p.row_hover))
-        .on_secondary_press({ let id = channel.id.clone(); move |s: &mut UiState<A>, at, _| crate::team_menu::open(s, &id, true, at.x, at.y) })
+        .on_secondary_press({
+            let id = channel.id.clone();
+            move |s: &mut UiState<A>, at, _| crate::team_menu::open(s, &id, true, at.x, at.y)
+        })
         .on_press_tx(move |s: &mut UiState<A>, tx: &mut Tx| open_chat(s, &id, tx))
-        .children(s.chatlist.channel_details.get(&channel.id).filter(|details| details.private)
-            .map(|_| sym("lock", 12.0).color(tone(p.text_muted)).label("Private channel")))
+        .children(
+            s.chatlist
+                .channel_details
+                .get(&channel.id)
+                .filter(|details| details.private)
+                .map(|_| {
+                    sym("lock", 12.0)
+                        .color(tone(p.text_muted))
+                        .label("Private channel")
+                }),
+        )
         .child(
             text(format!("# {}", channel.name))
                 .font(ts(13.0, if channel.unread { 700.0 } else { 400.0 }))
@@ -610,8 +942,19 @@ fn channel_row<A: Actions + 'static>(s: &UiState<A>, channel: &ChannelRow) -> El
                 .grow(1.0)
                 .min_w(0.0),
         );
-    if let Some(details) = s.chatlist.channel_details.get(&channel.id).filter(|details| !details.mentions.is_empty()) {
-        r = r.child(count_pill(details.mentions.personal.saturating_add(details.mentions.channel).saturating_add(details.mentions.team)));
+    if let Some(details) = s
+        .chatlist
+        .channel_details
+        .get(&channel.id)
+        .filter(|details| !details.mentions.is_empty())
+    {
+        r = r.child(count_pill(
+            details
+                .mentions
+                .personal
+                .saturating_add(details.mentions.channel)
+                .saturating_add(details.mentions.team),
+        ));
     }
     r = r.child(crate::team_menu::more::<A>(&channel.id, true));
     if selected {
@@ -621,8 +964,17 @@ fn channel_row<A: Actions + 'static>(s: &UiState<A>, channel: &ChannelRow) -> El
 }
 
 fn chat_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let visible = Rc::new(filtered_chats(s).into_iter().filter(|&i| !in_section(s, &s.chats[i].id)).collect::<Vec<_>>());
-    let count = if collapsed(s, CHATS) { 0 } else { visible.len() };
+    let visible = Rc::new(
+        filtered_chats(s)
+            .into_iter()
+            .filter(|&i| !in_section(s, &s.chats[i].id))
+            .collect::<Vec<_>>(),
+    );
+    let count = if collapsed(s, CHATS) {
+        0
+    } else {
+        visible.len()
+    };
     let fingerprint: Vec<String> = visible.iter().map(|&index| row_state(s, index)).collect();
     let keys = Rc::clone(&visible);
     col()
@@ -643,14 +995,34 @@ fn chat_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
 fn row_state<A: Actions>(s: &UiState<A>, index: usize) -> String {
     let chat = &s.chats[index];
     let selected = s.selected.as_deref() == Some(chat.id.as_str());
-    format!("{}|{}|{}|{}|{}|{selected}|{:?}|{}", chat.id, chat.title, chat.preview, chat.unread, chat.when, s.details.get(&chat.id), preview_text(s, &chat.id, &chat.preview))
+    format!(
+        "{}|{}|{}|{}|{}|{selected}|{:?}|{}",
+        chat.id,
+        chat.title,
+        chat.preview,
+        chat.unread,
+        chat.when,
+        s.details.get(&chat.id),
+        preview_text(s, &chat.id, &chat.preview)
+    )
 }
 
 fn preview_text<A: Actions>(s: &UiState<A>, id: &str, fallback: &str) -> String {
-    if s.chat_send_failed(id) { return "Not sent".into(); }
-    if let Some(draft) = s.chat_draft(id) { return format!("Draft: {draft}"); }
-    let names: Vec<_> = s.typing.values().filter(|event| event.conversation_id == id).map(|event| event.display_name.as_str()).collect();
-    if !names.is_empty() { return format!("{} is typing…", names.join(", ")); }
+    if s.chat_send_failed(id) {
+        return "Not sent".into();
+    }
+    if let Some(draft) = s.chat_draft(id) {
+        return format!("Draft: {draft}");
+    }
+    let names: Vec<_> = s
+        .typing
+        .values()
+        .filter(|event| event.conversation_id == id)
+        .map(|event| event.display_name.as_str())
+        .collect();
+    if !names.is_empty() {
+        return format!("{} is typing…", names.join(", "));
+    }
     fallback.to_owned()
 }
 
@@ -661,8 +1033,16 @@ pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
     let selected = s.selected.as_deref() == Some(ch.id.as_str());
     let id = ch.id.clone();
     let title_weight = if ch.unread { 700.0 } else { 400.0 };
-    let time_color = if ch.unread { p.accent_text } else { p.text_muted };
-    let preview_color = if ch.unread { p.text_strong } else { p.text_muted };
+    let time_color = if ch.unread {
+        p.accent_text
+    } else {
+        p.text_muted
+    };
+    let preview_color = if ch.unread {
+        p.text_strong
+    } else {
+        p.text_muted
+    };
     let line = row()
         .w_full()
         .gap(8.0)
@@ -675,27 +1055,39 @@ pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(text(ch.when.clone()).font(ts(11.0, 400.0)).color(tone(time_color)));
-    let mut preview = row()
-        .w_full()
-        .h(18.0)
-        .gap(8.0)
-        .center_y()
         .child(
-            text(preview_text(s, &ch.id, &ch.preview))
-                .font(ts(12.0, 400.0))
-                .color(tone(preview_color))
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
+            text(ch.when.clone())
+                .font(ts(11.0, 400.0))
+                .color(tone(time_color)),
         );
+    let mut preview = row().w_full().h(18.0).gap(8.0).center_y().child(
+        text(preview_text(s, &ch.id, &ch.preview))
+            .font(ts(12.0, 400.0))
+            .color(tone(preview_color))
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0),
+    );
     if ch.unread {
         preview = preview.child(el().size(8.0, 8.0).radius(4.0).fill(tone(p.accent)));
     }
-    if let Some(details) = s.details.get(&ch.id).filter(|details| details.importance.is_marked()) {
-        preview = preview.child(sym("priority_high", 16.0).color(tone(p.red_soft)).label(format!("{:?}", details.importance)));
+    if let Some(details) = s
+        .details
+        .get(&ch.id)
+        .filter(|details| details.importance.is_marked())
+    {
+        preview = preview.child(
+            sym("priority_high", 16.0)
+                .color(tone(p.red_soft))
+                .label(format!("{:?}", details.importance)),
+        );
     }
-    let lines = col().grow(1.0).min_w(0.0).gap(2.0).child(line).child(preview);
+    let lines = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(line)
+        .child(preview);
     let mut card = row()
         .w_full()
         .h(CHAT_ROW_H)
@@ -711,7 +1103,12 @@ pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
             move |s: &mut UiState<A>, at, _| crate::chat_menu::open_menu(s, &id, at.x, at.y)
         })
         .child(crate::avatar::chat(s, &ch.title, &ch.id, AVATAR))
-        .children(s.details.get(&ch.id).filter(|d| d.muted).map(|_| sym("notifications_off", 14.0).color(tone(p.text_muted))))
+        .children(
+            s.details
+                .get(&ch.id)
+                .filter(|d| d.muted)
+                .map(|_| sym("notifications_off", 14.0).color(tone(p.text_muted))),
+        )
         .child(lines)
         .child(more_button::<A>(&ch.id));
     if selected {
@@ -752,19 +1149,43 @@ mod tests {
 
     impl Actions for Quiet {
         fn open(&self, _conversation_id: &str) {}
-        fn send(&self, _target: crate::types::SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {}
+        fn send(
+            &self,
+            _target: crate::types::SendTarget,
+            _text: String,
+            _files: Vec<teams_core::FileReference>,
+        ) {
+        }
     }
 
     fn chat(id: &str, unread: bool) -> ChatRow {
-        ChatRow { id: id.into(), title: id.into(), preview: String::new(), unread, when: String::new() }
+        ChatRow {
+            id: id.into(),
+            title: id.into(),
+            preview: String::new(),
+            unread,
+            when: String::new(),
+        }
     }
 
     fn rt() -> Runtime<UiState<Quiet>> {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Quiet), crate::ui::view::<Quiet>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Quiet),
+            crate::ui::view::<Quiet>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
         rt.update(|s, _| {
-            s.apply(Update::Chats(vec![chat("a", true), chat("b", false), chat("19:meeting_m@thread.v2", true)]));
+            s.apply(Update::Chats(vec![
+                chat("a", true),
+                chat("b", false),
+                chat("19:meeting_m@thread.v2", true),
+            ]));
         });
         rt.frame(1.0 / 60.0);
         rt
@@ -784,7 +1205,10 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let elements = rt.elements();
         for key in ["chats-read-all", "chats-new-section", "chats-collapse-all"] {
-            let e = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"));
+            let e = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no element {key}"));
             assert_eq!(e.role, "menuitem", "{key}");
             assert!(e.label.is_some(), "{key} has no accessible name");
             assert!(e.focusable, "{key} is not keyboard reachable");
@@ -795,8 +1219,16 @@ mod tests {
     }
 
     fn more_menu_keys(rt: &Runtime<UiState<Quiet>>) -> Vec<String> {
-        rt.elements().iter().filter(|e| e.role == "menuitem" && e.key.as_deref().is_some_and(|k| k.starts_with("chats-") || k.starts_with("section-")))
-            .filter_map(|e| e.key.clone()).collect()
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                e.role == "menuitem"
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("chats-") || k.starts_with("section-"))
+            })
+            .filter_map(|e| e.key.clone())
+            .collect()
     }
 
     #[test]
@@ -804,16 +1236,26 @@ mod tests {
         let mut rt = rt();
         rt.update(|s, _| s.chatlist.more = true);
         rt.frame(1.0 / 60.0);
-        assert_eq!(more_menu_keys(&rt), ["chats-read-all", "chats-collapse-all", "chats-new-section"]);
+        assert_eq!(
+            more_menu_keys(&rt),
+            ["chats-read-all", "chats-collapse-all", "chats-new-section"]
+        );
         assert!(rt.find("chats-more-rule").is_some());
-        let collapse = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("chats-collapse-all")).and_then(|e| e.label);
+        let collapse = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("chats-collapse-all"))
+            .and_then(|e| e.label);
         assert_eq!(collapse.as_deref(), Some("Collapse all sections"));
     }
 
     #[test]
     fn read_only_chat_more_menu_only_offers_collapse() {
         let mut rt = rt();
-        rt.update(|s, _| { s.read_only = true; s.chatlist.more = true; });
+        rt.update(|s, _| {
+            s.read_only = true;
+            s.chatlist.more = true;
+        });
         rt.frame(1.0 / 60.0);
         assert_eq!(more_menu_keys(&rt), ["chats-collapse-all"]);
         assert!(rt.find("chats-more-rule").is_none());
@@ -824,10 +1266,24 @@ mod tests {
         let mut rt = rt();
         rt.update(|s, _| {
             s.screens.screen = crate::screens::Screen::Teams;
-            s.teams = vec![crate::types::TeamRow { id: "t".into(), name: "Team".into(), channels: vec![
-                crate::types::ChannelRow { id: "public".into(), name: "General".into(), hidden: false, unread: false },
-                crate::types::ChannelRow { id: "hidden".into(), name: "Hidden".into(), hidden: true, unread: false },
-            ] }];
+            s.teams = vec![crate::types::TeamRow {
+                id: "t".into(),
+                name: "Team".into(),
+                channels: vec![
+                    crate::types::ChannelRow {
+                        id: "public".into(),
+                        name: "General".into(),
+                        hidden: false,
+                        unread: false,
+                    },
+                    crate::types::ChannelRow {
+                        id: "hidden".into(),
+                        name: "Hidden".into(),
+                        hidden: true,
+                        unread: false,
+                    },
+                ],
+            }];
             s.expanded_teams.push("t".into());
         });
         rt.frame(1.0 / 60.0);
@@ -840,7 +1296,11 @@ mod tests {
 
     #[test]
     fn unread_chip_keeps_unread_chats_and_kind_chips_split_meetings() {
-        let chats = vec![chat("a", true), chat("b", false), chat("19:meeting_m@thread.v2", true)];
+        let chats = vec![
+            chat("a", true),
+            chat("b", false),
+            chat("19:meeting_m@thread.v2", true),
+        ];
         let mut state = ChatListState::default();
         assert_eq!(visible_chats(&state, &chats), [0, 1, 2]);
         state.filters.push(Pill::Unread);
@@ -864,7 +1324,11 @@ mod tests {
         let mut rt = rt();
         click(&mut rt, "filter-unread");
         rt.update(|s, _| {
-            s.apply(Update::Chats(vec![chat("b", true), chat("a", false), chat("19:meeting_m@thread.v2", true)]));
+            s.apply(Update::Chats(vec![
+                chat("b", true),
+                chat("a", false),
+                chat("19:meeting_m@thread.v2", true),
+            ]));
         });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("chat-b").is_some());
@@ -878,7 +1342,11 @@ mod tests {
         let mut rt = rt();
         rt.update(|s, _| {
             s.screens.screen = crate::screens::Screen::Chat;
-            s.teams = vec![crate::types::TeamRow { id: "t".into(), name: "Team".into(), channels: vec![] }];
+            s.teams = vec![crate::types::TeamRow {
+                id: "t".into(),
+                name: "Team".into(),
+                channels: vec![],
+            }];
         });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("section-teams").is_none());

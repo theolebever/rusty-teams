@@ -11,14 +11,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::types::Actions;
+use crate::ui::UiState;
+use app_backend::notify::sounds::CallTone;
 use app_call_model::end_screen::{end_tone, join_tone};
 use app_call_model::model::{CallKind, CallModel};
-use app_backend::notify::sounds::CallTone;
 use app_call_model::record_rights::{RecordBlock, RecordFeature};
 use app_call_model::recording_menu::{RecordAction, record_actions};
 use app_call_model::stage_layout::{self as gallery, VisibleRotation as Rotation};
-use crate::types::Actions;
-use crate::ui::UiState;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Layout {
@@ -166,6 +166,7 @@ impl Preview {
             move |error| {
                 let _ = sender.send(CallUpdate::Notice(error));
             },
+            |_check| {},
         ) {
             Ok(capture) => self.capture = Some(capture),
             Err(error) => {
@@ -184,7 +185,9 @@ impl Drop for Preview {
 /// Lists audio devices and cameras off the UI thread.
 pub(crate) fn list_devices(send: impl Fn(CallUpdate) + Send + 'static) {
     app_backend::runtime::handle().spawn_blocking(move || {
-        send(CallUpdate::Devices(calling::devices::list_devices(&calling::devices::shared_factory())));
+        send(CallUpdate::Devices(calling::devices::list_devices(
+            &calling::devices::shared_factory(),
+        )));
         send(CallUpdate::Cameras(calling::camera::list_cameras()));
     });
 }
@@ -208,13 +211,21 @@ const HISTORY_AVATAR: f32 = 36.0;
 /// GPUI's `chat_of_call_row`: a meeting's own chat, else the 1:1 chat with the person called.
 fn chat_of_call_row<A: Actions>(s: &UiState<A>, row: &CallRow) -> Option<String> {
     match (&row.thread_id, &row.user_id) {
-        (Some(thread), _) => s.chats.iter().any(|chat| &chat.id == thread).then(|| thread.clone()),
+        (Some(thread), _) => s
+            .chats
+            .iter()
+            .any(|chat| &chat.id == thread)
+            .then(|| thread.clone()),
         (None, Some(user)) => s
             .chats
             .iter()
             .find(|chat| {
                 s.details.get(&chat.id).is_some_and(|details| {
-                    details.kind == "oneOnOne" && details.members.iter().any(|member| member.user_id.as_deref() == Some(user))
+                    details.kind == "oneOnOne"
+                        && details
+                            .members
+                            .iter()
+                            .any(|member| member.user_id.as_deref() == Some(user))
                 })
             })
             .map(|chat| chat.id.clone()),
@@ -227,7 +238,11 @@ fn call_back_entry<A: Actions>(s: &UiState<A>, row: &CallRow) -> Option<chatsvc:
     if s.read_only || row.meeting || row.user_id.is_none() {
         return None;
     }
-    s.calls.history.iter().find(|entry| entry.call_id == row.key).cloned()
+    s.calls
+        .history
+        .iter()
+        .find(|entry| entry.call_id == row.key)
+        .cloned()
 }
 
 fn dial_draft<A: Actions>(s: &mut UiState<A>) -> &mut crate::new_chat::Draft {
@@ -236,7 +251,9 @@ fn dial_draft<A: Actions>(s: &mut UiState<A>) -> &mut crate::new_chat::Draft {
 
 /// GPUI's dial column calls only when exactly one person is picked.
 fn call_picked<A: Actions>(s: &mut UiState<A>) {
-    let [person] = s.calls.dial.chips.as_slice() else { return };
+    let [person] = s.calls.dial.chips.as_slice() else {
+        return;
+    };
     if s.read_only {
         return;
     }
@@ -258,7 +275,13 @@ fn dial_column<A: Actions + 'static>(s: &UiState<A>) -> El {
         .h_full()
         .padding(PAGE_PADDING)
         .gap(12.0)
-        .child(crate::new_chat::picker(s, &s.calls.dial, "call-dial", dial_draft::<A>, &[]))
+        .child(crate::new_chat::picker(
+            s,
+            &s.calls.dial,
+            "call-dial",
+            dial_draft::<A>,
+            &[],
+        ))
         .child(crate::controls::button_with_help::<A>(
             "call-dial-call",
             "Call",
@@ -287,10 +310,24 @@ fn history_row<A: Actions + 'static>(s: &UiState<A>, entry_row: &CallRow) -> El 
     let avatar = if entry_row.meeting {
         meeting_avatar()
     } else {
-        crate::avatar::person(s, &entry_row.title, entry_row.user_id.as_deref(), HISTORY_AVATAR, None)
+        crate::avatar::person(
+            s,
+            &entry_row.title,
+            entry_row.user_id.as_deref(),
+            HISTORY_AVATAR,
+            None,
+        )
     };
-    let tone = color(if entry_row.missed { "#C4314B" } else { "#242424" });
-    let sub_tone = color(if entry_row.missed { "#C4314B" } else { "#616161" });
+    let tone = color(if entry_row.missed {
+        "#C4314B"
+    } else {
+        "#242424"
+    });
+    let sub_tone = color(if entry_row.missed {
+        "#C4314B"
+    } else {
+        "#616161"
+    });
     let mut item = row()
         .key(format!("history-call-{}", entry_row.key))
         .w_full()
@@ -305,14 +342,32 @@ fn history_row<A: Actions + 'static>(s: &UiState<A>, entry_row: &CallRow) -> El 
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(entry_row.title.clone()).font(style(14.0, 400.0)).color(tone).truncate())
-                .child(text(entry_row.subline.clone()).font(style(12.5, 400.0)).color(sub_tone).truncate()),
+                .child(
+                    text(entry_row.title.clone())
+                        .font(style(14.0, 400.0))
+                        .color(tone)
+                        .truncate(),
+                )
+                .child(
+                    text(entry_row.subline.clone())
+                        .font(style(12.5, 400.0))
+                        .color(sub_tone)
+                        .truncate(),
+                ),
         )
-        .child(text(entry_row.time_label.clone()).font(style(11.0, 400.0)).color(color("#616161")));
+        .child(
+            text(entry_row.time_label.clone())
+                .font(style(11.0, 400.0))
+                .color(color("#616161")),
+        );
     let chat = chat_of_call_row(s, entry_row);
     let entry = call_back_entry(s, entry_row);
     // GPUI's `activate_call_row`: a meeting opens its chat, a call rings the person back.
-    let pressable = if entry_row.meeting { chat.is_some() } else { entry.is_some() };
+    let pressable = if entry_row.meeting {
+        chat.is_some()
+    } else {
+        entry.is_some()
+    };
     if pressable {
         let (chat, entry) = (chat.clone(), entry.clone());
         item = item
@@ -329,12 +384,17 @@ fn history_row<A: Actions + 'static>(s: &UiState<A>, entry_row: &CallRow) -> El 
             });
     }
     if entry.is_some() || chat.is_some() {
-        let toggle = |key: String| move |s: &mut UiState<A>, _: &mut Tx| {
-            s.calls.history_menu = (s.calls.history_menu.as_deref() != Some(key.as_str())).then(|| key.clone());
+        let toggle = |key: String| {
+            move |s: &mut UiState<A>, _: &mut Tx| {
+                s.calls.history_menu =
+                    (s.calls.history_menu.as_deref() != Some(key.as_str())).then(|| key.clone());
+            }
         };
         let secondary_key = entry_row.key.clone();
         item = item
-            .on_secondary_press(move |s: &mut UiState<A>, _, _| s.calls.history_menu = Some(secondary_key.clone()))
+            .on_secondary_press(move |s: &mut UiState<A>, _, _| {
+                s.calls.history_menu = Some(secondary_key.clone())
+            })
             .child(crate::controls::icon_button::<A>(
                 &format!("history-more-{}", entry_row.key),
                 "more_horiz",
@@ -349,19 +409,37 @@ fn history_row<A: Actions + 'static>(s: &UiState<A>, entry_row: &CallRow) -> El 
 /// The menu of the row whose "More options" is open: GPUI's "Call back" and "Open chat". "Add to
 /// speed dial" has no counterpart: Rune keeps no speed dial.
 fn history_menu<A: Actions + 'static>(s: &UiState<A>, row: &CallRow) -> El {
-    use crate::controls::{button, Size, Variant};
-    let mut menu = col().key(format!("history-menu-{}", row.key)).w_full().padding(6.0).gap(2.0).radius(8.0).fill(color("#F5F5F5"));
+    use crate::controls::{Size, Variant, button};
+    let mut menu = col()
+        .key(format!("history-menu-{}", row.key))
+        .w_full()
+        .padding(6.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(color("#F5F5F5"));
     if let Some(entry) = call_back_entry(s, row) {
-        menu = menu.child(button::<A>("history-menu-call-back", "Call back", Variant::Menu, Size::Md, move |s, _| {
-            s.calls.history_menu = None;
-            s.actions.call_back(&entry);
-        }));
+        menu = menu.child(button::<A>(
+            "history-menu-call-back",
+            "Call back",
+            Variant::Menu,
+            Size::Md,
+            move |s, _| {
+                s.calls.history_menu = None;
+                s.actions.call_back(&entry);
+            },
+        ));
     }
     if let Some(id) = chat_of_call_row(s, row) {
-        menu = menu.child(button::<A>("history-menu-open-chat", "Open chat", Variant::Menu, Size::Md, move |s, tx| {
-            s.calls.history_menu = None;
-            open_chat_screen(s, &id, tx);
-        }));
+        menu = menu.child(button::<A>(
+            "history-menu-open-chat",
+            "Open chat",
+            Variant::Menu,
+            Size::Md,
+            move |s, tx| {
+                s.calls.history_menu = None;
+                open_chat_screen(s, &id, tx);
+            },
+        ));
     }
     menu
 }
@@ -381,7 +459,12 @@ fn history_view<A: Actions + 'static>(s: &UiState<A>) -> El {
     // ponytail: rebuilt on every frame; the call log is short. Cache it if a profile says so.
     let mut calls = CallsList::default();
     calls.set_filter(call.history_filter);
-    calls.rebuild(&call.history, &[], chrono::Utc::now(), app_base::format::Zone::Local);
+    calls.rebuild(
+        &call.history,
+        &[],
+        chrono::Utc::now(),
+        app_base::format::Zone::Local,
+    );
     let mut list = col().w_full().px(PAGE_PADDING - 10.0).py(8.0);
     if call.history_loading {
         list = list.child(
@@ -462,7 +545,11 @@ fn history_view<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .h(CALLS_HEADER_HEIGHT)
                 .px(PAGE_PADDING)
                 .center_y()
-                .child(text("Calls").font(style(16.0, 700.0)).color(color("#242424"))),
+                .child(
+                    text("Calls")
+                        .font(style(16.0, 700.0))
+                        .color(color("#242424")),
+                ),
         )
         .child(el().w_full().h(1.0).fill(color("#E0E0E0")))
         .child(
@@ -488,9 +575,17 @@ pub struct CallIntro {
 impl CallIntro {
     pub fn of(spec: &calling::CallSpec) -> Self {
         match spec {
-            calling::CallSpec::Echo => Self { kind: CallKind::Test, conversation: None, name: "Test call".into() },
+            calling::CallSpec::Echo => Self {
+                kind: CallKind::Test,
+                conversation: None,
+                name: "Test call".into(),
+            },
             calling::CallSpec::People { callees, thread_id } => Self {
-                kind: if callees.len() == 1 { CallKind::Direct } else { CallKind::Group },
+                kind: if callees.len() == 1 {
+                    CallKind::Direct
+                } else {
+                    CallKind::Group
+                },
                 conversation: Some(thread_id.clone()),
                 name: match callees.as_slice() {
                     [callee] => callee.display_name.clone(),
@@ -507,7 +602,11 @@ impl CallIntro {
 
     /// An answered ring is a direct call in GPUI (`CallModel::incoming`), even from a group.
     fn ring(ring: &IncomingRing) -> Self {
-        Self { kind: CallKind::Direct, conversation: ring.thread_id.clone(), name: ring.caller.display_name.clone() }
+        Self {
+            kind: CallKind::Direct,
+            conversation: ring.thread_id.clone(),
+            name: ring.caller.display_name.clone(),
+        }
     }
 }
 
@@ -735,19 +834,32 @@ impl CallView {
         self.intro_fresh = true;
     }
 
-    pub fn recording_rights(&mut self, policy: Option<chatsvc::RecordingPolicy>, own_tenant: Option<String>) {
-        if let Some(policy) = policy { self.recording_policy = policy; }
-        if own_tenant.is_some() { self.own_tenant = own_tenant; }
+    pub fn recording_rights(
+        &mut self,
+        policy: Option<chatsvc::RecordingPolicy>,
+        own_tenant: Option<String>,
+    ) {
+        if let Some(policy) = policy {
+            self.recording_policy = policy;
+        }
+        if own_tenant.is_some() {
+            self.own_tenant = own_tenant;
+        }
     }
 
     /// GPUI's `chat_thread`: a meeting's chat, else the chat of the people called.
     fn chat_thread(&self) -> Option<&str> {
-        let conversation = self.intro.as_ref().and_then(|intro| intro.conversation.as_deref());
+        let conversation = self
+            .intro
+            .as_ref()
+            .and_then(|intro| intro.conversation.as_deref());
         app_call_model::model::chat_thread(self.kind(), self.meeting_chat.as_deref(), conversation)
     }
 
     fn kind(&self) -> CallKind {
-        self.intro.as_ref().map_or(CallKind::Meeting, |intro| intro.kind)
+        self.intro
+            .as_ref()
+            .map_or(CallKind::Meeting, |intro| intro.kind)
     }
 
     pub fn apply_ring(&mut self, event: EngineEvent) {
@@ -763,6 +875,7 @@ impl CallView {
                     self.pending = false;
                 }
             }
+            EngineEvent::CallbackSocket(_) => {}
         }
     }
 
@@ -803,7 +916,9 @@ impl CallView {
             CallUpdate::State(state) => {
                 self.pending = false;
                 if matches!(state, CallState::Connecting) {
-                    if !std::mem::take(&mut self.intro_fresh) && let Some(ring) = &self.ring {
+                    if !std::mem::take(&mut self.intro_fresh)
+                        && let Some(ring) = &self.ring
+                    {
                         self.intro = Some(CallIntro::ring(ring));
                     }
                     self.stop_preview();
@@ -854,7 +969,11 @@ impl CallView {
                 }
                 if matches!(state, CallState::Ended { .. }) {
                     self.surfaces.clear();
-                    if self.state.as_ref().is_some_and(|old| !matches!(old, CallState::Ended { .. })) {
+                    if self
+                        .state
+                        .as_ref()
+                        .is_some_and(|old| !matches!(old, CallState::Ended { .. }))
+                    {
                         self.tones.extend(end_tone(self.kind(), false));
                     }
                 }
@@ -883,13 +1002,21 @@ impl CallView {
                         .any(|person| person.mri == *id && person.has_video),
                     _ => true,
                 });
-                let lobby_before: Vec<String> = self.lobby_guests().map(|p| p.mri.clone()).collect();
+                let lobby_before: Vec<String> =
+                    self.lobby_guests().map(|p| p.mri.clone()).collect();
                 self.roster = roster;
                 // GPUI's lobby chime: someone new waits and we may admit them.
-                let admit = self.can_manage() && !self.lobby && matches!(self.state, Some(CallState::Connected { .. } | CallState::Reconnecting { .. }));
+                let admit = self.can_manage()
+                    && !self.lobby
+                    && matches!(
+                        self.state,
+                        Some(CallState::Connected { .. } | CallState::Reconnecting { .. })
+                    );
                 if admit
                     && self.lobby_guests().any(|p| !lobby_before.contains(&p.mri))
-                    && self.lobby_tone_at.is_none_or(|at| at.elapsed() >= LOBBY_TONE_THROTTLE)
+                    && self
+                        .lobby_tone_at
+                        .is_none_or(|at| at.elapsed() >= LOBBY_TONE_THROTTLE)
                 {
                     self.lobby_tone_at = Some(Instant::now());
                     self.tones.push(CallTone::MeetingReminder);
@@ -987,7 +1114,9 @@ impl CallView {
         model.recording_policy = self.recording_policy;
         model.own_tenant.clone_from(&self.own_tenant);
         model.meeting_tenant.clone_from(&self.meeting_tenant);
-        if let Some(state) = &self.state { model.state = state.clone(); }
+        if let Some(state) = &self.state {
+            model.state = state.clone();
+        }
         let own = self.roster.iter().find(|person| person.mri == self.own_mri);
         model.organizer = own.is_some_and(|person| person.organizer);
         model.own_role = own.and_then(|person| person.role);
@@ -1112,7 +1241,9 @@ impl CallView {
     pub(crate) fn tone(&self) -> Option<app_backend::notify::sounds::CallTone> {
         use app_backend::notify::sounds::CallTone;
         match self.state {
-            Some(CallState::Connecting) if self.progress.is_some() => Some(CallTone::OutgoingRinging),
+            Some(CallState::Connecting) if self.progress.is_some() => {
+                Some(CallTone::OutgoingRinging)
+            }
             Some(CallState::Reconnecting { .. }) if !self.lobby => Some(CallTone::Reconnecting),
             _ => None,
         }
@@ -1152,7 +1283,9 @@ pub fn poll<A: Actions>(state: &mut UiState<A>, _: f64, tx: &mut Tx) -> bool {
         if state.calls.preview.is_none() {
             let preview = Preview::new();
             let sender = preview.sender.clone();
-            list_devices(move |update| { let _ = sender.send(update); });
+            list_devices(move |update| {
+                let _ = sender.send(update);
+            });
             state.calls.preview = Some(preview);
         }
         let call = &mut state.calls;
@@ -1253,8 +1386,17 @@ fn blocked_record(label: &str, (block, feature): (RecordBlock, RecordFeature)) -
         .py(4.0)
         .radius(6.0)
         .fill(color("#3D3D3D"))
-        .child(text(label.to_owned()).font(style(13.0, 600.0)).color(color("#A0A0A0")))
-        .child(text(block.reason(feature)).font(style(11.0, 400.0)).color(color("#A0A0A0")).wrap())
+        .child(
+            text(label.to_owned())
+                .font(style(13.0, 600.0))
+                .color(color("#A0A0A0")),
+        )
+        .child(
+            text(block.reason(feature))
+                .font(style(11.0, 400.0))
+                .color(color("#A0A0A0"))
+                .wrap(),
+        )
 }
 
 /// The recording's file name, GPUI's call title: the call's chat, else whom we called.
@@ -1302,7 +1444,11 @@ fn tool<A: Actions + 'static>(
         .center()
         .gap(3.0)
         .radius(6.0)
-        .fill(if active { Color::WHITE.alpha(0.18) } else { Color::TRANSPARENT })
+        .fill(if active {
+            Color::WHITE.alpha(0.18)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(Color::WHITE.alpha(0.12))
         .role("button")
         .label(label.to_owned())
@@ -1311,18 +1457,31 @@ fn tool<A: Actions + 'static>(
         .focus_ring(2.0, 1.0, Color::WHITE.alpha(0.7))
         .on_press_tx(action)
         .child(crate::icons::sym(glyph, 20.0).color(Color::WHITE))
-        .child(text(label.to_owned()).font(style(10.0, 400.0)).color(Color::WHITE))
+        .child(
+            text(label.to_owned())
+                .font(style(10.0, 400.0))
+                .color(Color::WHITE),
+        )
 }
 
 /// The chevron beside Mic and Camera that opens their device choice.
-fn chevron<A: Actions + 'static>(key: &str, label: &str, open: bool, action: impl Fn(&mut UiState<A>, &mut Tx) + 'static) -> El {
+fn chevron<A: Actions + 'static>(
+    key: &str,
+    label: &str,
+    open: bool,
+    action: impl Fn(&mut UiState<A>, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key.to_owned())
         .w(CHEVRON_WIDTH)
         .h(48.0)
         .center()
         .radius(6.0)
-        .fill(if open { Color::WHITE.alpha(0.18) } else { Color::TRANSPARENT })
+        .fill(if open {
+            Color::WHITE.alpha(0.18)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(Color::WHITE.alpha(0.12))
         .role("button")
         .label(label.to_owned())
@@ -1374,7 +1533,10 @@ fn meeting_info_text<A: Actions + 'static>(s: &UiState<A>) -> Option<String> {
                 .find(|event| event.thread_id.as_deref() == Some(thread_id))
                 .map(|event| (event.join_url.clone(), event.dial_in.clone()))
         })?;
-    Some(chatsvc::join_info_text(join_url.as_deref()?, dial_in.as_ref()))
+    Some(chatsvc::join_info_text(
+        join_url.as_deref()?,
+        dial_in.as_ref(),
+    ))
 }
 
 /// The "Meeting info" side panel: join link, dial-in and "Copy join info", next to the
@@ -1451,9 +1613,27 @@ fn health_indicator<A: Actions + 'static>(call: &CallView) -> El {
 fn device_panel<A: Actions + 'static>(call: &CallView, shown: &[Device], prejoin: bool) -> El {
     let mut panel = col().key("call-device-list").gap(4.0);
     for (device, kind, title, entries, selected) in [
-        (Device::Microphone, "input", "Microphone", call.devices.input_entries_for(&call.selected_input), &call.selected_input),
-        (Device::Speaker, "output", "Speaker", call.devices.output_entries_for(&call.selected_output), &call.selected_output),
-        (Device::Camera, "camera", "Camera", calling::camera_entries_for(&call.cameras, &call.selected_camera), &call.selected_camera),
+        (
+            Device::Microphone,
+            "input",
+            "Microphone",
+            call.devices.input_entries_for(&call.selected_input),
+            &call.selected_input,
+        ),
+        (
+            Device::Speaker,
+            "output",
+            "Speaker",
+            call.devices.output_entries_for(&call.selected_output),
+            &call.selected_output,
+        ),
+        (
+            Device::Camera,
+            "camera",
+            "Camera",
+            calling::camera_entries_for(&call.cameras, &call.selected_camera),
+            &call.selected_camera,
+        ),
     ] {
         if !shown.contains(&device) {
             continue;
@@ -1495,9 +1675,24 @@ fn device_panel<A: Actions + 'static>(call: &CallView, shown: &[Device], prejoin
 /// GPUI's prejoin select: the chosen device on a button that lists the choices when pressed.
 fn device_select<A: Actions + 'static>(call: &CallView, device: Device, enabled: bool) -> El {
     let (key, title, entries, selected) = match device {
-        Device::Camera => ("prejoin-camera-select", "Camera", calling::camera_entries_for(&call.cameras, &call.selected_camera), &call.selected_camera),
-        Device::Microphone => ("prejoin-mic-select", "Microphone", call.devices.input_entries_for(&call.selected_input), &call.selected_input),
-        Device::Speaker => ("prejoin-speaker-select", "Speaker", call.devices.output_entries_for(&call.selected_output), &call.selected_output),
+        Device::Camera => (
+            "prejoin-camera-select",
+            "Camera",
+            calling::camera_entries_for(&call.cameras, &call.selected_camera),
+            &call.selected_camera,
+        ),
+        Device::Microphone => (
+            "prejoin-mic-select",
+            "Microphone",
+            call.devices.input_entries_for(&call.selected_input),
+            &call.selected_input,
+        ),
+        Device::Speaker => (
+            "prejoin-speaker-select",
+            "Speaker",
+            call.devices.output_entries_for(&call.selected_output),
+            &call.selected_output,
+        ),
     };
     let current = entries
         .into_iter()
@@ -1518,12 +1713,20 @@ fn device_select<A: Actions + 'static>(call: &CallView, device: Device, enabled:
         .checked(open)
         .focusable(enabled)
         .focus_ring(2.0, 1.0, color("#5B5FC7"))
-        .child(text(current).font(style(13.0, 400.0)).color(color("#242424")).truncate().grow(1.0).min_w(0.0))
+        .child(
+            text(current)
+                .font(style(13.0, 400.0))
+                .color(color("#242424"))
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(crate::icons::sym("keyboard_arrow_down", 14.0).color(color("#242424")));
     face = if enabled {
-        face.hover(color("#EBEBEB")).on_press(move |s: &mut UiState<A>| {
-            s.calls.prejoin_select = (s.calls.prejoin_select != Some(device)).then_some(device);
-        })
+        face.hover(color("#EBEBEB"))
+            .on_press(move |s: &mut UiState<A>| {
+                s.calls.prejoin_select = (s.calls.prejoin_select != Some(device)).then_some(device);
+            })
     } else {
         face.opacity(0.4).disabled(true)
     };
@@ -1536,29 +1739,44 @@ fn device_select<A: Actions + 'static>(call: &CallView, device: Device, enabled:
 }
 
 fn effects_panel<A: Actions + 'static>(call: &CallView, prejoin: bool) -> El {
-    let mut panel = col().key("call-effects").gap(4.0).child(crate::controls::switch_item::<A>(
-        "call-blur",
-        "Background blur",
-        call.background_blur,
-        true,
-        move |s| {
-            s.calls.background_blur = !s.calls.background_blur;
-            if !prejoin {
-                s.actions
-                    .call_command(CallCommand::SetBackground(if s.calls.background_blur {
-                        calling::BackgroundChoice::Blur
-                    } else {
-                        calling::BackgroundChoice::None
-                    }));
-            }
-        },
-    ));
+    let mut panel = col()
+        .key("call-effects")
+        .gap(4.0)
+        .child(crate::controls::switch_item::<A>(
+            "call-blur",
+            "Background blur",
+            call.background_blur,
+            true,
+            move |s| {
+                s.calls.background_blur = !s.calls.background_blur;
+                if !prejoin {
+                    s.actions.call_command(CallCommand::SetBackground(
+                        if s.calls.background_blur {
+                            calling::BackgroundChoice::Blur
+                        } else {
+                            calling::BackgroundChoice::None
+                        },
+                    ));
+                }
+            },
+        ));
     type Field = fn(&mut calling::CameraEffects) -> &mut bool;
     let effects: [(&str, &str, bool, Field); 4] = [
-        ("mirror", "Mirror my video", call.effects.mirror, |e| &mut e.mirror),
-        ("framing", "Auto framing", call.effects.auto_framing, |e| &mut e.auto_framing),
-        ("brightness", "Adjust brightness", call.effects.adjust_brightness, |e| &mut e.adjust_brightness),
-        ("soft-focus", "Soft focus", call.effects.soft_focus, |e| &mut e.soft_focus),
+        ("mirror", "Mirror my video", call.effects.mirror, |e| {
+            &mut e.mirror
+        }),
+        ("framing", "Auto framing", call.effects.auto_framing, |e| {
+            &mut e.auto_framing
+        }),
+        (
+            "brightness",
+            "Adjust brightness",
+            call.effects.adjust_brightness,
+            |e| &mut e.adjust_brightness,
+        ),
+        ("soft-focus", "Soft focus", call.effects.soft_focus, |e| {
+            &mut e.soft_focus
+        }),
     ];
     for (key, label, enabled, field) in effects {
         panel = panel.child(crate::controls::switch_item::<A>(
@@ -1586,7 +1804,8 @@ fn invite_draft<A: Actions>(s: &mut UiState<A>) -> &mut crate::new_chat::Draft {
 fn reaction_glyph(reaction: &calling::Reaction) -> String {
     match reaction {
         calling::Reaction::Applause => "👏".to_owned(),
-        other => chatsvc::reactions::reaction_glyph_for_key(other.name()).unwrap_or_else(|| other.name().to_owned()),
+        other => chatsvc::reactions::reaction_glyph_for_key(other.name())
+            .unwrap_or_else(|| other.name().to_owned()),
     }
 }
 
@@ -1638,13 +1857,11 @@ fn participant_tile<A: Actions + 'static>(
             .native_surface(surface, SurfaceFit::Fit)
     } else {
         let user_id = person.mri.strip_prefix("8:orgid:").unwrap_or(&person.mri);
-        col().w_full().grow(1.0).center().child(crate::avatar::person(
-            s,
-            name,
-            Some(user_id),
-            72.0,
-            None,
-        ))
+        col()
+            .w_full()
+            .grow(1.0)
+            .center()
+            .child(crate::avatar::person(s, name, Some(user_id), 72.0, None))
     };
     let mut plate = row()
         .key(format!("{key}-name"))
@@ -1901,9 +2118,16 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
         let model = call.record_model();
         let (muted, camera) = (call.muted, call.camera);
         controls = controls
-            .child(tool::<A>("call-mute", if muted { "mic_off" } else { "mic" }, "Mic", muted, |s, _| {
-                s.actions.call_command(CallCommand::Mute(MuteCommand::Toggle));
-            }))
+            .child(tool::<A>(
+                "call-mute",
+                if muted { "mic_off" } else { "mic" },
+                "Mic",
+                muted,
+                |s, _| {
+                    s.actions
+                        .call_command(CallCommand::Mute(MuteCommand::Toggle));
+                },
+            ))
             .child(chevron::<A>(
                 "call-mic-menu",
                 "Microphone and speaker",
@@ -1952,20 +2176,26 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
         if let Some(thread) = call.chat_thread() {
             let thread = thread.to_owned();
             // GPUI's `call_chat_unread`: Rune knows whether the chat is unread, not how much.
-            let unread = !call.show_chat && s.chats.iter().any(|chat| chat.id == thread && chat.unread);
-            let chat = tool::<A>("call-chat", "chat_bubble", "Chat", call.show_chat, move |s, tx| {
-                s.calls.show_chat = !s.calls.show_chat;
-                // The panel reuses the selected-chat views. The call window has its own selection
-                // and its bridge follows the chat apart (`Bridge::open`); inline (demo) calls
-                // select the chat in the main window.
-                if s.calls.show_chat && s.selected.as_deref() != Some(thread.as_str()) {
-                    crate::ui::open_chat(s, &thread, tx);
-                }
-            });
+            let unread =
+                !call.show_chat && s.chats.iter().any(|chat| chat.id == thread && chat.unread);
+            let chat = tool::<A>(
+                "call-chat",
+                "chat_bubble",
+                "Chat",
+                call.show_chat,
+                move |s, tx| {
+                    s.calls.show_chat = !s.calls.show_chat;
+                    // The panel reuses the selected-chat views. The call window has its own selection
+                    // and its bridge follows the chat apart (`Bridge::open`); inline (demo) calls
+                    // select the chat in the main window.
+                    if s.calls.show_chat && s.selected.as_deref() != Some(thread.as_str()) {
+                        crate::ui::open_chat(s, &thread, tx);
+                    }
+                },
+            );
             controls = controls.child(if unread {
                 chat.child(
-                    el()
-                        .key("call-chat-unread")
+                    el().key("call-chat-unread")
                         .absolute(24.0, 0.0)
                         .size(8.0, 8.0)
                         .radius(4.0)
@@ -1976,17 +2206,27 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             });
         }
         controls = controls
-            .child(tool::<A>("call-people", "group", "People", call.show_people, |s, _| {
-                s.calls.show_people = !s.calls.show_people;
-                s.calls.show_devices = None;
-                s.calls.show_shares = false;
-                s.calls.show_captions = false;
-                s.calls.show_meeting_info = false;
-            }))
+            .child(tool::<A>(
+                "call-people",
+                "group",
+                "People",
+                call.show_people,
+                |s, _| {
+                    s.calls.show_people = !s.calls.show_people;
+                    s.calls.show_devices = None;
+                    s.calls.show_shares = false;
+                    s.calls.show_captions = false;
+                    s.calls.show_meeting_info = false;
+                },
+            ))
             .child(group_divider())
-            .child(tool::<A>("call-view", "grid_view", "View", call.menu == Some(Menu::View), |s, _| {
-                toggle_menu(s, Menu::View)
-            }));
+            .child(tool::<A>(
+                "call-view",
+                "grid_view",
+                "View",
+                call.menu == Some(Menu::View),
+                |s, _| toggle_menu(s, Menu::View),
+            ));
         if model.kind != CallKind::Test {
             controls = controls.child(tool::<A>(
                 "call-more",
@@ -1997,7 +2237,11 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             ));
         }
         controls = controls.child(button::<A>(
-            if model.is_connecting() { "Cancel" } else { "Leave" },
+            if model.is_connecting() {
+                "Cancel"
+            } else {
+                "Leave"
+            },
             "call-leave",
             |s, _| s.actions.call_command(CallCommand::Hangup),
         ));
@@ -2030,7 +2274,9 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                 CallCommand::EndMeeting => "End the meeting for everyone?",
                 CallCommand::RemoveParticipant { .. } => "Remove this person from the meeting?",
                 CallCommand::MuteAll => "Mute everyone?",
-                CallCommand::StopRecording { scope } => RecordAction::Stop(*scope).confirm_title().unwrap_or("Stop recording?"),
+                CallCommand::StopRecording { scope } => RecordAction::Stop(*scope)
+                    .confirm_title()
+                    .unwrap_or("Stop recording?"),
                 _ => "Continue?",
             };
             body = body.child(
@@ -2042,9 +2288,14 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                     .wrap()
                     .child(text(prompt).font(style(14.0, 600.0)).color(rgb(0xFFFFFF)))
                     .child(button::<A>("Confirm", "call-confirm-yes", |s, _| {
-                        let Some(command) = s.calls.confirm.take() else { return };
+                        let Some(command) = s.calls.confirm.take() else {
+                            return;
+                        };
                         let allowed = match &command {
-                            CallCommand::StopRecording { scope } => s.calls.record_model().action_allowed(RecordAction::Stop(*scope)),
+                            CallCommand::StopRecording { scope } => s
+                                .calls
+                                .record_model()
+                                .action_allowed(RecordAction::Stop(*scope)),
                             _ => s.calls.can_manage() && !s.calls.lobby,
                         };
                         if allowed {
@@ -2134,15 +2385,16 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             "call-hand",
             move |s, _| s.actions.call_command(CallCommand::SetHand(!hand)),
         ));
-        let mut features = row()
-            .gap(8.0)
-            .child(button::<A>("Meeting info", "call-meeting-info", |s, _| {
-                s.calls.show_meeting_info = !s.calls.show_meeting_info;
-                s.calls.show_people = false;
-                s.calls.show_devices = None;
-                s.calls.show_shares = false;
-                s.calls.show_captions = false;
-            }));
+        let mut features =
+            row()
+                .gap(8.0)
+                .child(button::<A>("Meeting info", "call-meeting-info", |s, _| {
+                    s.calls.show_meeting_info = !s.calls.show_meeting_info;
+                    s.calls.show_people = false;
+                    s.calls.show_devices = None;
+                    s.calls.show_shares = false;
+                    s.calls.show_captions = false;
+                }));
         if !matches!(call.captions, calling::CaptionState::Starting) {
             let enabled = matches!(call.captions, calling::CaptionState::On);
             features = features.child(button::<A>(
@@ -2170,9 +2422,12 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                     features = features.child(button::<A>(label, &key, move |s, _| match action {
                         RecordAction::Start(kind) => {
                             let title = recording_title(s);
-                            s.actions.call_command(CallCommand::StartRecording { kind, title });
+                            s.actions
+                                .call_command(CallCommand::StartRecording { kind, title });
                         }
-                        RecordAction::Stop(scope) => s.calls.confirm = Some(CallCommand::StopRecording { scope }),
+                        RecordAction::Stop(scope) => {
+                            s.calls.confirm = Some(CallCommand::StopRecording { scope })
+                        }
                     }));
                 }
             }
@@ -2262,7 +2517,10 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             for (index, caption) in call.caption_history.iter().enumerate() {
                 panels = panels.child(
                     text(format!("{}: {}", caption.display_name, caption.text))
-                        .key(format!("caption-{index}-{}-{}", caption.user_id, caption.id))
+                        .key(format!(
+                            "caption-{index}-{}-{}",
+                            caption.user_id, caption.id
+                        ))
                         .font(style(13.0, 400.0))
                         .color(color("#242424"))
                         .wrap(),
@@ -2327,9 +2585,11 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             );
         }
         if call.menu == Some(Menu::View) {
-            let mut layouts = row().key("call-view-menu").gap(8.0).center_y().child(
-                text("Layout").font(style(13.0, 600.0)).color(rgb(0xFFFFFF)),
-            );
+            let mut layouts = row()
+                .key("call-view-menu")
+                .gap(8.0)
+                .center_y()
+                .child(text("Layout").font(style(13.0, 600.0)).color(rgb(0xFFFFFF)));
             for (label, layout) in [
                 ("Gallery", Layout::Gallery),
                 ("Speaker", Layout::Speaker),
@@ -2338,14 +2598,17 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                 let key = format!("layout-{label}");
                 // As in GPUI, Content is listed but unavailable until someone shares.
                 if layout == Layout::Content && !call.has_content() {
-                    layouts = layouts.child(crate::controls::button_with_help::<A>(
-                        &key,
-                        label,
-                        "Only while someone shares",
-                        crate::controls::Variant::Quiet,
-                        crate::controls::Size::Md,
-                        |_, _| {},
-                    ).disabled(true));
+                    layouts = layouts.child(
+                        crate::controls::button_with_help::<A>(
+                            &key,
+                            label,
+                            "Only while someone shares",
+                            crate::controls::Variant::Quiet,
+                            crate::controls::Size::Md,
+                            |_, _| {},
+                        )
+                        .disabled(true),
+                    );
                     continue;
                 }
                 layouts = layouts.child(button::<A>(label, &key, move |s, _| {
@@ -2643,7 +2906,11 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                     ""
                 };
                 let user_id = person.mri.strip_prefix("8:orgid:").unwrap_or(&person.mri);
-                let mut person_row = row().w_full().gap(8.0).wrap().center_y()
+                let mut person_row = row()
+                    .w_full()
+                    .gap(8.0)
+                    .wrap()
+                    .center_y()
                     .child(crate::avatar::person(s, name, Some(user_id), 28.0, None))
                     .child(
                         text(format!("{name}{detail}"))
@@ -2718,18 +2985,39 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
         }
         if call.show_chat && s.selected.is_some() && s.selected.as_deref() == call.chat_thread() {
             let composer = if s.read_only {
-                text("Read-only").font(style(13.0, 400.0)).color(color("#616161"))
+                text("Read-only")
+                    .font(style(13.0, 400.0))
+                    .color(color("#616161"))
             } else {
                 crate::view_composer::composer(s, true)
             };
-            content = content.child(col().key("call-chat-panel").w(360.0).h_full().min_h(0.0).fill(color("#FFFFFF"))
-                .child(
-                    row().w_full().h(48.0).px(16.0).gap(8.0).center_y()
-                        .child(text("Meeting chat").font(style(16.0, 600.0)).color(color("#242424")).grow(1.0))
-                        .child(button::<A>("Close", "call-chat-close", |s, _| s.calls.show_chat = false)),
-                )
-                .child(crate::view_messages::message_list(s, false))
-                .child(composer));
+            content = content.child(
+                col()
+                    .key("call-chat-panel")
+                    .w(360.0)
+                    .h_full()
+                    .min_h(0.0)
+                    .fill(color("#FFFFFF"))
+                    .child(
+                        row()
+                            .w_full()
+                            .h(48.0)
+                            .px(16.0)
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                text("Meeting chat")
+                                    .font(style(16.0, 600.0))
+                                    .color(color("#242424"))
+                                    .grow(1.0),
+                            )
+                            .child(button::<A>("Close", "call-chat-close", |s, _| {
+                                s.calls.show_chat = false
+                            })),
+                    )
+                    .child(crate::view_messages::message_list(s, false))
+                    .child(composer),
+            );
         }
         return body.child(content);
     } else if call.ring.is_none() {
@@ -2745,7 +3033,11 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             .child(
                 col()
                     .gap(2.0)
-                    .child(text("Join a meeting").font(style(20.0, 600.0)).color(color("#242424")))
+                    .child(
+                        text("Join a meeting")
+                            .font(style(20.0, 600.0))
+                            .color(color("#242424")),
+                    )
                     .child(
                         text("Choose your video and audio settings, then join")
                             .font(style(13.0, 400.0))
@@ -2809,7 +3101,11 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                     .center_y()
                     .child(crate::controls::icon_button::<A>(
                         "prejoin-camera",
-                        if call.video { "videocam" } else { "videocam_off" },
+                        if call.video {
+                            "videocam"
+                        } else {
+                            "videocam_off"
+                        },
                         "Camera",
                         call.video,
                         |s, _| {
@@ -2839,24 +3135,41 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                 selects = selects.child(device_select::<A>(call, device, enabled));
             }
             body = body.child(selects);
-            if let Some(device) = call.prejoin_select.filter(|device| *device == Device::Camera || audio_on) {
+            if let Some(device) = call
+                .prejoin_select
+                .filter(|device| *device == Device::Camera || audio_on)
+            {
                 body = body.child(device_panel::<A>(call, &[device], true));
             }
             let mut audio = row().gap(8.0).wrap();
-            for (key, choice) in [("prejoin-audio-computer", AudioChoice::Computer), ("prejoin-audio-none", AudioChoice::NoAudio)] {
-                audio = audio.child(crate::controls::chip::<A>(key, choice.label(), call.prejoin_audio == choice, move |s| {
-                    s.calls.prejoin_audio = choice;
-                    if choice == AudioChoice::NoAudio && s.calls.prejoin_select.is_some_and(|device| device != Device::Camera) {
-                        s.calls.prejoin_select = None;
-                    }
-                }));
+            for (key, choice) in [
+                ("prejoin-audio-computer", AudioChoice::Computer),
+                ("prejoin-audio-none", AudioChoice::NoAudio),
+            ] {
+                audio = audio.child(crate::controls::chip::<A>(
+                    key,
+                    choice.label(),
+                    call.prejoin_audio == choice,
+                    move |s| {
+                        s.calls.prejoin_audio = choice;
+                        if choice == AudioChoice::NoAudio
+                            && s.calls
+                                .prejoin_select
+                                .is_some_and(|device| device != Device::Camera)
+                        {
+                            s.calls.prejoin_select = None;
+                        }
+                    },
+                ));
             }
             body = body.child(audio);
-            let mut actions = row().gap(8.0).center_y().child(el().grow(1.0)).child(button::<A>(
-                "Cancel",
-                "prejoin-cancel",
-                |s, _| s.calls.cancel_prejoin(),
-            ));
+            let mut actions = row()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(button::<A>("Cancel", "prejoin-cancel", |s, _| {
+                    s.calls.cancel_prejoin()
+                }));
             if !call.pending {
                 actions = actions.child(crate::controls::button::<A>(
                     "join-call",
@@ -2917,10 +3230,19 @@ mod tests {
         }
         fn open(&self, _: &str) {}
         fn call_person(&self, user_id: &str, name: &str) {
-            self.actions.borrow_mut().push(format!("call person {user_id} {name}"));
+            self.actions
+                .borrow_mut()
+                .push(format!("call person {user_id} {name}"));
         }
-        fn send(&self, target: crate::types::SendTarget, text: String, _: Vec<teams_core::FileReference>) {
-            self.actions.borrow_mut().push(format!("send {} {text}", target.conversation_id));
+        fn send(
+            &self,
+            target: crate::types::SendTarget,
+            text: String,
+            _: Vec<teams_core::FileReference>,
+        ) {
+            self.actions
+                .borrow_mut()
+                .push(format!("send {} {text}", target.conversation_id));
         }
         fn join_call(&self, url: &str, video: bool) {
             self.actions
@@ -2992,13 +3314,22 @@ mod tests {
             .unwrap_or_else(|| {
                 panic!(
                     "no element {key} in:\n{}",
-                    elements.iter().map(|e| e.path.as_str()).collect::<Vec<_>>().join("\n")
+                    elements
+                        .iter()
+                        .map(|e| e.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 )
             })
     }
 
     fn runtime_at(state: UiState<Fake>, size: (f32, f32)) -> Runtime<UiState<Fake>> {
-        let mut rt = Runtime::new(state, crate::call_window::view::<Fake>, size, Env::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::call_window::view::<Fake>,
+            size,
+            Env::default(),
+        );
         rt.frame(1.0);
         rt.frame(2.0);
         rt.frame(3.0);
@@ -3288,41 +3619,99 @@ mod tests {
     #[test]
     fn recording_starts_from_the_more_menu_unless_the_role_or_meeting_forbids_it() {
         let mut state = connected(1);
-        state.calls.apply(CallUpdate::Roster(vec![RosterEntry { mri: "me".into(), role: Some(calling::MeetingRole::Attendee), ..Default::default() }]));
-        state.calls.start(CallIntro { kind: CallKind::Meeting, conversation: Some("19:meeting".into()), name: "Meeting".into() });
-        state.chats.push(crate::types::ChatRow { id: "19:meeting".into(), title: "Weekly sync".into(), preview: String::new(), unread: false, when: String::new() });
+        state.calls.apply(CallUpdate::Roster(vec![RosterEntry {
+            mri: "me".into(),
+            role: Some(calling::MeetingRole::Attendee),
+            ..Default::default()
+        }]));
+        state.calls.start(CallIntro {
+            kind: CallKind::Meeting,
+            conversation: Some("19:meeting".into()),
+            name: "Meeting".into(),
+        });
+        state.chats.push(crate::types::ChatRow {
+            id: "19:meeting".into(),
+            title: "Weekly sync".into(),
+            preview: String::new(),
+            unread: false,
+            when: String::new(),
+        });
         let mut rt = runtime(state);
         click(&mut rt, "call-more");
-        assert!(rt.find("call-record-start-recording").is_none(), "attendees cannot record");
-        assert!(rt.find("call-record-record-and-transcribe-blocked").is_some(), "the menu stays, greyed");
-        rt.update(|s, _| s.calls.apply(CallUpdate::Roster(vec![RosterEntry { mri: "me".into(), role: Some(calling::MeetingRole::Presenter), ..Default::default() }])));
+        assert!(
+            rt.find("call-record-start-recording").is_none(),
+            "attendees cannot record"
+        );
+        assert!(
+            rt.find("call-record-record-and-transcribe-blocked")
+                .is_some(),
+            "the menu stays, greyed"
+        );
+        rt.update(|s, _| {
+            s.calls.apply(CallUpdate::Roster(vec![RosterEntry {
+                mri: "me".into(),
+                role: Some(calling::MeetingRole::Presenter),
+                ..Default::default()
+            }]))
+        });
         rt.frame(1.0);
         click(&mut rt, "call-record-record-audio-only");
-        assert_eq!(rt.state.actions.actions.borrow().last().map(String::as_str), Some("StartRecording { kind: AudioOnly, title: \"Weekly sync\" }"));
-        rt.update(|s, _| s.calls.apply(CallUpdate::Capability(calling::MeetingCapability { allow_cloud_recording: Some(false), ..Default::default() })));
+        assert_eq!(
+            rt.state.actions.actions.borrow().last().map(String::as_str),
+            Some("StartRecording { kind: AudioOnly, title: \"Weekly sync\" }")
+        );
+        rt.update(|s, _| {
+            s.calls
+                .apply(CallUpdate::Capability(calling::MeetingCapability {
+                    allow_cloud_recording: Some(false),
+                    ..Default::default()
+                }))
+        });
         rt.frame(1.0);
-        assert!(rt.find("call-record-start-recording").is_none(), "the meeting turned recording off");
+        assert!(
+            rt.find("call-record-start-recording").is_none(),
+            "the meeting turned recording off"
+        );
         assert!(rt.find("call-record-start-recording-blocked").is_some());
         assert!(rt.find("call-record-start-transcription-only").is_some());
         rt.update(|s, _| {
-            s.calls.apply(CallUpdate::Capability(calling::MeetingCapability::default()));
+            s.calls
+                .apply(CallUpdate::Capability(calling::MeetingCapability::default()));
             s.calls.apply(CallUpdate::MeetingTenant("tenant-a".into()));
             s.calls.recording_rights(None, Some("tenant-b".into()));
         });
         rt.frame(1.0);
-        assert!(rt.find("call-record-record-and-transcribe-blocked").is_some(), "guests from another org cannot record");
+        assert!(
+            rt.find("call-record-record-and-transcribe-blocked")
+                .is_some(),
+            "guests from another org cannot record"
+        );
     }
 
     #[test]
     fn the_org_call_policy_blocks_recording_direct_calls_but_not_meetings() {
         let mut call = CallView::default();
         call.start(CallIntro::of(&calling::CallSpec::People {
-            callees: vec![calling::Callee { mri: "8:orgid:bea".into(), display_name: "Bea".into() }],
+            callees: vec![calling::Callee {
+                mri: "8:orgid:bea".into(),
+                display_name: "Bea".into(),
+            }],
             thread_id: "19:chat".into(),
         }));
-        call.apply(CallUpdate::State(CallState::Connected { since: Instant::now() }));
-        call.recording_rights(Some(chatsvc::RecordingPolicy { call_recording: false, ..Default::default() }), None);
-        assert_eq!(call.record_model().record_block(), Some(RecordBlock::CallPolicy));
+        call.apply(CallUpdate::State(CallState::Connected {
+            since: Instant::now(),
+        }));
+        call.recording_rights(
+            Some(chatsvc::RecordingPolicy {
+                call_recording: false,
+                ..Default::default()
+            }),
+            None,
+        );
+        assert_eq!(
+            call.record_model().record_block(),
+            Some(RecordBlock::CallPolicy)
+        );
         call.intro.as_mut().expect("intro").kind = CallKind::Meeting;
         assert_eq!(call.record_model().record_block(), None);
     }
@@ -3330,7 +3719,9 @@ mod tests {
     #[test]
     fn the_meeting_chat_opens_beside_the_stage_and_sends_to_the_meeting_thread() {
         let mut state = connected(1);
-        state.calls.apply(CallUpdate::MeetingChat("19:meeting".into()));
+        state
+            .calls
+            .apply(CallUpdate::MeetingChat("19:meeting".into()));
         let mut rt = runtime(state);
         click(&mut rt, "call-chat");
         assert_eq!(rt.state.selected.as_deref(), Some("19:meeting"));
@@ -3338,7 +3729,10 @@ mod tests {
         rt.update(|s, _| s.composer = TextEdit::new("hello"));
         rt.frame(1.0);
         click(&mut rt, "send");
-        assert_eq!(rt.state.actions.actions.borrow().last().map(String::as_str), Some("send 19:meeting hello"));
+        assert_eq!(
+            rt.state.actions.actions.borrow().last().map(String::as_str),
+            Some("send 19:meeting hello")
+        );
         click(&mut rt, "call-chat");
         assert!(rt.find("call-chat-panel").is_none());
     }
@@ -3347,16 +3741,28 @@ mod tests {
     fn people_calls_chat_in_their_chat_and_flag_unread_messages_on_the_chat_button() {
         let mut state = connected(1);
         state.calls.start(CallIntro::of(&calling::CallSpec::People {
-            callees: vec![calling::Callee { mri: "8:orgid:bea".into(), display_name: "Bea".into() }],
+            callees: vec![calling::Callee {
+                mri: "8:orgid:bea".into(),
+                display_name: "Bea".into(),
+            }],
             thread_id: "19:chat".into(),
         }));
-        state.chats.push(crate::types::ChatRow { id: "19:chat".into(), title: "Bea".into(), preview: String::new(), unread: true, when: String::new() });
+        state.chats.push(crate::types::ChatRow {
+            id: "19:chat".into(),
+            title: "Bea".into(),
+            preview: String::new(),
+            unread: true,
+            when: String::new(),
+        });
         let mut rt = runtime(state);
         assert!(rt.find("call-chat-unread").is_some());
         click(&mut rt, "call-chat");
         assert_eq!(rt.state.selected.as_deref(), Some("19:chat"));
         assert!(rt.find("call-chat-panel").is_some());
-        assert!(rt.find("call-chat-unread").is_none(), "an open panel shows no badge");
+        assert!(
+            rt.find("call-chat-unread").is_none(),
+            "an open panel shows no badge"
+        );
     }
 
     #[test]
@@ -3440,7 +3846,10 @@ mod tests {
         assert_eq!(call.tone(), None);
         call.apply(CallUpdate::Progress(calling::Progress::Ringing));
         assert_eq!(call.status(since), "Ringing");
-        assert_eq!(call.tone(), Some(app_backend::notify::sounds::CallTone::OutgoingRinging));
+        assert_eq!(
+            call.tone(),
+            Some(app_backend::notify::sounds::CallTone::OutgoingRinging)
+        );
         call.apply(CallUpdate::Lobby(true));
         assert_eq!(call.status(since), "Waiting in the lobby...");
         call.apply(CallUpdate::Lobby(false));
@@ -3449,7 +3858,10 @@ mod tests {
         assert_eq!(call.tone(), None);
         call.apply(CallUpdate::State(CallState::Reconnecting { since }));
         assert_eq!(call.status(since), "Reconnecting...");
-        assert_eq!(call.tone(), Some(app_backend::notify::sounds::CallTone::Reconnecting));
+        assert_eq!(
+            call.tone(),
+            Some(app_backend::notify::sounds::CallTone::Reconnecting)
+        );
         call.apply(CallUpdate::State(CallState::Connected { since }));
         assert_eq!(call.tone(), None);
         assert_eq!(call.status(since + Duration::from_secs(3725)), "1:02:05");
@@ -3459,6 +3871,7 @@ mod tests {
     fn meetings_chime_on_join_lobby_and_leave_while_people_calls_chime_on_end() {
         let meeting = calling::CallSpec::Meeting(calling::MeetingTarget {
             thread_id: "19:meeting".into(),
+            message_id: None,
             tenant_id: "t".into(),
             organizer_id: "me".into(),
             meeting_data: None,
@@ -3468,20 +3881,49 @@ mod tests {
         assert_eq!(call.tones, [CallTone::MeetingJoined]);
         call.tones.clear();
         call.apply(CallUpdate::State(CallState::Connecting));
-        call.apply(CallUpdate::State(CallState::Connected { since: Instant::now() }));
+        call.apply(CallUpdate::State(CallState::Connected {
+            since: Instant::now(),
+        }));
         call.apply(CallUpdate::OwnIdentity { mri: "me".into() });
-        let me = RosterEntry { mri: "me".into(), organizer: true, ..Default::default() };
-        let guest = RosterEntry { mri: "guest".into(), in_lobby: true, ..Default::default() };
+        let me = RosterEntry {
+            mri: "me".into(),
+            organizer: true,
+            ..Default::default()
+        };
+        let guest = RosterEntry {
+            mri: "guest".into(),
+            in_lobby: true,
+            ..Default::default()
+        };
         call.apply(CallUpdate::Roster(vec![me.clone(), guest.clone()]));
-        call.apply(CallUpdate::Roster(vec![me.clone(), guest, RosterEntry { mri: "late".into(), in_lobby: true, ..Default::default() }]));
-        assert_eq!(call.tones, [CallTone::MeetingReminder], "one chime per half minute");
+        call.apply(CallUpdate::Roster(vec![
+            me.clone(),
+            guest,
+            RosterEntry {
+                mri: "late".into(),
+                in_lobby: true,
+                ..Default::default()
+            },
+        ]));
+        assert_eq!(
+            call.tones,
+            [CallTone::MeetingReminder],
+            "one chime per half minute"
+        );
         call.tones.clear();
-        call.apply(CallUpdate::State(CallState::Ended { reason: calling::EndReason::LocalHangup }));
-        call.apply(CallUpdate::State(CallState::Ended { reason: calling::EndReason::LocalHangup }));
+        call.apply(CallUpdate::State(CallState::Ended {
+            reason: calling::EndReason::LocalHangup,
+        }));
+        call.apply(CallUpdate::State(CallState::Ended {
+            reason: calling::EndReason::LocalHangup,
+        }));
         assert_eq!(call.tones, [CallTone::MeetingLeft]);
 
         let people = calling::CallSpec::People {
-            callees: vec![calling::Callee { mri: "8:orgid:bea".into(), display_name: "Bea".into() }],
+            callees: vec![calling::Callee {
+                mri: "8:orgid:bea".into(),
+                display_name: "Bea".into(),
+            }],
             thread_id: "19:chat".into(),
         };
         let mut call = CallView::default();
@@ -3489,19 +3931,31 @@ mod tests {
         assert!(call.tones.is_empty(), "people calls start silently");
         assert_eq!(call.kind(), CallKind::Direct);
         call.apply(CallUpdate::State(CallState::Connecting));
-        call.apply(CallUpdate::State(CallState::Ended { reason: calling::EndReason::Dropped }));
+        call.apply(CallUpdate::State(CallState::Ended {
+            reason: calling::EndReason::Dropped,
+        }));
         assert_eq!(call.tones, [CallTone::CallEnded]);
 
         call.apply_ring(EngineEvent::Incoming(IncomingRing {
             ring_id: 7,
-            caller: calling::Caller { mri: "8:orgid:cy".into(), display_name: "Cy".into() },
+            caller: calling::Caller {
+                mri: "8:orgid:cy".into(),
+                display_name: "Cy".into(),
+            },
             thread_id: Some("19:group".into()),
             video: false,
             is_group: true,
             subject: None,
         }));
         call.apply(CallUpdate::State(CallState::Connecting));
-        assert_eq!(call.intro, Some(CallIntro { kind: CallKind::Direct, conversation: Some("19:group".into()), name: "Cy".into() }));
+        assert_eq!(
+            call.intro,
+            Some(CallIntro {
+                kind: CallKind::Direct,
+                conversation: Some("19:group".into()),
+                name: "Cy".into()
+            })
+        );
     }
 
     #[test]
@@ -3637,18 +4091,38 @@ mod tests {
             peer_name: Some("Ada".into()),
             thread_id: None,
         }];
-        let mut rt = Runtime::new(state, crate::ui::view::<Fake>, (1280.0, 800.0), Env::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::ui::view::<Fake>,
+            (1280.0, 800.0),
+            Env::default(),
+        );
         rt.frame(1.0);
         click(&mut rt, "history-more-c1");
         assert!(rt.find("history-menu-call-back").is_some());
-        assert!(rt.find("history-menu-open-chat").is_none(), "no chat with Ada is known yet");
+        assert!(
+            rt.find("history-menu-open-chat").is_none(),
+            "no chat with Ada is known yet"
+        );
         rt.update(|s, _| {
-            s.chats.push(crate::types::ChatRow { id: "19:ada".into(), title: "Ada".into(), preview: String::new(), unread: false, when: String::new() });
-            s.details.insert("19:ada".into(), crate::types::ChatDetails {
-                kind: "oneOnOne".into(),
-                members: vec![store::MemberRecord { user_id: Some("ada".into()), display_name: "Ada".into() }],
-                ..Default::default()
+            s.chats.push(crate::types::ChatRow {
+                id: "19:ada".into(),
+                title: "Ada".into(),
+                preview: String::new(),
+                unread: false,
+                when: String::new(),
             });
+            s.details.insert(
+                "19:ada".into(),
+                crate::types::ChatDetails {
+                    kind: "oneOnOne".into(),
+                    members: vec![store::MemberRecord {
+                        user_id: Some("ada".into()),
+                        display_name: "Ada".into(),
+                    }],
+                    ..Default::default()
+                },
+            );
         });
         rt.frame(2.0);
         click(&mut rt, "history-menu-open-chat");
@@ -3659,23 +4133,47 @@ mod tests {
 
     #[test]
     fn the_dial_column_calls_only_when_exactly_one_person_is_picked() {
-        let person = |id: &str| crate::types::Person { user_id: id.into(), name: id.to_uppercase(), mail: None };
+        let person = |id: &str| crate::types::Person {
+            user_id: id.into(),
+            name: id.to_uppercase(),
+            mail: None,
+        };
         let mut state = UiState::new(Fake::default());
         state.screens.screen = crate::screens::Screen::Calls;
-        let mut rt = Runtime::new(state, crate::ui::view::<Fake>, (1280.0, 800.0), Env::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::ui::view::<Fake>,
+            (1280.0, 800.0),
+            Env::default(),
+        );
         rt.frame(1.0);
-        assert!(rt.find("history-All").is_some(), "the History column and its filters are on the page");
-        assert!(rt.find("open-prejoin").is_none(), "GPUI's Calls page has no Join a meeting button");
+        assert!(
+            rt.find("history-All").is_some(),
+            "the History column and its filters are on the page"
+        );
+        assert!(
+            rt.find("open-prejoin").is_none(),
+            "GPUI's Calls page has no Join a meeting button"
+        );
         click(&mut rt, "call-dial-call");
-        assert!(rt.state.actions.actions.borrow().is_empty(), "nobody picked");
+        assert!(
+            rt.state.actions.actions.borrow().is_empty(),
+            "nobody picked"
+        );
         rt.update(|s, _| s.calls.dial.chips = vec![person("ada"), person("bo")]);
         rt.frame(2.0);
         click(&mut rt, "call-dial-call");
-        assert!(rt.state.actions.actions.borrow().is_empty(), "two people are not one call");
+        assert!(
+            rt.state.actions.actions.borrow().is_empty(),
+            "two people are not one call"
+        );
         rt.update(|s, _| s.calls.dial.chips = vec![person("ada")]);
         rt.frame(3.0);
         click(&mut rt, "call-dial-call");
-        assert_eq!(rt.state.actions.actions.borrow().last().map(String::as_str), Some("call person ada ADA"));
+        assert_eq!(
+            rt.state.actions.actions.borrow().last().map(String::as_str),
+            Some("call person ada ADA")
+        );
         assert!(rt.state.calls.dial.chips.is_empty());
     }
 
@@ -3685,7 +4183,12 @@ mod tests {
         state.screens.screen = crate::screens::Screen::Calls;
         state.calls.prejoin_open = true;
         state.calls.link = TextEdit::new("https://teams.microsoft.com/meet/1234");
-        let mut rt = Runtime::new(state, crate::ui::view::<Fake>, (1000.0, 700.0), Env::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::ui::view::<Fake>,
+            (1000.0, 700.0),
+            Env::default(),
+        );
         rt.frame(1.0);
         assert!(rt.find("prejoin-cancel").is_some());
         click(&mut rt, "prejoin-cancel");
@@ -3700,40 +4203,104 @@ mod tests {
         state.screens.screen = crate::screens::Screen::Calls;
         state.calls.prejoin_open = true;
         state.calls.link = TextEdit::new("https://teams.microsoft.com/meet/1234");
-        let mut rt = Runtime::new(state, crate::ui::view::<Fake>, (1000.0, 700.0), Env::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::ui::view::<Fake>,
+            (1000.0, 700.0),
+            Env::default(),
+        );
         rt.frame(1.0);
-        for key in ["prejoin-camera", "prejoin-mic", "prejoin-background", "prejoin-camera-select", "prejoin-mic-select", "prejoin-speaker-select"] {
+        for key in [
+            "prejoin-camera",
+            "prejoin-mic",
+            "prejoin-background",
+            "prejoin-camera-select",
+            "prejoin-mic-select",
+            "prejoin-speaker-select",
+        ] {
             assert!(rt.find(key).is_some(), "{key}");
         }
         click(&mut rt, "prejoin-audio-none");
         click(&mut rt, "prejoin-mic");
-        assert!(!rt.state.calls.prejoin_mic, "the microphone button is off when there is no audio");
+        assert!(
+            !rt.state.calls.prejoin_mic,
+            "the microphone button is off when there is no audio"
+        );
         click(&mut rt, "join-call");
-        assert!(rt.state.actions.actions.borrow().iter().any(|action| action == "DisableAudio"));
+        assert!(
+            rt.state
+                .actions
+                .actions
+                .borrow()
+                .iter()
+                .any(|action| action == "DisableAudio")
+        );
     }
 
     #[test]
     fn the_toolbar_follows_the_gpui_order_and_the_mic_chevron_lists_the_microphones() {
         let mut state = connected(1);
-        state.calls.apply(CallUpdate::MeetingChat("19:meeting".into()));
-        state.chats.push(crate::types::ChatRow { id: "19:meeting".into(), title: "Sync".into(), preview: String::new(), unread: false, when: String::new() });
-        state.calls.devices.inputs = vec![calling::AudioDevice { index: 0, guid: "mic-1".into(), name: "Headset".into() }];
+        state
+            .calls
+            .apply(CallUpdate::MeetingChat("19:meeting".into()));
+        state.chats.push(crate::types::ChatRow {
+            id: "19:meeting".into(),
+            title: "Sync".into(),
+            preview: String::new(),
+            unread: false,
+            when: String::new(),
+        });
+        state.calls.devices.inputs = vec![calling::AudioDevice {
+            index: 0,
+            guid: "mic-1".into(),
+            name: "Headset".into(),
+        }];
         let mut rt = runtime(state);
         let elements = rt.elements();
-        let order = ["call-mute", "call-mic-menu", "call-camera", "call-camera-menu", "call-share", "call-reactions", "call-chat", "call-people", "call-view", "call-more", "call-leave"];
-        let xs: Vec<f32> = order.iter().map(|key| by_key(&elements, key).rect[0]).collect();
-        assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "toolbar order {order:?} at {xs:?}");
+        let order = [
+            "call-mute",
+            "call-mic-menu",
+            "call-camera",
+            "call-camera-menu",
+            "call-share",
+            "call-reactions",
+            "call-chat",
+            "call-people",
+            "call-view",
+            "call-more",
+            "call-leave",
+        ];
+        let xs: Vec<f32> = order
+            .iter()
+            .map(|key| by_key(&elements, key).rect[0])
+            .collect();
+        assert!(
+            xs.windows(2).all(|pair| pair[0] < pair[1]),
+            "toolbar order {order:?} at {xs:?}"
+        );
         assert!(rt.find("input-Headset").is_none());
         click(&mut rt, "call-mic-menu");
-        assert!(rt.find("input-Headset").is_some(), "the chevron lists the microphones");
-        assert!(rt.find("output-Default device").is_some(), "and the speakers, as GPUI's mic menu");
-        assert!(rt.find("camera-Default device").is_none(), "the cameras are under the camera chevron");
+        assert!(
+            rt.find("input-Headset").is_some(),
+            "the chevron lists the microphones"
+        );
+        assert!(
+            rt.find("output-Default device").is_some(),
+            "and the speakers, as GPUI's mic menu"
+        );
+        assert!(
+            rt.find("camera-Default device").is_none(),
+            "the cameras are under the camera chevron"
+        );
         click(&mut rt, "call-camera-menu");
         assert!(rt.find("input-Headset").is_none());
         assert!(rt.find("effect-mirror").is_some());
         click(&mut rt, "call-reactions");
         assert!(rt.find("reaction-heart").is_some() && rt.find("call-hand").is_some());
-        assert!(rt.find("call-meeting-info").is_none(), "meeting info lives under More");
+        assert!(
+            rt.find("call-meeting-info").is_none(),
+            "meeting info lives under More"
+        );
     }
 
     #[test]
@@ -3741,9 +4308,15 @@ mod tests {
         let mut state = UiState::new(Fake::default());
         state.calls.apply(CallUpdate::State(CallState::Connecting));
         let rt = runtime(state);
-        assert_eq!(by_key(&rt.elements(), "call-leave").label.as_deref(), Some("Cancel"));
+        assert_eq!(
+            by_key(&rt.elements(), "call-leave").label.as_deref(),
+            Some("Cancel")
+        );
         let rt = runtime(connected(1));
-        assert_eq!(by_key(&rt.elements(), "call-leave").label.as_deref(), Some("Leave"));
+        assert_eq!(
+            by_key(&rt.elements(), "call-leave").label.as_deref(),
+            Some("Leave")
+        );
     }
 
     #[test]
@@ -3924,17 +4497,34 @@ mod tests {
         let badge = by_key(&elements, "call-chat-unread");
         let [x, y, w, h] = chat.rect;
         let [bx, by, bw, bh] = badge.rect;
-        assert!(bx >= x + w / 2.0, "badge x {bx} is outside the right half of {x},{w}");
-        assert!(bx + bw <= x + w + 0.5, "badge x {bx}+{bw} overflows the button's right edge");
+        assert!(
+            bx >= x + w / 2.0,
+            "badge x {bx} is outside the right half of {x},{w}"
+        );
+        assert!(
+            bx + bw <= x + w + 0.5,
+            "badge x {bx}+{bw} overflows the button's right edge"
+        );
         assert!(by >= y - 0.5, "badge y {by} is above the button at {y}");
-        assert!(by + bh <= y + h / 2.0 + 0.5, "badge y {by}+{bh} is outside the top half of {y},{h}");
+        assert!(
+            by + bh <= y + h / 2.0 + 0.5,
+            "badge y {by}+{bh} is outside the top half of {y},{h}"
+        );
     }
 
     #[test]
     fn toolbar_controls_stay_inside_a_narrow_call_window() {
         let mut state = connected(1);
-        state.calls.apply(CallUpdate::MeetingChat("19:meeting".into()));
-        state.calls.apply(CallUpdate::LocalShare(Some(calling::ShareSource { id: 1, kind: calling::ShareKind::Screen, title: "Screen 1".into() })));
+        state
+            .calls
+            .apply(CallUpdate::MeetingChat("19:meeting".into()));
+        state
+            .calls
+            .apply(CallUpdate::LocalShare(Some(calling::ShareSource {
+                id: 1,
+                kind: calling::ShareKind::Screen,
+                title: "Screen 1".into(),
+            })));
         state.chats.push(crate::types::ChatRow {
             id: "19:meeting".into(),
             title: "Weekly sync".into(),
@@ -3976,7 +4566,10 @@ mod tests {
             "call-chat",
             "call-leave",
         ] {
-            assert!(rt.find(key).is_some(), "{key} missing from the narrow toolbar");
+            assert!(
+                rt.find(key).is_some(),
+                "{key} missing from the narrow toolbar"
+            );
         }
     }
 
@@ -3989,10 +4582,15 @@ mod tests {
         let rt = runtime(state);
         let elements = rt.elements();
         assert!(
-            elements.iter().all(|element| element.text.as_deref().is_none_or(|text| !text.contains('✓'))),
+            elements.iter().all(|element| element
+                .text
+                .as_deref()
+                .is_none_or(|text| !text.contains('✓'))),
             "a caption tick must be an a11y state, not text"
         );
-        let english = elements.iter().find(|element| element.key.as_deref() == Some("caption-language-en-US"));
+        let english = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("caption-language-en-US"));
         if let Some(english) = english {
             assert_eq!(english.role, "radio");
         }
@@ -4013,46 +4611,68 @@ mod tests {
             name: "Headset".into(),
         }];
         devices_state.calls.selected_input = calling::DeviceChoice::Device("mic-1".into());
-        let mut devices_rt = Runtime::new(devices_state, devices_view, (800.0, 600.0), Env::default());
+        let mut devices_rt =
+            Runtime::new(devices_state, devices_view, (800.0, 600.0), Env::default());
         devices_rt.frame(0.0);
         let elements = devices_rt.elements();
         assert!(
-            elements.iter().all(|element| element.text.as_deref().is_none_or(|text| !text.contains('✓'))),
+            elements.iter().all(|element| element
+                .text
+                .as_deref()
+                .is_none_or(|text| !text.contains('✓'))),
             "a device tick must be an a11y state, not text"
         );
-        let mic = elements.iter().find(|element| element.key.as_deref() == Some("input-Headset")).expect("headset row");
+        let mic = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("input-Headset"))
+            .expect("headset row");
         assert_eq!(mic.role, "radio");
 
         let mut effects_state = connected(1);
         effects_state.calls.effects.mirror = true;
-        let mut effects_rt = Runtime::new(effects_state, effects_view, (800.0, 600.0), Env::default());
+        let mut effects_rt =
+            Runtime::new(effects_state, effects_view, (800.0, 600.0), Env::default());
         effects_rt.frame(0.0);
         let elements = effects_rt.elements();
         assert!(
-            elements.iter().all(|element| element.text.as_deref().is_none_or(|text| !text.contains('✓'))),
+            elements.iter().all(|element| element
+                .text
+                .as_deref()
+                .is_none_or(|text| !text.contains('✓'))),
             "an effect tick must be an a11y state, not text"
         );
-        let mirror = elements.iter().find(|element| element.key.as_deref() == Some("effect-mirror")).expect("mirror row");
+        let mirror = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("effect-mirror"))
+            .expect("mirror row");
         assert_eq!(mirror.role, "switch");
     }
 
     #[test]
     fn call_icons_keep_white_ink_on_the_dark_stage_in_light_theme() {
         let mut state = connected(1);
-        state.apply(crate::types::Update::Appearance(app_backend::appearance::AppearanceSettings {
-            theme: app_backend::appearance::ThemeChoice::Light,
-            ..Default::default()
-        }));
+        state.apply(crate::types::Update::Appearance(
+            app_backend::appearance::AppearanceSettings {
+                theme: app_backend::appearance::ThemeChoice::Light,
+                ..Default::default()
+            },
+        ));
         let rt = runtime(state);
         let elements = rt.elements();
-        let button = elements.iter()
+        let button = elements
+            .iter()
             .position(|element| element.key.as_deref() == Some("call-mute"))
             .expect("mute control");
-        let icon = elements.iter()
+        let icon = elements
+            .iter()
             .find(|element| element.parent == Some(button) && element.text_color.is_some())
             .expect("icon inside the mute control");
         let white = rune::color::hex("#FFFFFF").expect("white");
-        assert_eq!(icon.text_color, Some(white), "the call stage stays dark in light mode");
+        assert_eq!(
+            icon.text_color,
+            Some(white),
+            "the call stage stays dark in light mode"
+        );
     }
 
     #[test]
@@ -4060,12 +4680,21 @@ mod tests {
         let mut state = connected(1);
         state.calls.apply(CallUpdate::Muted(true));
         state.calls.apply(CallUpdate::Camera(true));
-        state.calls.apply(CallUpdate::LocalShare(Some(calling::ShareSource { id: 1, kind: calling::ShareKind::Screen, title: "Screen 1".into() })));
+        state
+            .calls
+            .apply(CallUpdate::LocalShare(Some(calling::ShareSource {
+                id: 1,
+                kind: calling::ShareKind::Screen,
+                title: "Screen 1".into(),
+            })));
         let rt = runtime(state);
         let tree = rt.accessibility_json();
         for key in ["call-mute", "call-camera", "stop-share"] {
             let node = a11y_by_key(&tree, key).unwrap_or_else(|| panic!("no a11y node {key}"));
-            assert!(states(node).contains(&"checked"), "{key} must expose its toggled state");
+            assert!(
+                states(node).contains(&"checked"),
+                "{key} must expose its toggled state"
+            );
         }
     }
 }

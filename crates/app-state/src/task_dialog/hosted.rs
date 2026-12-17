@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use gpui_kit::*;
 use serde_json::json;
@@ -9,17 +9,16 @@ use super::sdk::{self, Effect, HostContext, HostPage};
 use super::{UrlDialog, UrlDialogNext};
 use crate::app_state::{AppHandle, AppState};
 use crate::backend::Engine;
-use app_base::theme;
 use crate::{notify, runtime};
+use app_base::theme;
 
-static HOST: OnceLock<Arc<WebViewTransport>> = OnceLock::new();
-
-pub fn install_host(transport: Arc<WebViewTransport>) {
-    let _ = HOST.set(transport);
-}
-
-pub fn open(dialog: UrlDialog, engine: Option<Arc<Engine>>, cx: &mut App) {
-    let Some(host) = HOST.get().cloned() else {
+pub fn open(
+    dialog: UrlDialog,
+    host: Option<Arc<WebViewTransport>>,
+    engine: Option<Arc<Engine>>,
+    cx: &mut App,
+) {
+    let Some(host) = host else {
         app_base::open_link::open_url(cx, &dialog.fallback_url);
         return;
     };
@@ -44,7 +43,7 @@ async fn run(
     owner: Option<isize>,
     cx: &mut AsyncApp,
 ) {
-    let identity = fetch_identity(engine, &dialog.scope.conversation_id).await;
+    let identity = fetch_identity(engine).await;
     let context = HostContext {
         user_id: identity.user_id,
         user_display_name: identity.display_name,
@@ -82,7 +81,7 @@ async fn run(
     }
 }
 
-async fn fetch_identity(engine: Option<Arc<Engine>>, conversation_id: &str) -> DialogIdentity {
+async fn fetch_identity(engine: Option<Arc<Engine>>) -> DialogIdentity {
     let empty = DialogIdentity {
         user_id: String::new(),
         display_name: String::new(),
@@ -91,8 +90,7 @@ async fn fetch_identity(engine: Option<Arc<Engine>>, conversation_id: &str) -> D
     let Some(engine) = engine else {
         return empty;
     };
-    let conversation_id = conversation_id.to_owned();
-    let lookup = runtime::spawn(async move { engine.dialog_identity(&conversation_id).await.ok() });
+    let lookup = runtime::spawn(async move { engine.dialog_identity().await.ok() });
     lookup.await.ok().flatten().unwrap_or(empty)
 }
 

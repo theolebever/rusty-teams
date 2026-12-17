@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use crate::inline_image::ImageData;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use teams_core::{
     AnnouncementBanner, Draft, FileKind, FileReference, HostedImage, LinkPreview, MentionInput,
@@ -47,6 +47,8 @@ pub struct EditPreview {
     pub message_id: String,
     pub excerpt: String,
     pub scheduled: Option<DateTime<Utc>>,
+    /// The edit shows the subject field of a channel post and saves its value.
+    pub post: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +149,7 @@ impl Outgoing {
                 .iter()
                 .map(|file| file.reference.clone())
                 .collect(),
+            links_json: self.link_preview.as_ref().map(LinkPreview::links_json),
         }
     }
 }

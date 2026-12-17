@@ -5,9 +5,13 @@ use super::call_stage::{StageMode, render_stage, share_stage_size_changed};
 use super::shortcuts::{ZoomShareIn, ZoomShareOut, ZoomShareReset};
 use crate::app_state::{AppEvent, AppState};
 use crate::call::ZoomStep;
+use crate::i18n::tr;
 use crate::theme;
+use crate::window_corners::WindowCorners as _;
 
-pub const POP_OUT_TITLE: &str = "Shared content";
+pub fn pop_out_title() -> String {
+    tr("calls.stage.shared_content")
+}
 pub const POP_OUT_SIZE: (f32, f32) = (960., 600.);
 const KEY_CONTEXT: &str = "SharePopOut";
 
@@ -77,8 +81,7 @@ impl Render for SharePopOutView {
         self.last_stage_size = stage_size;
         self.last_maximized = Some(maximized);
         if size_changed || maximized_changed {
-            self.app
-                .update(cx, |state, cx| state.fit_share_stage(cx));
+            self.app.update(cx, |state, cx| state.fit_share_stage(cx));
         }
         let state = self.app.read(cx);
         if let Some((limit, original)) = self.pending_fit {
@@ -100,9 +103,15 @@ impl Render for SharePopOutView {
             .track_focus(&self.focus)
             .size_full()
             .bg(theme::background())
+            .window_corners(window, cx)
             .on_action(zoom_listener::<ZoomShareIn>(&self.app, ZoomStep::In))
             .on_action(zoom_listener::<ZoomShareOut>(&self.app, ZoomStep::Out))
             .on_action(zoom_listener::<ZoomShareReset>(&self.app, ZoomStep::Reset))
-            .children(render_stage(&self.app, state, StageMode::PopOut))
+            .children(render_stage(
+                &self.app,
+                state,
+                StageMode::PopOut,
+                gpui_kit::component::window_corner_radii(window, cx),
+            ))
     }
 }

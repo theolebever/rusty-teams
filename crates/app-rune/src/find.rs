@@ -2,8 +2,8 @@
 //! The header's search box queries the whole cached history on the backend instead and filters
 //! the list; this bar only moves between matches already loaded and can load older ones.
 
+use crate::ui::{HOVER, INK, LINE, MUTED, c, text, ts};
 use rune::*;
-use crate::ui::{c, text, ts, HOVER, INK, LINE, MUTED};
 
 use crate::icons::sym;
 use crate::types::{Actions, MessageRow};
@@ -24,12 +24,20 @@ pub fn matches(messages: &[MessageRow], query: &str) -> Vec<usize> {
     matching_indices(messages, query).collect()
 }
 
-fn matching_indices<'a>(messages: &'a [MessageRow], query: &str) -> impl Iterator<Item = usize> + 'a {
+fn matching_indices<'a>(
+    messages: &'a [MessageRow],
+    query: &str,
+) -> impl Iterator<Item = usize> + 'a {
     let query = query.trim().to_lowercase();
     messages
         .iter()
         .enumerate()
-        .filter(move |(_, message)| !query.is_empty() && !message.deleted && !message.system && message.text.to_lowercase().contains(&query))
+        .filter(move |(_, message)| {
+            !query.is_empty()
+                && !message.deleted
+                && !message.system
+                && message.text.to_lowercase().contains(&query)
+        })
         .map(|(i, _)| i)
 }
 
@@ -46,7 +54,9 @@ pub fn close<A: Actions>(s: &mut UiState<A>) {
 /// on the newest.
 pub fn step<A: Actions>(s: &mut UiState<A>, delta: isize, tx: &mut Tx) {
     let found = matches(&s.messages, &s.nav.find.edit.text);
-    let Some(last) = found.len().checked_sub(1) else { return };
+    let Some(last) = found.len().checked_sub(1) else {
+        return;
+    };
     let find = &mut s.nav.find;
     find.current = if find.searched == find.edit.text {
         (find.current.min(last) as isize + delta).rem_euclid(found.len() as isize) as usize
@@ -54,7 +64,10 @@ pub fn step<A: Actions>(s: &mut UiState<A>, delta: isize, tx: &mut Tx) {
         last
     };
     find.searched = find.edit.text.clone();
-    tx.scroll_center_in_instant("messages", format!("msg-{}", s.messages[found[find.current]].id));
+    tx.scroll_center_in_instant(
+        "messages",
+        format!("msg-{}", s.messages[found[find.current]].id),
+    );
 }
 
 pub fn on_key<A: Actions>(s: &mut UiState<A>, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -80,7 +93,11 @@ pub fn marked<A: Actions>(s: &UiState<A>) -> Option<&str> {
 
 /// Tints the row of the match the list is on.
 pub fn mark<A: Actions>(s: &UiState<A>, id: &str, row: El) -> El {
-    if marked(s) == Some(id) { row.fill(c("#FFF4CE")) } else { row }
+    if marked(s) == Some(id) {
+        row.fill(c("#FFF4CE"))
+    } else {
+        row
+    }
 }
 
 pub fn bar<A: Actions + 'static>(s: &UiState<A>) -> El {
@@ -117,15 +134,42 @@ pub fn bar<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .on_edit(|s: &mut UiState<A>| &mut s.nav.find.edit)
                 .on_input_key(|s: &mut UiState<A>, ev: &KeyEvent, tx: &mut Tx| {
                     // The field would move its caret on Up and Down, and take Enter as a submit.
-                    if ev.key == Key::Enter { step(s, -1, tx); return true; }
+                    if ev.key == Key::Enter {
+                        step(s, -1, tx);
+                        return true;
+                    }
                     on_key(s, ev, tx)
                 }),
         )
         .child(text(status).font(ts(12.0, 400.0)).color(c(MUTED)))
-        .child(crate::controls::button::<A>("find-prev", "Older", crate::controls::Variant::Secondary, crate::controls::Size::Sm, |s: &mut UiState<A>, tx| step(s, -1, tx)))
-        .child(crate::controls::button::<A>("find-next", "Newer", crate::controls::Variant::Secondary, crate::controls::Size::Sm, |s: &mut UiState<A>, tx| step(s, 1, tx)))
-        .child(crate::controls::button::<A>("find-older", "Load older messages", crate::controls::Variant::Secondary, crate::controls::Size::Sm, move |s: &mut UiState<A>, _| s.actions.load_older(&id)))
-        .child(crate::controls::button::<A>("find-close", "Close", crate::controls::Variant::Secondary, crate::controls::Size::Sm, |s: &mut UiState<A>, _| close(s)))
+        .child(crate::controls::button::<A>(
+            "find-prev",
+            "Older",
+            crate::controls::Variant::Secondary,
+            crate::controls::Size::Sm,
+            |s: &mut UiState<A>, tx| step(s, -1, tx),
+        ))
+        .child(crate::controls::button::<A>(
+            "find-next",
+            "Newer",
+            crate::controls::Variant::Secondary,
+            crate::controls::Size::Sm,
+            |s: &mut UiState<A>, tx| step(s, 1, tx),
+        ))
+        .child(crate::controls::button::<A>(
+            "find-older",
+            "Load older messages",
+            crate::controls::Variant::Secondary,
+            crate::controls::Size::Sm,
+            move |s: &mut UiState<A>, _| s.actions.load_older(&id),
+        ))
+        .child(crate::controls::button::<A>(
+            "find-close",
+            "Close",
+            crate::controls::Variant::Secondary,
+            crate::controls::Size::Sm,
+            |s: &mut UiState<A>, _| close(s),
+        ))
 }
 
 /// Whether "Jump to latest" shows: the open conversation's last row is out of view.

@@ -2,10 +2,10 @@
 //! service, trending when empty. A pick waits in the composer as a chip and is sent with the message.
 //! ponytail: results are titles, not thumbnails (the image decoder here has no GIF support).
 
+use crate::ui::text;
 use app_backend::schemes::active_palette;
 use chatsvc::Gif;
 use rune::*;
-use crate::ui::text;
 
 use crate::avatar::rgb;
 use crate::types::Actions;
@@ -59,15 +59,23 @@ pub fn picker<A: Actions + 'static>(s: &UiState<A>) -> El {
     let palette = active_palette();
     let hover = rgb(palette.popup_hover);
     let note = |message: String| text(message).font(ts(13.0, 400.0)).color(c(MUTED));
-    let mut list = col().key("gif-list").w_full().h(216.0).scroll(ScrollSpec { stick_bottom: false });
+    let mut list = col().key("gif-list").w_full().h(216.0).scroll(ScrollSpec {
+        stick_bottom: false,
+    });
     match &s.compose.gif.results {
         Results::Idle | Results::Loading => list = list.child(note("Loading GIFs…".into())),
         Results::Failed(error) => list = list.child(note(format!("GIFs unavailable: {error}"))),
-        Results::Ready(found) if found.is_empty() => list = list.child(note("No GIFs found".into())),
+        Results::Ready(found) if found.is_empty() => {
+            list = list.child(note("No GIFs found".into()))
+        }
         Results::Ready(found) => {
             for (index, gif) in found.iter().enumerate() {
                 let gif = gif.clone();
-                let title = if gif.title.is_empty() { "GIF".to_owned() } else { gif.title.clone() };
+                let title = if gif.title.is_empty() {
+                    "GIF".to_owned()
+                } else {
+                    gif.title.clone()
+                };
                 list = list.child(
                     row()
                         .key(format!("gif-{index}"))
@@ -87,17 +95,24 @@ pub fn picker<A: Actions + 'static>(s: &UiState<A>) -> El {
             }
         }
     }
-    let search_box = row().w_full().h(32.0).px(8.0).center_y().radius(6.0).border(1.0, c(LINE)).child(
-        text_input(&s.compose.gif.query, ts(13.0, 400.0))
-            .key("gif-search")
-            .label("Search GIFs")
-            .placeholder("Search GIFs", c(MUTED))
-            .color(c(INK))
-            .single_line()
-            .w_full()
-            .on_edit(|s: &mut UiState<A>| &mut s.compose.gif.query)
-            .on_submit(|s: &mut UiState<A>, _tx: &mut Tx| search(s)),
-    );
+    let search_box = row()
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .center_y()
+        .radius(6.0)
+        .border(1.0, c(LINE))
+        .child(
+            text_input(&s.compose.gif.query, ts(13.0, 400.0))
+                .key("gif-search")
+                .label("Search GIFs")
+                .placeholder("Search GIFs", c(MUTED))
+                .color(c(INK))
+                .single_line()
+                .w_full()
+                .on_edit(|s: &mut UiState<A>| &mut s.compose.gif.query)
+                .on_submit(|s: &mut UiState<A>, _tx: &mut Tx| search(s)),
+        );
     col()
         .key("gif-picker")
         .w_full()
@@ -117,17 +132,19 @@ pub fn chips<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     }
     let mut chips = row().key("gif-chips").gap(6.0);
     for (index, gif) in s.compose.gifs.iter().enumerate() {
-        chips = chips.child(crate::controls::chip::<A>(
-            &format!("gif-chip-{index}"),
-            &format!("GIF: {}  ×", gif.title),
-            false,
-            move |s: &mut UiState<A>| {
-                if index < s.compose.gifs.len() {
-                    s.compose.gifs.remove(index);
-                }
-            },
-        )
-        .label(format!("Remove GIF {}", gif.title)));
+        chips = chips.child(
+            crate::controls::chip::<A>(
+                &format!("gif-chip-{index}"),
+                &format!("GIF: {}  ×", gif.title),
+                false,
+                move |s: &mut UiState<A>| {
+                    if index < s.compose.gifs.len() {
+                        s.compose.gifs.remove(index);
+                    }
+                },
+            )
+            .label(format!("Remove GIF {}", gif.title)),
+        );
     }
     Some(chips)
 }

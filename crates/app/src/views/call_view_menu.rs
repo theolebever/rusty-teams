@@ -9,15 +9,15 @@ use gpui_kit::*;
 
 use super::call_toolbar::{tool_face, tool_trigger};
 use super::call_view::{DISABLED_OPACITY, MENU_WIDTH};
-use super::shortcuts::keys_for_label;
+use super::shortcuts::{keys_for_label, label_text};
 use crate::app_state::AppState;
 use crate::call::{CallLayout, CallModel};
+use crate::i18n::tr;
 use crate::theme;
 
 pub const FULL_SCREEN_LABEL: &str = "Full screen";
-const CONTENT_HINT: &str = "Only while someone shares";
 
-fn hint_row(label: &'static str, hint: String, dimmed: bool) -> Div {
+fn hint_row(label: String, hint: String, dimmed: bool) -> Div {
     h_flex()
         .w_full()
         .gap(px(16.))
@@ -36,7 +36,13 @@ fn hint_row(label: &'static str, hint: String, dimmed: bool) -> Div {
 fn layout_item(app: &Entity<AppState>, model: &CallModel, layout: CallLayout) -> PopupMenuItem {
     let unavailable = layout == CallLayout::Content && !model.has_content();
     let item = if unavailable {
-        PopupMenuItem::element(move |_, _| hint_row(layout.label(), CONTENT_HINT.to_owned(), true))
+        PopupMenuItem::element(move |_, _| {
+            hint_row(
+                layout.label().to_owned(),
+                tr("calls.view.only_while_sharing"),
+                true,
+            )
+        })
     } else {
         PopupMenuItem::new(layout.label())
     };
@@ -50,7 +56,9 @@ fn layout_item(app: &Entity<AppState>, model: &CallModel, layout: CallLayout) ->
 ///
 /// The menu stays open, so the user can flip several switches and then pick
 /// an item that closes it. The menu is built once when it opens, so the
-/// switch reads `on` from the live state on every render.
+/// switch reads `on` from the live state on every render. The label is
+/// also the row's accessible name, and the row tells assistive technology
+/// whether the switch is on.
 pub(super) fn switch_item(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -59,18 +67,25 @@ pub(super) fn switch_item(
     toggle: impl Fn(&mut AppState, &mut Context<AppState>) + 'static,
 ) -> PopupMenuItem {
     let label = label.into();
+    let name = label.clone();
+    let on = std::rc::Rc::new(on);
+    let render_on = on.clone();
     let render_app = app.clone();
+    let toggled_app = app.clone();
     let app = app.clone();
     PopupMenuItem::element(move |_, cx| {
         h_flex()
             .id(SharedString::from(format!("{id}-row")))
+            .debug_selector(move || format!("call-menu/{id}"))
             .w_full()
             .gap(px(16.))
             .items_center()
             .justify_between()
             .child(label.clone())
-            .child(menu_switch(id, on(render_app.read(cx))))
+            .child(menu_switch(id, render_on(render_app.read(cx))))
     })
+    .aria_label(name)
+    .toggled_when(move |cx| on(toggled_app.read(cx)))
     .keep_open(true)
     .on_click(move |_, _, cx| app.update(cx, |state, cx| toggle(state, cx)))
 }
@@ -97,7 +112,7 @@ pub(super) fn view_items(
     let full_screen_app = app.clone();
     let mut popup = popup
         .min_w(px(MENU_WIDTH))
-        .item(PopupMenuItem::label("Layout"));
+        .item(PopupMenuItem::label(tr("calls.view.layout")));
     for layout in [
         CallLayout::Gallery,
         CallLayout::Speaker,
@@ -109,14 +124,14 @@ pub(super) fn view_items(
         .separator()
         .item(switch_item(
             "call-view-hide-no-video",
-            "Hide people without video",
+            tr("calls.view.hide_no_video"),
             app,
             |state| call_view(state).is_some_and(|view| view.hide_no_video),
             |state, cx| state.toggle_call_hide_no_video(cx),
         ))
         .item(switch_item(
             "call-view-hide-me",
-            "Hide me",
+            tr("calls.view.hide_me"),
             app,
             |state| call_view(state).is_some_and(|view| view.hide_me),
             |state, cx| {
@@ -126,14 +141,14 @@ pub(super) fn view_items(
         ))
         .item(switch_item(
             "call-view-hide-timer",
-            "Hide meeting timer",
+            tr("calls.view.hide_timer"),
             app,
             |state| call_view(state).is_some_and(|view| view.hide_timer),
             |state, cx| state.toggle_call_hide_timer(cx),
         ))
         .item(switch_item(
             "call-view-chat-bubbles",
-            "Chat bubbles",
+            tr("calls.view.chat_bubbles"),
             app,
             |state| call_view(state).is_some_and(|view| view.chat_bubbles),
             |state, cx| state.toggle_call_chat_bubbles(cx),
@@ -142,7 +157,7 @@ pub(super) fn view_items(
         .item(
             PopupMenuItem::element(move |_, _| {
                 hint_row(
-                    FULL_SCREEN_LABEL,
+                    label_text(FULL_SCREEN_LABEL),
                     keys_for_label(FULL_SCREEN_LABEL).unwrap_or_default(),
                     false,
                 )
@@ -163,7 +178,12 @@ pub(super) fn view_button(
     let model = model.clone();
     tool_trigger(
         "call-view",
-        tool_face("call-view-face", IconName::LayoutGrid, "View", false),
+        tool_face(
+            "call-view-face",
+            IconName::LayoutGrid,
+            tr("calls.chrome.view"),
+            false,
+        ),
     )
     .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
         view_items(popup, &app, &model, fullscreen)

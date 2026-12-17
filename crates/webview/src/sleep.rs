@@ -32,9 +32,31 @@ pub(crate) fn call_label(method: &str, params: &serde_json::Value) -> String {
         return rest[..end].split('/').take(3).collect::<Vec<_>>().join("/");
     }
     if expression.contains("return token;") {
-        return "token lookup".to_owned();
+        return token_lookup_label(expression);
     }
     "script".to_owned()
+}
+
+/// "token lookup" with the resource host and scope name the lookup asks for, and "forced" for a
+/// refresh-token grant. The arguments are the last object in the expression.
+fn token_lookup_label(expression: &str) -> String {
+    let field = |name: &str| {
+        let key = format!("\"{name}\":\"");
+        let start = expression.rfind(&key)? + key.len();
+        let rest = &expression[start..];
+        Some(&rest[..rest.find('"')?])
+    };
+    let mut label = "token lookup".to_owned();
+    if let (Some(resource), Some(scope)) = (field("resource"), field("scope")) {
+        let host = resource
+            .trim_start_matches("https://")
+            .trim_end_matches('/');
+        label.push_str(&format!(" {host}/{scope}"));
+    }
+    if expression.contains("\"forceRefresh\":true") {
+        label.push_str(" forced");
+    }
+    label
 }
 
 #[derive(Debug, Default)]
@@ -52,7 +74,7 @@ impl CallTally {
         counts.sort_by(|first, second| second.1.cmp(&first.1).then_with(|| first.0.cmp(&second.0)));
         counts
             .iter()
-            .take(6)
+            .take(8)
             .map(|(label, count)| format!("{label} x{count}"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -94,16 +116,18 @@ impl<C> Default for Sleep<C> {
 }
 
 impl<C> Sleep<C> {
+    #[cfg(windows)]
     pub(crate) fn touch(&mut self, now: Instant) {
         self.last_use = now;
     }
 
+    #[cfg(windows)]
     pub(crate) fn asleep(&self) -> bool {
         self.asleep
     }
 
     #[cfg(test)]
-    fn should_sleep(&self, activity: Activity, now: Instant) -> bool {
+    pub(crate) fn should_sleep(&self, activity: Activity, now: Instant) -> bool {
         self.quiet(now) && blocker(activity).is_none()
     }
 
@@ -117,12 +141,12 @@ impl<C> Sleep<C> {
     }
 
     /// Answers whether the views have to be created now.
-    pub(crate) fn wake(&mut self) -> bool {
+    pub(crate) fn wake(&mut self, apps: &[App]) -> bool {
         if !self.asleep {
             return false;
         }
         self.asleep = false;
-        self.loading = App::ALL.into_iter().collect();
+        self.loading = apps.iter().copied().collect();
         true
     }
 
@@ -220,6 +244,16 @@ mod tests {
         );
         let token = serde_json::json!({"expression": "x; return token;"});
         assert_eq!(call_label("Runtime.evaluate", &token), "token lookup");
+        let scoped = serde_json::json!({"expression": "(async ({resource, scope}) => { return token; })({\"forceRefresh\":false,\"resource\":\"https://ic3.teams.office.com\",\"scope\":\"Teams.AccessAsUser.All\"})"});
+        assert_eq!(
+            call_label("Runtime.evaluate", &scoped),
+            "token lookup ic3.teams.office.com/Teams.AccessAsUser.All"
+        );
+        let forced = serde_json::json!({"expression": "return token;})({\"forceRefresh\":true,\"resource\":\"https://graph.microsoft.com\",\"scope\":\"User.Read\"})"});
+        assert_eq!(
+            call_label("Runtime.evaluate", &forced),
+            "token lookup graph.microsoft.com/User.Read forced"
+        );
         assert_eq!(
             call_label("Page.reload", &serde_json::Value::Null),
             "Page.reload"
@@ -249,15 +283,15 @@ mod tests {
     fn calls_wait_for_the_page_after_waking_and_run_in_order() {
         let mut sleep = Sleep::default();
         sleep.fall_asleep();
-        assert!(sleep.wake());
-        assert!(!sleep.wake());
+        assert!(sleep.wake(&App::ALL));
+        assert!(!sleep.wake(&App::ALL));
         assert_eq!(sleep.admit(App::Teams, 1), None);
         assert_eq!(sleep.admit(App::Teams, 2), None);
         assert!(!sleep.should_sleep(idle(), sleep.last_use + SLEEP_AFTER));
         assert_eq!(sleep.loaded(App::Teams), vec![1, 2]);
         assert_eq!(sleep.admit(App::Teams, 4), Some(4));
         sleep.fall_asleep();
-        assert!(sleep.wake());
+        assert!(sleep.wake(&App::ALL));
         assert_eq!(sleep.admit(App::Teams, 3), None);
         assert_eq!(sleep.reset(), vec![3]);
         assert_eq!(sleep.admit(App::Teams, 5), Some(5));

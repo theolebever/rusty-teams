@@ -6,14 +6,16 @@ use gpui_kit::*;
 
 use super::runs::{AgentRun, AgentRuns, RunState};
 use super::spinner::spinner;
+use crate::i18n::tr;
 use crate::theme;
 use crate::views::scroll_edge::with_top_edge;
 use crate::views::widgets::icon;
 
 const AGENTS_SCROLL_DIVIDER: &str = "shell/islands/sidebar/agents/divider-scroll";
+const AGENTS_EMPTY: &str = "shell/islands/sidebar/agents/empty";
 const DONE_LIMIT: usize = 50;
 const HISTORY_WINDOW: usize = 60;
-const EMPTY_TEXT: &str = "No agent runs yet. Hover a message and click the robot button.";
+const EMPTY_PAD_Y: f32 = 32.;
 const STATUS_ICON: f32 = 12.;
 
 pub enum AgentsPanelEvent {
@@ -78,7 +80,7 @@ impl AgentsPanel {
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::accent_text())
-                .child("Show")
+                .child(tr("agents.panel.show"))
         };
         h_flex()
             .id(("agent-run-row", run.id as usize))
@@ -108,7 +110,7 @@ impl AgentsPanel {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(theme::text_muted())
-                            .child(run.current_step.clone()),
+                            .child(run.shown_step()),
                     ),
             )
             .child(trailing.flex_none())
@@ -116,8 +118,9 @@ impl AgentsPanel {
     }
 }
 
-fn section_header(title: &'static str) -> Div {
+fn section_header(title: String) -> Div {
     div()
+        .truncate()
         .px(px(16.))
         .pt(px(8.))
         .pb(px(4.))
@@ -151,24 +154,24 @@ impl Render for AgentsPanel {
             .overflow_y_scrollbar()
             .track_scroll(&self.scroll)
             .when(!running.is_empty(), |list| {
-                list.child(section_header("Running"))
+                list.child(section_header(tr("agents.panel.running")))
                     .children(running.iter().map(|run| self.row(run, cx)))
             })
             .when(!finished.is_empty(), |list| {
-                list.child(section_header("Done"))
+                list.child(section_header(tr("common.done")))
                     .children(finished.iter().map(|run| self.row(run, cx)))
             })
             .when(empty, |list| {
                 list.child(
                     div()
-                        .py(px(32.))
+                        .debug_selector(|| AGENTS_EMPTY.into())
+                        .w_full()
+                        .py(px(EMPTY_PAD_Y))
                         .px(px(24.))
-                        .flex()
-                        .justify_center()
                         .text_center()
                         .text_size(px(13.))
                         .text_color(theme::text_muted())
-                        .child(EMPTY_TEXT),
+                        .child(tr("agents.panel.empty")),
                 )
             });
         with_top_edge(list, &self.scroll, AGENTS_SCROLL_DIVIDER)
@@ -177,9 +180,89 @@ impl Render for AgentsPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::split_runs;
+    use std::sync::Arc;
+
+    use app_base::ui_locale::apply_locale;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, px,
+    };
+    use store::Store;
+
+    use super::{AGENTS_EMPTY, AgentsPanel, EMPTY_PAD_Y, split_runs};
+    use crate::agents::AgentRuns;
     use crate::agents::fixtures::finished_run;
     use crate::agents::runs::RunState;
+    use crate::app_state::{AppState, Mode};
+
+    struct Host {
+        width: f32,
+        panel: Entity<AgentsPanel>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.width))
+                .h(px(600.))
+                .flex()
+                .flex_col()
+                .child(self.panel.clone())
+        }
+    }
+
+    fn empty_text_height(cx: &mut VisualTestContext, host: &Entity<Host>, width: f32) -> f32 {
+        host.update(cx, |host, cx| {
+            host.width = width;
+            host.panel.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds(AGENTS_EMPTY).expect("empty state rendered");
+        f32::from(bounds.size.height)
+    }
+
+    #[gpui_kit::test]
+    fn the_empty_state_wraps_in_a_narrow_panel(cx: &mut TestAppContext) {
+        let _guard = crate::i18n::locale_test_lock();
+        // Restore English even if an assertion below panics.
+        struct ResetLocale;
+        impl Drop for ResetLocale {
+            fn drop(&mut self) {
+                apply_locale("en");
+            }
+        }
+        let _reset = ResetLocale;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        let mode = Mode {
+            demo: false,
+            read_only: false,
+            demo_sync: None,
+            ..Default::default()
+        };
+        let app = cx.new(|_| AppState::new(store, mode));
+        let runs = cx.new(|cx| AgentRuns::new(app, cx));
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            width: 1000.,
+            panel: cx.new(|cx| AgentsPanel::new(runs, cx)),
+        });
+        // German is the longest shipped hint; both must wrap instead of overflowing.
+        for locale in ["en", "de"] {
+            apply_locale(locale);
+            let one_line = empty_text_height(cx, &host, 1000.);
+            let narrow = empty_text_height(cx, &host, 240.);
+            let padding = 2. * EMPTY_PAD_Y;
+            assert!(
+                narrow - padding >= 2. * (one_line - padding),
+                "{locale}: text did not wrap: {narrow} px tall at 240 px, {one_line} px on one line"
+            );
+        }
+    }
 
     #[test]
     fn running_runs_go_first_and_done_is_capped_at_fifty() {

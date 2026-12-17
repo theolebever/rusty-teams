@@ -12,7 +12,9 @@ use super::PLAIN_LANGUAGE;
 use std::ops::Range;
 
 use crate::markdown::escape_html;
-use crate::spans::{FontSize, Span};
+use crate::mentions::MentionInput;
+use crate::spans::{FontSize, Span, pasted_html_to_spans};
+use crate::stored::MentionInfo;
 use crate::table::{TABLE_MARK, Table, markdown_table};
 
 /// The official client sends a link whose text is its own URL with the text cut to this many
@@ -36,6 +38,66 @@ pub(super) fn joined_inline(lines: &[DraftLine]) -> String {
         .map(|line| inline_html(&line.content, &line.marks))
         .collect::<Vec<_>>()
         .join("<br>")
+}
+
+/// The empty paragraph Teams sends for an empty line.
+const EMPTY_PARAGRAPH: &str = "<p>&nbsp;</p>";
+
+fn inline_run_html(run: &[DraftLine], block_before: bool, block_after: bool) -> String {
+    let blank = |line: &&DraftLine| line.content.trim().is_empty() && line.marks.is_empty();
+    let leading = if block_before {
+        run.iter().take_while(blank).count()
+    } else {
+        0
+    };
+    if leading == run.len() {
+        return if block_after {
+            EMPTY_PARAGRAPH.repeat(run.len())
+        } else {
+            joined_inline(run)
+        };
+    }
+    let trailing = if block_after {
+        run.iter().rev().take_while(blank).count()
+    } else {
+        0
+    };
+    format!(
+        "{}{}{}",
+        EMPTY_PARAGRAPH.repeat(leading),
+        joined_inline(&run[leading..run.len() - trailing]),
+        EMPTY_PARAGRAPH.repeat(trailing)
+    )
+}
+
+fn quote_html(run: &[DraftLine]) -> String {
+    let mut html = String::new();
+    let mut index = 0;
+    while index < run.len() {
+        let in_list = run[index].kind.is_in_list();
+        let end = index
+            + run[index..]
+                .iter()
+                .take_while(|line| line.kind.is_in_list() == in_list)
+                .count();
+        let part = &run[index..end];
+        if in_list {
+            html.push_str(&list_html(part));
+        } else {
+            html.push_str(&inline_run_html(part, index > 0, end < run.len()));
+        }
+        index = end;
+    }
+    html
+}
+
+fn same_block(first: &LineKind, line: &LineKind) -> bool {
+    match first {
+        LineKind::Code(_) => line == first,
+        _ if first.is_quoted() => line.is_quoted(),
+        _ if first.is_in_list() => line.is_in_list() && !line.is_quoted(),
+        _ => line.same_format(first),
+    }
 }
 
 /// Shortens the text of each link that spells out its own URL past `LINK_TEXT_LIMIT`.
@@ -115,6 +177,15 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
             .filter(|mark| mark.range.start <= segment.start && segment.end <= mark.range.end)
             .map(|mark| &mark.kind)
             .collect();
+        // An emoji is an object, not a continuing format, even next to an identical one.
+        let mut custom = None;
+        active.retain(|kind| match kind {
+            MarkKind::CustomEmoji(key) => {
+                custom = Some(key.as_str());
+                false
+            }
+            _ => true,
+        });
         active.sort();
         active.dedup();
         let common = open
@@ -135,7 +206,16 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
             }
         }
         open.extend(active[common..].iter().copied());
-        html.push_str(&escape_html(&content[segment]));
+        if let Some(key) = custom
+            && active.contains(&&MarkKind::Code)
+            && let Some(emoji) = chatsvc::custom_emoji(key)
+        {
+            html.push_str(&escape_html(&format!(":{}:", emoji.name)));
+        } else if let Some(key) = custom {
+            html.push_str(&crate::emoticon_tags::custom_span(key));
+        } else {
+            html.push_str(&escape_html(&content[segment]));
+        }
     }
     for kind in open.into_iter().rev() {
         html.push_str(kind.close_tag());
@@ -146,39 +226,55 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
 pub(super) fn list_html(lines: &[DraftLine]) -> String {
     let close = |ordered: bool| if ordered { "</li></ol>" } else { "</li></ul>" };
     let mut html = String::new();
-    let mut open: Vec<(u8, bool)> = Vec::new();
+    let mut open: Vec<(u8, u8, bool)> = Vec::new();
     for line in lines {
-        let ordered = matches!(line.kind, LineKind::Numbered(_));
-        let depth = line
-            .kind
-            .depth()
-            .min(open.last().map_or(0, |(depth, _)| depth + 1));
+        let raw_depth = line.kind.depth();
+        if line.kind.is_list_continuation() && !open.is_empty() {
+            let mut closed_nested = false;
+            while open
+                .last()
+                .is_some_and(|(open_raw, _, _)| *open_raw > raw_depth)
+            {
+                let (_, _, was_ordered) = open.pop().unwrap_or_default();
+                html.push_str(close(was_ordered));
+                closed_nested = true;
+            }
+            if !closed_nested {
+                html.push_str("<br>");
+            }
+            html.push_str(&inline_html(&line.content, &line.marks));
+            continue;
+        }
+        let ordered = line.kind.list_ordered() == Some(true);
+        let depth = raw_depth.min(open.last().map_or(0, |(_, depth, _)| depth + 1));
         while open
             .last()
-            .is_some_and(|(open_depth, _)| *open_depth > depth)
+            .is_some_and(|(_, open_depth, _)| *open_depth > depth)
         {
-            let (_, was_ordered) = open.pop().unwrap_or_default();
+            let (_, _, was_ordered) = open.pop().unwrap_or_default();
             html.push_str(close(was_ordered));
         }
         match open.last().copied() {
-            Some((open_depth, open_ordered)) if open_depth == depth && open_ordered == ordered => {
+            Some((_, open_depth, open_ordered))
+                if open_depth == depth && open_ordered == ordered =>
+            {
                 html.push_str("</li>");
             }
-            Some((open_depth, open_ordered)) if open_depth == depth => {
+            Some((_, open_depth, open_ordered)) if open_depth == depth => {
                 html.push_str(close(open_ordered));
                 open.pop();
                 html.push_str(&list_open(ordered, line.number));
-                open.push((depth, ordered));
+                open.push((raw_depth, depth, ordered));
             }
             _ => {
                 html.push_str(&list_open(ordered, line.number));
-                open.push((depth, ordered));
+                open.push((raw_depth, depth, ordered));
             }
         }
         html.push_str("<li>");
         html.push_str(&inline_html(&line.content, &line.marks));
     }
-    for (_, ordered) in open.into_iter().rev() {
+    for (_, _, ordered) in open.into_iter().rev() {
         html.push_str(close(ordered));
     }
     html
@@ -194,11 +290,23 @@ pub(super) fn list_open(ordered: bool, number: Option<u32>) -> String {
 
 /// Text that `from_markdown` would format: pasting it converts.
 pub fn has_markdown(text: &str) -> bool {
-    let draft = Draft::from_markdown(text);
+    formats(&Draft::from_markdown(text))
+}
+
+fn formats(draft: &Draft) -> bool {
     !draft.marks.is_empty() || draft.lines.iter().any(|kind| *kind != LineKind::Text)
 }
 
-pub(super) fn markdown_lines(text: &str) -> Vec<DraftLine> {
+fn markdown_lines<'a>(text: &str, emoji: &mut impl Iterator<Item = &'a str>) -> Vec<DraftLine> {
+    // Parsing removes delimiters, but keeps object markers in reading order.
+    let mut restore_emoji = |content: &str, marks: &mut Vec<Mark>| {
+        for ((start, marker), key) in content.match_indices(CUSTOM_EMOJI_MARK).zip(&mut *emoji) {
+            marks.push(Mark {
+                range: start..start + marker.len(),
+                kind: MarkKind::CustomEmoji(key.to_owned()),
+            });
+        }
+    };
     let sources: Vec<&str> = text
         .split('\n')
         .map(|raw| raw.strip_suffix('\r').unwrap_or(raw))
@@ -214,11 +322,13 @@ pub(super) fn markdown_lines(text: &str) -> Vec<DraftLine> {
             if trimmed.starts_with(FENCE) && trimmed.trim_end() == FENCE {
                 code = None;
             } else {
+                let mut marks = Vec::new();
+                restore_emoji(raw, &mut marks);
                 lines.push(DraftLine {
                     kind: LineKind::Code(language.clone()),
                     number: None,
                     content: raw.to_owned(),
-                    marks: Vec::new(),
+                    marks,
                 });
             }
             continue;
@@ -233,9 +343,17 @@ pub(super) fn markdown_lines(text: &str) -> Vec<DraftLine> {
         if let Some((rows, consumed)) = markdown_table(&sources[position - 1..]) {
             let rows = rows
                 .into_iter()
-                .map(|row| row.iter().map(|cell| parse_inline(cell).0).collect())
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| {
+                            let (content, mut marks) = parse_inline(cell);
+                            restore_emoji(&content, &mut marks);
+                            (content, marks)
+                        })
+                        .collect()
+                })
                 .collect();
-            lines.push(table_line(Table::from_rows(rows)));
+            lines.push(table_line(Table::from_rich_rows(rows).with_header_rows(1)));
             position += consumed - 1;
             continue;
         }
@@ -261,7 +379,8 @@ pub(super) fn markdown_lines(text: &str) -> Vec<DraftLine> {
         } else {
             (LineKind::Text, None, raw)
         };
-        let (content, marks) = parse_inline(content);
+        let (content, mut marks) = parse_inline(content);
+        restore_emoji(&content, &mut marks);
         lines.push(DraftLine {
             kind,
             number,
@@ -363,42 +482,81 @@ pub(super) fn inline_at(rest: &str, previous: Option<char>) -> Option<(&str, usi
         let Some(after) = rest.strip_prefix(marker) else {
             continue;
         };
-        if previous.is_some_and(char::is_alphanumeric) || after.starts_with(marker) {
+        if previous.is_some_and(|previous| previous.is_alphanumeric() || previous == marker)
+            || after.starts_with(marker)
+        {
             return None;
         }
-        let end = after.find(marker)?;
+        let closes = |end: usize| {
+            let before = after[..end].chars().next_back();
+            let next = after[end + 1..].chars().next();
+            before != Some(marker)
+                && !next.is_some_and(|next| next.is_alphanumeric() || next == marker)
+        };
+        // Like CommonMark, an `_` inside a word or a run (`AI__MCP__DEV`) is text, not a closer.
+        let end = if marker == '_' {
+            after
+                .match_indices(marker)
+                .map(|(end, _)| end)
+                .find(|&end| closes(end))?
+        } else {
+            after.find(marker).filter(|&end| closes(end))?
+        };
         let inner = &after[..end];
-        let followed_by_word = after[end + 1..]
-            .chars()
-            .next()
-            .is_some_and(char::is_alphanumeric);
-        return (valid_inner(inner) && !followed_by_word).then_some((
-            inner,
-            end + 2,
-            MarkKind::Italic,
-        ));
+        return valid_inner(inner).then_some((inner, end + 2, MarkKind::Italic));
     }
     None
 }
 
-pub(super) fn cell_text(spans: &[Span]) -> String {
+fn custom_emoji_key(name: &str, source: &str) -> Option<String> {
+    let hosted = source
+        .strip_prefix("https://graph.microsoft.com/")
+        .and_then(chatsvc::hosted_content_image_url);
+    let source = hosted.as_deref().unwrap_or(source);
+    if !chatsvc::is_ams_object_url(source) {
+        return None;
+    }
+    let url = url::Url::parse(source).ok()?;
+    let (id, _) = url
+        .path()
+        .strip_prefix("/v1/objects/")?
+        .split_once("/views/")?;
+    let key = format!("{name};{id}");
+    chatsvc::custom_emoji(&key)?;
+    Some(key)
+}
+
+fn cell_content(spans: &[Span]) -> (String, Vec<Mark>) {
     let mut builder = SpanLines::default();
     builder.walk(spans, &LineKind::Text, &[]);
-    builder
-        .finish()
-        .into_iter()
-        .map(|line| line.content)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut text = String::new();
+    let mut marks = Vec::new();
+    for (index, line) in builder.finish().into_iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        let offset = text.len();
+        text.push_str(&line.content);
+        marks.extend(line.marks.into_iter().map(|mark| Mark {
+            range: mark.range.start + offset..mark.range.end + offset,
+            kind: mark.kind,
+        }));
+    }
+    (text, marks)
 }
 
 #[derive(Default)]
-struct SpanLines {
+struct SpanLines<'a> {
     lines: Vec<DraftLine>,
     open: bool,
+    mention_info: &'a [MentionInfo],
+    /// Line and byte column before list markers are inserted.
+    mentions: Vec<(usize, usize, MentionInput)>,
+    /// The sources of the images kept as an `IMAGE_SLOT` each, `None` when images are dropped.
+    images: Option<Vec<String>>,
 }
 
-impl SpanLines {
+impl SpanLines<'_> {
     fn start_line(&mut self, kind: &LineKind, number: Option<u32>) {
         self.lines.push(DraftLine {
             kind: kind.clone(),
@@ -410,9 +568,16 @@ impl SpanLines {
     }
 
     fn append(&mut self, text: &str, kind: &LineKind, marks: &[MarkKind]) {
+        let cleaned;
+        let text = if self.images.is_some() && text.contains(IMAGE_SLOT) {
+            cleaned = text.replace(IMAGE_SLOT, "");
+            cleaned.as_str()
+        } else {
+            text
+        };
         for (index, piece) in text.split('\n').enumerate() {
             if index > 0 || !self.open {
-                self.start_line(kind, None);
+                self.start_line(&continue_or_keep(kind), None);
             }
             let Some(line) = self.lines.last_mut() else {
                 continue;
@@ -479,8 +644,26 @@ impl SpanLines {
                 Span::Link { url, children } => {
                     self.walk(children, kind, &with(MarkKind::Link(url.clone())))
                 }
-                Span::Mention { name, .. } => {
-                    self.append(&format!("@{}", name.trim_start_matches('@')), kind, marks)
+                Span::Mention { name, id } => {
+                    let name = name.trim_start_matches('@');
+                    let label = format!("@{name}");
+                    self.append(&label, kind, marks);
+                    if !self.mention_info.is_empty()
+                        && let Some(id) = id.as_deref().and_then(|id| id.parse::<i64>().ok())
+                        && let Some(user) = self
+                            .mention_info
+                            .iter()
+                            .find(|info| info.id == Some(id))
+                            .and_then(|info| info.user_id.as_deref())
+                        && let Some(line) = self.lines.last()
+                        && let Some(before) = line.content.strip_suffix(&label)
+                    {
+                        self.mentions.push((
+                            self.lines.len() - 1,
+                            before.len(),
+                            MentionInput::user(user, name),
+                        ));
+                    }
                 }
                 Span::Rule if *kind == LineKind::Text => {
                     self.lines.push(DraftLine {
@@ -503,11 +686,20 @@ impl SpanLines {
                     self.open = false;
                 }
                 Span::Indent { children, .. } => self.walk(children, kind, marks),
+                // A break after a block starts the next paragraph; one more is an empty line.
+                Span::LineBreak
+                    if !self.open
+                        && !block_follows
+                        && matches!(kind, LineKind::Text | LineKind::Quote)
+                        && self.lines.last().is_some_and(|line| line.kind != *kind) =>
+                {
+                    self.start_line(kind, None);
+                }
                 Span::LineBreak | Span::Rule if !self.open || block_follows => {}
                 Span::LineBreak | Span::Rule => {
                     let continued = match kind {
                         LineKind::Quote | LineKind::Code(_) | LineKind::Indent(_) => kind.clone(),
-                        _ => LineKind::Text,
+                        _ => kind.as_continuation().unwrap_or(LineKind::Text),
                     };
                     self.start_line(&continued, None);
                 }
@@ -526,7 +718,10 @@ impl SpanLines {
                     self.open = false;
                 }
                 Span::BlockQuote(children) => {
-                    self.start_line(&LineKind::Quote, None);
+                    self.open = false;
+                    if children.is_empty() {
+                        self.start_line(&LineKind::Quote, None);
+                    }
                     self.walk(children, &LineKind::Quote, marks);
                     self.open = false;
                 }
@@ -535,16 +730,12 @@ impl SpanLines {
                     start,
                     items,
                 } => {
-                    let depth = if kind.is_list() {
+                    let depth = if kind.is_in_list() {
                         (kind.depth() + 1).min(MAX_DEPTH)
                     } else {
                         0
                     };
-                    let item_kind = if *ordered {
-                        LineKind::Numbered(depth)
-                    } else {
-                        LineKind::Bullet(depth)
-                    };
+                    let item_kind = LineKind::list_item(*ordered, depth, kind.is_quoted());
                     for (position, item) in items.iter().enumerate() {
                         let number = (position == 0).then_some(*start);
                         self.start_line(&item_kind, number);
@@ -552,15 +743,43 @@ impl SpanLines {
                     }
                     self.open = false;
                 }
-                Span::Table { rows, .. } => {
+                Span::Table {
+                    header_rows, rows, ..
+                } => {
                     let rows = rows
                         .iter()
-                        .map(|row| row.iter().map(|cell| cell_text(cell)).collect())
+                        .map(|row| row.iter().map(|cell| cell_content(cell)).collect())
                         .collect();
-                    self.lines.push(table_line(Table::from_rows(rows)));
+                    self.lines.push(table_line(
+                        Table::from_rich_rows(rows).with_header_rows(*header_rows),
+                    ));
                     self.open = false;
                 }
-                Span::Image { .. } | Span::Quote { .. } | Span::CustomEmoji { .. } => {}
+                Span::Image { hosted_content_url }
+                    if self.images.is_some() && fetchable_image(hosted_content_url) =>
+                {
+                    if !self.open {
+                        self.start_line(&continue_or_keep(kind), None);
+                    }
+                    if let Some(line) = self.lines.last_mut() {
+                        line.content.push(IMAGE_SLOT);
+                    }
+                    self.images
+                        .get_or_insert_default()
+                        .push(hosted_content_url.trim().to_owned());
+                }
+                Span::CustomEmoji { name, url } => {
+                    if let Some(key) = custom_emoji_key(name, url) {
+                        self.append(
+                            &CUSTOM_EMOJI_MARK.to_string(),
+                            kind,
+                            &with(MarkKind::CustomEmoji(key)),
+                        );
+                    } else {
+                        self.append(&format!(":{name}:"), kind, marks);
+                    }
+                }
+                Span::Image { .. } | Span::Quote { .. } => {}
             }
         }
     }
@@ -581,15 +800,112 @@ impl SpanLines {
     }
 }
 
+fn continue_or_keep(kind: &LineKind) -> LineKind {
+    kind.as_continuation().unwrap_or_else(|| kind.clone())
+}
+
+fn fetchable_image(src: &str) -> bool {
+    let src = src.trim();
+    let lower = src.to_ascii_lowercase();
+    if let Some(media) = lower.strip_prefix("data:") {
+        let raster = [
+            "image/png",
+            "image/jpeg",
+            "image/jpg",
+            "image/gif",
+            "image/webp",
+            "image/bmp",
+        ]
+        .iter()
+        .any(|kind| media.starts_with(kind));
+        return raster && crate::images::data_url_image(src).is_some();
+    }
+    url::Url::parse(src)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+}
+
 impl Draft {
     pub fn from_markdown(text: &str) -> Draft {
-        Draft::from_lines(&markdown_lines(text))
+        Draft::from_lines(&markdown_lines(text, &mut std::iter::empty()))
     }
+
+    pub fn into_markdown(self) -> Draft {
+        let mut emoji: Vec<_> = self.custom_emojis().collect();
+        if emoji.is_empty() {
+            return Self::from_markdown(self.text());
+        }
+        // Marks are normalized by kind (including the key), not by position.
+        emoji.sort_by_key(|(range, _)| range.start);
+        if !emoji.iter().map(|(range, _)| range.start).eq(self
+            .text
+            .match_indices(CUSTOM_EMOJI_MARK)
+            .map(|(start, _)| start))
+        {
+            return self;
+        }
+        let mut keys = emoji.into_iter().map(|(_, key)| key);
+        let lines = markdown_lines(self.text(), &mut keys);
+        if keys.next().is_some() {
+            return self;
+        }
+        Draft::from_lines(&lines)
+    }
+
+    /// The HTML a browser or Office puts on the clipboard, when it has more than colors: an
+    /// editor's colored code (VS Code) is better served by the plain text.
+    pub fn from_pasted_html(html: &str) -> Option<PastedHtml> {
+        let mut builder = SpanLines {
+            images: Some(Vec::new()),
+            ..SpanLines::default()
+        };
+        builder.walk(&pasted_html_to_spans(html), &LineKind::Text, &[]);
+        let images = builder.images.take().unwrap_or_default();
+        let draft = Draft::from_lines(&builder.finish());
+        let formatted = !images.is_empty()
+            || draft.lines.iter().any(|kind| *kind != LineKind::Text)
+            || draft.marks.iter().any(|mark| {
+                !matches!(
+                    mark.kind,
+                    MarkKind::Color(_) | MarkKind::Highlight(_) | MarkKind::Size(_)
+                )
+            });
+        formatted.then_some(PastedHtml { draft, images })
+    }
+
+    pub(crate) fn inline_lines_html(&self) -> Vec<String> {
+        self.to_lines()
+            .iter()
+            .map(|line| inline_html(&line.content, &line.marks))
+            .collect()
+    }
+
     pub fn from_spans(spans: &[Span]) -> Draft {
         let mut builder = SpanLines::default();
         builder.walk(spans, &LineKind::Text, &[]);
         Draft::from_lines(&builder.finish())
     }
+
+    /// Resolve mentions while `<at>` spans are still distinct from literal `@name`s.
+    pub fn from_spans_with_user_mentions(
+        spans: &[Span],
+        infos: &[MentionInfo],
+    ) -> (Draft, Vec<MentionInput>) {
+        let mut builder = SpanLines {
+            mention_info: infos,
+            ..Default::default()
+        };
+        builder.walk(spans, &LineKind::Text, &[]);
+        let draft = Draft::from_lines(&builder.lines);
+        let mentions = builder
+            .mentions
+            .into_iter()
+            .filter_map(|(line, column, input)| {
+                input.at_offset(&draft, draft.content_range(line).start + column)
+            })
+            .collect();
+        (draft.trimmed(), mentions)
+    }
+
     /// Teams chat HTML.
     pub fn to_html(&self) -> String {
         let lines = self.slice(0..self.text.len());
@@ -600,18 +916,16 @@ impl Draft {
             let run_end = index
                 + lines[index..]
                     .iter()
-                    .take_while(|line| match kind {
-                        LineKind::Code(_) => line.kind == *kind,
-                        _ if kind.is_list() => line.kind.is_list(),
-                        _ => line.kind.same_format(kind),
-                    })
+                    .take_while(|line| same_block(kind, &line.kind))
                     .count();
             let run = &lines[index..run_end];
             match kind {
-                LineKind::Text => html.push_str(&joined_inline(run)),
-                LineKind::Quote => {
+                LineKind::Text => {
+                    html.push_str(&inline_run_html(run, index > 0, run_end < lines.len()))
+                }
+                _ if kind.is_quoted() => {
                     html.push_str("<blockquote>");
-                    html.push_str(&joined_inline(run));
+                    html.push_str(&quote_html(run));
                     html.push_str("</blockquote>");
                 }
                 LineKind::Heading(_) => {
@@ -654,7 +968,7 @@ impl Draft {
                     ));
                     let code = run
                         .iter()
-                        .map(|line| escape_html(&line.content))
+                        .map(|line| escape_html(&line.clone().visible_content()))
                         .collect::<Vec<_>>()
                         .join("<br>");
                     html.push_str(&code);
@@ -673,11 +987,29 @@ impl Draft {
             .map(|line| match &line.kind {
                 LineKind::Table(table) => table.plain_text(),
                 LineKind::Rule => String::new(),
-                _ => line.content,
+                _ => line.visible_content(),
             })
             .collect::<Vec<_>>()
             .join("\n")
             .replace(&format!(" {OBJECT_MARK} "), " ")
             .replace(OBJECT_MARK, "")
+    }
+}
+
+impl DraftLine {
+    fn visible_content(mut self) -> String {
+        if self.content.contains(CUSTOM_EMOJI_MARK) {
+            self.marks
+                .sort_by_key(|mark| std::cmp::Reverse(mark.range.start));
+            for mark in self.marks {
+                if let MarkKind::CustomEmoji(key) = mark.kind
+                    && let Some(emoji) = chatsvc::custom_emoji(&key)
+                {
+                    self.content
+                        .replace_range(mark.range, &format!(":{}:", emoji.name));
+                }
+            }
+        }
+        self.content
     }
 }

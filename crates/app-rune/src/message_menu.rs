@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 
+use crate::ui::text;
 use app_backend::schemes::active_palette;
 use rune::*;
-use crate::ui::text;
 
 use crate::avatar::rgb;
 use crate::types::{Actions, MessageRow};
@@ -78,10 +78,23 @@ fn cancel_edit<A: Actions>(s: &mut UiState<A>) {
 }
 
 pub(crate) fn begin_edit<A: Actions>(s: &mut UiState<A>, m: &MessageRow, tx: &mut Tx) {
-    if s.read_only || !m.mine || m.deleted || m.system { return; }
+    if s.read_only || !m.mine || m.deleted || m.system {
+        return;
+    }
     let draft = m.media.rich.edit_draft.clone().unwrap_or_else(|| {
-        let spans: Vec<_> = m.media.rich.spans.iter().filter(|span| !matches!(span, teams_core::Span::Quote { .. })).cloned().collect();
-        if spans.is_empty() { teams_core::Draft::plain(&m.text) } else { teams_core::Draft::from_spans(&spans).trimmed() }
+        let spans: Vec<_> = m
+            .media
+            .rich
+            .spans
+            .iter()
+            .filter(|span| !matches!(span, teams_core::Span::Quote { .. }))
+            .cloned()
+            .collect();
+        if spans.is_empty() {
+            teams_core::Draft::plain(&m.text)
+        } else {
+            teams_core::Draft::from_spans(&spans).trimmed()
+        }
     });
     s.menu.edit_text = TextEdit::new(draft.text());
     s.menu.edit_original = draft.to_html();
@@ -94,12 +107,18 @@ pub(crate) fn begin_edit<A: Actions>(s: &mut UiState<A>, m: &MessageRow, tx: &mu
 }
 
 fn edit_changed<A: Actions>(s: &mut UiState<A>) {
-    s.menu.edit_draft.apply_edit(&s.menu.edit_text.text, s.menu.edit_text.focus, None);
+    s.menu
+        .edit_draft
+        .apply_edit(&s.menu.edit_text.text, s.menu.edit_text.focus, None);
 }
 
 fn save_edit<A: Actions>(s: &mut UiState<A>) {
-    if s.read_only || s.menu.edit_saving { return; }
-    let (Some(id), Some(conversation)) = (s.menu.edit_id.clone(), s.selected.clone()) else { return };
+    if s.read_only || s.menu.edit_saving {
+        return;
+    }
+    let (Some(id), Some(conversation)) = (s.menu.edit_id.clone(), s.selected.clone()) else {
+        return;
+    };
     edit_changed(s);
     let draft = s.menu.edit_draft.trimmed();
     let html = draft.to_html();
@@ -107,7 +126,9 @@ fn save_edit<A: Actions>(s: &mut UiState<A>) {
         s.menu.edit_saving = true;
         s.menu.edit_error = None;
         s.actions.edit_message(&conversation, &id, &html);
-    } else if !draft.is_blank() { cancel_edit(s); }
+    } else if !draft.is_blank() {
+        cancel_edit(s);
+    }
 }
 
 /// The edit field drawn in place of the bubble while `m` is being edited.
@@ -124,33 +145,92 @@ pub(crate) fn edit_field<A: Actions + 'static>(s: &UiState<A>, m: &MessageRow) -
         .on_edit(|s: &mut UiState<A>| &mut s.menu.edit_text)
         .on_input_change(|s: &mut UiState<A>, _| edit_changed(s))
         .on_input_key(|s: &mut UiState<A>, key, _| {
-            if key.key == Key::Escape { cancel_edit(s); true } else { false }
+            if key.key == Key::Escape {
+                cancel_edit(s);
+                true
+            } else {
+                false
+            }
         })
         .on_submit(|s: &mut UiState<A>, _| save_edit(s));
     let field = if s.menu.edit_saving {
-        text(s.menu.edit_text.text.clone()).key(format!("edit-field-{}", m.id)).font(ts(14.0, 400.0)).color(rgb(palette.foreground)).wrap()
-    } else { field };
+        text(s.menu.edit_text.text.clone())
+            .key(format!("edit-field-{}", m.id))
+            .font(ts(14.0, 400.0))
+            .color(rgb(palette.foreground))
+            .wrap()
+    } else {
+        field
+    };
     let button = |key: String, label: &'static str, color: u32, on_press: fn(&mut UiState<A>)| {
-        row().key(key).h(26.0).px(10.0).radius(6.0).center().hover(rgb(palette.popup_hover))
+        row()
+            .key(key)
+            .h(26.0)
+            .px(10.0)
+            .radius(6.0)
+            .center()
+            .hover(rgb(palette.popup_hover))
             .on_press(on_press)
             .child(text(label).font(ts(12.0, 600.0)).color(rgb(color)))
     };
-    Some(col().key(format!("edit-{}", m.id)).w(420.0).max_w(560.0).gap(6.0).px(12.0).py(8.0).radius(8.0)
-        .border(1.0, rgb(palette.accent)).fill(rgb(palette.surface))
-        .child(field)
-        .children(s.menu.edit_error.as_ref().map(|error| text(error.clone()).key("edit-error").font(ts(12.0, 400.0)).color(rgb(palette.red)).wrap()))
-        .child(row().gap(6.0).justify_end()
-            .child(button(format!("edit-cancel-{}", m.id), "Cancel", palette.text_soft, cancel_edit::<A>))
-            .child(button(format!("edit-save-{}", m.id), if s.menu.edit_saving { "Saving…" } else { "Save" }, palette.accent, save_edit::<A>))))
+    Some(
+        col()
+            .key(format!("edit-{}", m.id))
+            .w(420.0)
+            .max_w(560.0)
+            .gap(6.0)
+            .px(12.0)
+            .py(8.0)
+            .radius(8.0)
+            .border(1.0, rgb(palette.accent))
+            .fill(rgb(palette.surface))
+            .child(field)
+            .children(s.menu.edit_error.as_ref().map(|error| {
+                text(error.clone())
+                    .key("edit-error")
+                    .font(ts(12.0, 400.0))
+                    .color(rgb(palette.red))
+                    .wrap()
+            }))
+            .child(
+                row()
+                    .gap(6.0)
+                    .justify_end()
+                    .child(button(
+                        format!("edit-cancel-{}", m.id),
+                        "Cancel",
+                        palette.text_soft,
+                        cancel_edit::<A>,
+                    ))
+                    .child(button(
+                        format!("edit-save-{}", m.id),
+                        if s.menu.edit_saving {
+                            "Saving…"
+                        } else {
+                            "Save"
+                        },
+                        palette.accent,
+                        save_edit::<A>,
+                    )),
+            ),
+    )
 }
 
 /// "Edited" under the text of a message that carries an edit.
 pub(crate) fn edited_mark<A: Actions>(s: &UiState<A>, m: &MessageRow) -> Option<El> {
-    (!m.deleted && s.menu.edited.contains(&m.id))
-        .then(|| text("Edited").key(format!("edited-{}", m.id)).font(ts(11.0, 400.0)).color(rgb(active_palette().text_muted)))
+    (!m.deleted && s.menu.edited.contains(&m.id)).then(|| {
+        text("Edited")
+            .key(format!("edited-{}", m.id))
+            .font(ts(11.0, 400.0))
+            .color(rgb(active_palette().text_muted))
+    })
 }
 
-fn item<A: Actions + 'static>(key: String, label: &str, on_press: impl Fn(&mut UiState<A>, &mut Tx) + 'static) -> El {
+fn item<A: Actions + 'static>(
+    key: String,
+    label: &str,
+    on_press: impl Fn(&mut UiState<A>, &mut Tx) + 'static,
+) -> El {
     // The shared row supplies the role, name, focus, geometry and hover; keep the Tx-aware
     // handler by installing it after the row's no-op action.
     crate::controls::menu_item::<A>(&key, label, None, false, |_| {}).on_press_tx(on_press)
@@ -161,112 +241,280 @@ fn item<A: Actions + 'static>(key: String, label: &str, on_press: impl Fn(&mut U
 /// The menu flips when it would leave the window (`El::anchored`).
 /// No open animation: the window lands every change at once (`ui::view`).
 pub(crate) fn overlay<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
-    if let Some(id) = &s.menu.forward { return Some(forward_dialog(s, id)); }
+    if let Some(id) = &s.menu.forward {
+        return Some(forward_dialog(s, id));
+    }
     let id = s.more_open.as_deref()?;
-    let m = s.search_results.as_ref().unwrap_or(&s.messages).iter().find(|m| m.id == id)?;
+    let m = s
+        .search_results
+        .as_ref()
+        .unwrap_or(&s.messages)
+        .iter()
+        .find(|m| m.id == id)?;
     if s.read_only || m.deleted {
         return None;
     }
-    let mut layer = el().key("message-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(el().key("message-menu-backdrop").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(close::<A>));
+    let mut layer = el()
+        .key("message-menu-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(
+            el().key("message-menu-backdrop")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .on_press(close::<A>),
+        );
     let anchor = match s.menu.at {
         Some((x, y)) => {
-            layer = layer.child(el().key("message-menu-at").size(1.0, 1.0).pin(Some(x), Some(y), None, None));
+            layer = layer.child(el().key("message-menu-at").size(1.0, 1.0).pin(
+                Some(x),
+                Some(y),
+                None,
+                None,
+            ));
             "message-menu-at".to_owned()
         }
         None => format!("more-{id}"),
     };
-    layer = layer.child(col().key("message-menu").w(MENU_W).gap(6.0)
-        .anchored(anchor, Side::Bottom, Align::Start, 4.0)
-        .child(crate::reactions::quick_bar(s, m))
-        .child(list(s, m)));
+    layer = layer.child(
+        col()
+            .key("message-menu")
+            .w(MENU_W)
+            .gap(6.0)
+            .anchored(anchor, Side::Bottom, Align::Start, 4.0)
+            .child(crate::reactions::quick_bar(s, m))
+            .child(list(s, m)),
+    );
     Some(layer)
 }
 
 fn choose_forward<A: Actions>(s: &mut UiState<A>, target: (String, String), tx: &mut Tx) {
-    if s.menu.forward_sending { return; }
+    if s.menu.forward_sending {
+        return;
+    }
     s.menu.forward_target = Some(target);
     s.menu.forward_error = None;
     tx.focus("forward-comment", false);
 }
 
 fn send_forward<A: Actions>(s: &mut UiState<A>) {
-    if s.read_only || s.menu.forward_sending { return; }
-    let (Some(source), Some(id), Some((target, _))) = (&s.selected, &s.menu.forward, &s.menu.forward_target) else { return };
+    if s.read_only || s.menu.forward_sending {
+        return;
+    }
+    let (Some(source), Some(id), Some((target, _))) =
+        (&s.selected, &s.menu.forward, &s.menu.forward_target)
+    else {
+        return;
+    };
     s.menu.forward_sending = true;
     s.menu.forward_error = None;
-    let ids: Vec<_> = if s.menu.selected.is_empty() { vec![id.clone()] }
-        else { s.messages.iter().filter(|message| s.menu.selected.contains(&message.id) && !message.deleted && !message.system).map(|message| message.id.clone()).take(5).collect() };
-    if ids.is_empty() { s.menu.forward_sending = false; return; }
+    let ids: Vec<_> = if s.menu.selected.is_empty() {
+        vec![id.clone()]
+    } else {
+        s.messages
+            .iter()
+            .filter(|message| {
+                s.menu.selected.contains(&message.id) && !message.deleted && !message.system
+            })
+            .map(|message| message.id.clone())
+            .take(5)
+            .collect()
+    };
+    if ids.is_empty() {
+        s.menu.forward_sending = false;
+        return;
+    }
     s.menu.forward = ids.first().cloned();
-    s.actions.forward_message(source, target, &ids, s.menu.forward_comment.text.trim());
+    s.actions
+        .forward_message(source, target, &ids, s.menu.forward_comment.text.trim());
 }
 
 fn forward_dialog<A: Actions + 'static>(s: &UiState<A>, id: &str) -> El {
     let palette = active_palette();
-    let mut body = col().key(format!("forward-{id}")).w_full().padding(16.0).gap(12.0)
-        .child(text(if s.menu.selected.len() > 1 { format!("Forward {} messages", s.menu.selected.len()) } else { "Forward this message".into() }).font(ts(18.0, 600.0)).color(rgb(palette.foreground)))
-        .child(text("You can forward to any chat or channel.").font(ts(12.0, 400.0)).color(rgb(palette.text_muted)));
+    let mut body = col()
+        .key(format!("forward-{id}"))
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            text(if s.menu.selected.len() > 1 {
+                format!("Forward {} messages", s.menu.selected.len())
+            } else {
+                "Forward this message".into()
+            })
+            .font(ts(18.0, 600.0))
+            .color(rgb(palette.foreground)),
+        )
+        .child(
+            text("You can forward to any chat or channel.")
+                .font(ts(12.0, 400.0))
+                .color(rgb(palette.text_muted)),
+        );
     if let Some(message) = s.messages.iter().find(|m| m.id == id) {
-        body = body.child(text(message.text.clone()).font(ts(13.0, 400.0)).color(rgb(palette.foreground)).truncate());
+        body = body.child(
+            text(message.text.clone())
+                .font(ts(13.0, 400.0))
+                .color(rgb(palette.foreground))
+                .truncate(),
+        );
     }
     if let Some((_, title)) = &s.menu.forward_target {
-        body = body.child(row().w_full().gap(8.0).center_y()
-            .child(text(title.clone()).font(ts(14.0, 600.0)).color(rgb(palette.foreground)).grow(1.0).min_w(0.0).truncate())
-            .child(crate::screens::button("Change", "forward-change", |s: &mut UiState<A>, tx| {
-                if !s.menu.forward_sending { s.menu.forward_target = None; tx.focus("forward-search", false); }
-            })));
+        body = body.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(title.clone())
+                        .font(ts(14.0, 600.0))
+                        .color(rgb(palette.foreground))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(crate::screens::button(
+                    "Change",
+                    "forward-change",
+                    |s: &mut UiState<A>, tx| {
+                        if !s.menu.forward_sending {
+                            s.menu.forward_target = None;
+                            tx.focus("forward-search", false);
+                        }
+                    },
+                )),
+        );
     } else {
         let found = crate::switcher::forward_candidates(s, &s.menu.forward_search.text);
-        let highlighted = s.menu.forward_highlighted.min(found.len().saturating_sub(1));
-        body = body.child(text_input(&s.menu.forward_search, ts(14.0, 400.0)).key("forward-search")
-            .label("Search chats and channels").placeholder("Search chats and channels", rgb(palette.text_muted)).w_full()
-            .on_edit(|s: &mut UiState<A>| &mut s.menu.forward_search)
-            .on_input_change(|s: &mut UiState<A>, _| s.menu.forward_highlighted = 0)
-            .on_input_key(|s: &mut UiState<A>, key, tx| {
-                let found = crate::switcher::forward_candidates(s, &s.menu.forward_search.text);
-                match key.key {
-                    Key::Enter => {
-                        if let Some(target) = found.get(s.menu.forward_highlighted.min(found.len().saturating_sub(1))) { choose_forward(s, target.clone(), tx); }
+        let highlighted = s
+            .menu
+            .forward_highlighted
+            .min(found.len().saturating_sub(1));
+        body = body.child(
+            text_input(&s.menu.forward_search, ts(14.0, 400.0))
+                .key("forward-search")
+                .label("Search chats and channels")
+                .placeholder("Search chats and channels", rgb(palette.text_muted))
+                .w_full()
+                .on_edit(|s: &mut UiState<A>| &mut s.menu.forward_search)
+                .on_input_change(|s: &mut UiState<A>, _| s.menu.forward_highlighted = 0)
+                .on_input_key(|s: &mut UiState<A>, key, tx| {
+                    let found = crate::switcher::forward_candidates(s, &s.menu.forward_search.text);
+                    match key.key {
+                        Key::Enter => {
+                            if let Some(target) = found.get(
+                                s.menu
+                                    .forward_highlighted
+                                    .min(found.len().saturating_sub(1)),
+                            ) {
+                                choose_forward(s, target.clone(), tx);
+                            }
+                        }
+                        Key::Down => {
+                            s.menu.forward_highlighted =
+                                (s.menu.forward_highlighted + 1).min(found.len().saturating_sub(1))
+                        }
+                        Key::Up => {
+                            s.menu.forward_highlighted =
+                                s.menu.forward_highlighted.saturating_sub(1)
+                        }
+                        _ => return false,
                     }
-                    Key::Down => s.menu.forward_highlighted = (s.menu.forward_highlighted + 1).min(found.len().saturating_sub(1)),
-                    Key::Up => s.menu.forward_highlighted = s.menu.forward_highlighted.saturating_sub(1),
-                    _ => return false,
-                }
-                true
-            }));
+                    true
+                }),
+        );
         let mut results = col().key("forward-results").w_full();
         if found.is_empty() {
-            results = results.child(text("No matching chats or channels").font(ts(13.0, 400.0)).color(rgb(palette.text_muted)));
+            results = results.child(
+                text("No matching chats or channels")
+                    .font(ts(13.0, 400.0))
+                    .color(rgb(palette.text_muted)),
+            );
         }
         for (i, target) in found.into_iter().enumerate() {
             let choice = target.clone();
-            let candidate = item(format!("forward-to-{}", target.0), &target.1,
-                move |s: &mut UiState<A>, tx| choose_forward(s, choice.clone(), tx));
-            results = results.child(if i == highlighted { candidate.fill(rgb(palette.popup_hover)) } else { candidate });
+            let candidate = item(
+                format!("forward-to-{}", target.0),
+                &target.1,
+                move |s: &mut UiState<A>, tx| choose_forward(s, choice.clone(), tx),
+            );
+            results = results.child(if i == highlighted {
+                candidate.fill(rgb(palette.popup_hover))
+            } else {
+                candidate
+            });
         }
         body = body.child(results);
     }
-    body = body.child(text_input(&s.menu.forward_comment, ts(14.0, 400.0)).key("forward-comment")
-        .label("Add a message (optional)").placeholder("Add a message (optional)", rgb(palette.text_muted)).w_full()
-        .on_edit(|s: &mut UiState<A>| &mut s.menu.forward_comment)
-        .on_submit(|s: &mut UiState<A>, _| send_forward(s)))
-        .children(s.menu.forward_error.as_ref().map(|error| text(error.clone()).key("forward-error").font(ts(12.0, 400.0)).color(rgb(palette.red)).wrap()))
-        .child(row().w_full().gap(8.0).justify_end()
-            .child(crate::screens::button("Cancel", "forward-cancel", |s: &mut UiState<A>, _| { s.menu.selected.clear(); close(s); }))
-            .child(crate::screens::button(if s.menu.forward_sending { "Forwarding…" } else { "Forward" }, "forward-send", |s: &mut UiState<A>, _| send_forward(s))
-                .opacity(if s.menu.forward_target.is_some() && !s.menu.forward_sending { 1.0 } else { 0.4 })));
+    body = body
+        .child(
+            text_input(&s.menu.forward_comment, ts(14.0, 400.0))
+                .key("forward-comment")
+                .label("Add a message (optional)")
+                .placeholder("Add a message (optional)", rgb(palette.text_muted))
+                .w_full()
+                .on_edit(|s: &mut UiState<A>| &mut s.menu.forward_comment)
+                .on_submit(|s: &mut UiState<A>, _| send_forward(s)),
+        )
+        .children(s.menu.forward_error.as_ref().map(|error| {
+            text(error.clone())
+                .key("forward-error")
+                .font(ts(12.0, 400.0))
+                .color(rgb(palette.red))
+                .wrap()
+        }))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(crate::screens::button(
+                    "Cancel",
+                    "forward-cancel",
+                    |s: &mut UiState<A>, _| {
+                        s.menu.selected.clear();
+                        close(s);
+                    },
+                ))
+                .child(
+                    crate::screens::button(
+                        if s.menu.forward_sending {
+                            "Forwarding…"
+                        } else {
+                            "Forward"
+                        },
+                        "forward-send",
+                        |s: &mut UiState<A>, _| send_forward(s),
+                    )
+                    .opacity(
+                        if s.menu.forward_target.is_some() && !s.menu.forward_sending {
+                            1.0
+                        } else {
+                            0.4
+                        },
+                    ),
+                ),
+        );
     crate::shortcuts::card("forward-dialog", 480.0, body, close::<A>)
 }
 
 /// A row that opens a submenu page in place of the list.
 fn submenu_item<A: Actions + 'static>(key: String, label: &str, page: Page) -> El {
-    crate::controls::menu_item::<A>(&key, label, Some("keyboard_arrow_right"), false, move |s: &mut UiState<A>| s.menu.submenu = Some(page))
+    crate::controls::menu_item::<A>(
+        &key,
+        label,
+        Some("keyboard_arrow_right"),
+        false,
+        move |s: &mut UiState<A>| s.menu.submenu = Some(page),
+    )
 }
 
 /// The row that returns from a submenu page to the list.
 fn back_row<A: Actions + 'static>(id: &str) -> El {
-    crate::controls::menu_item::<A>(&format!("menu-back-{id}"), "Back", Some("keyboard_arrow_left"), false, |s: &mut UiState<A>| s.menu.submenu = None)
+    crate::controls::menu_item::<A>(
+        &format!("menu-back-{id}"),
+        "Back",
+        Some("keyboard_arrow_left"),
+        false,
+        |s: &mut UiState<A>| s.menu.submenu = None,
+    )
 }
 
 /// Forwards one message: the single-message dialog opens with it.
@@ -279,7 +527,10 @@ fn forward_this<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx) {
 /// Selects `id` for forwarding, five at most, or takes it out again; the selection bar forwards them.
 fn toggle_forward_selection<A: Actions>(s: &mut UiState<A>, id: &str) {
     if !s.menu.selected.remove(id) {
-        if s.menu.selected.len() == 5 { s.toast.show("Select up to five messages"); return; }
+        if s.menu.selected.len() == 5 {
+            s.toast.show("Select up to five messages");
+            return;
+        }
         s.menu.selected.insert(id.to_owned());
     }
     close(s);
@@ -291,24 +542,44 @@ fn list<A: Actions + 'static>(s: &UiState<A>, m: &MessageRow) -> El {
     let conversation = s.selected.clone().unwrap_or_default();
     let channel = active_target(s).is_some_and(|target| target.channel);
     let root = m.reply_to_id.clone().unwrap_or_else(|| id.clone());
-    let mut list = col().key(format!("menu-{id}")).w_full().gap(1.0).padding(4.0).radius(8.0)
-        .fill(rgb(palette.popup)).border(1.0, rgb(palette.border_strong));
+    let mut list = col()
+        .key(format!("menu-{id}"))
+        .w_full()
+        .gap(1.0)
+        .padding(4.0)
+        .radius(8.0)
+        .fill(rgb(palette.popup))
+        .border(1.0, rgb(palette.border_strong));
     let rule = || el().w_full().h(1.0).mx(6.0).fill(rgb(palette.popup_hover));
 
     // Forward in a chat offers one message or several; a channel post only forwards singly (GPUI).
     match s.menu.submenu {
         Some(Page::Forward) => {
             let (single, multiple) = (id.clone(), id.clone());
-            return list.child(back_row::<A>(&id))
-                .child(item(format!("menu-forward-this-{id}"), "This message", move |s: &mut UiState<A>, tx| forward_this(s, &single, tx)))
-                .child(item(format!("menu-forward-multiple-{id}"), "Multiple messages", move |s: &mut UiState<A>, _| toggle_forward_selection(s, &multiple)));
+            return list
+                .child(back_row::<A>(&id))
+                .child(item(
+                    format!("menu-forward-this-{id}"),
+                    "This message",
+                    move |s: &mut UiState<A>, tx| forward_this(s, &single, tx),
+                ))
+                .child(item(
+                    format!("menu-forward-multiple-{id}"),
+                    "Multiple messages",
+                    move |s: &mut UiState<A>, _| toggle_forward_selection(s, &multiple),
+                ));
         }
         Some(Page::Translation) => {
             let translation_id = id.clone();
-            return list.child(back_row::<A>(&id))
-                .child(item(format!("menu-translate-{id}"), "Translate", move |s: &mut UiState<A>, tx| {
-                    close(s); s.translation.dialog = Some(translation_id.clone()); tx.focus("translation-language", false);
-                }));
+            return list.child(back_row::<A>(&id)).child(item(
+                format!("menu-translate-{id}"),
+                "Translate",
+                move |s: &mut UiState<A>, tx| {
+                    close(s);
+                    s.translation.dialog = Some(translation_id.clone());
+                    tx.focus("translation-language", false);
+                },
+            ));
         }
         None => {}
     }
@@ -316,98 +587,177 @@ fn list<A: Actions + 'static>(s: &UiState<A>, m: &MessageRow) -> El {
     // Reply is on the hover bar, so the "more" menu repeats it only where the bar has none: channel replies.
     // The right-click menu always has it.
     if s.menu.at.is_some() || (channel && m.reply_to_id.is_some()) {
-        let reply = crate::types::ReplyReference { message_id: id.clone(), sender: m.sender.clone(), text: m.text.clone() };
+        let reply = crate::types::ReplyReference {
+            message_id: id.clone(),
+            sender: m.sender.clone(),
+            text: m.text.clone(),
+        };
         let thread = root.clone();
-        list = list.child(item(format!("menu-reply-{id}"), "Reply", move |s: &mut UiState<A>, tx| {
-            close(s);
-            if channel { select_thread(s, Some(thread.clone())); } else { s.compose.reply = Some(reply.clone()); }
-            tx.focus("composer", false);
-        }));
+        list = list.child(item(
+            format!("menu-reply-{id}"),
+            "Reply",
+            move |s: &mut UiState<A>, tx| {
+                close(s);
+                if channel {
+                    select_thread(s, Some(thread.clone()));
+                } else {
+                    s.compose.reply = Some(reply.clone());
+                }
+                tx.focus("composer", false);
+            },
+        ));
     }
     if channel {
         let forward_id = id.clone();
-        list = list.child(item(format!("menu-forward-{id}"), "Forward", move |s: &mut UiState<A>, tx| forward_this(s, &forward_id, tx)));
+        list = list.child(item(
+            format!("menu-forward-{id}"),
+            "Forward",
+            move |s: &mut UiState<A>, tx| forward_this(s, &forward_id, tx),
+        ));
     } else {
-        list = list.child(submenu_item::<A>(format!("menu-forward-{id}"), "Forward", Page::Forward));
+        list = list.child(submenu_item::<A>(
+            format!("menu-forward-{id}"),
+            "Forward",
+            Page::Forward,
+        ));
     }
     let (link_id, link_conversation) = (id.clone(), conversation.clone());
-    list = list.child(item(format!("menu-link-{id}"), "Copy link", move |s: &mut UiState<A>, _| {
-        s.actions.copy_message_link(&link_conversation, &link_id);
-        close(s);
-    }));
+    list = list.child(item(
+        format!("menu-link-{id}"),
+        "Copy link",
+        move |s: &mut UiState<A>, _| {
+            s.actions.copy_message_link(&link_conversation, &link_id);
+            close(s);
+        },
+    ));
     let body = m.text.clone();
-    list = list.child(item(format!("menu-copy-{id}"), "Copy text", move |s: &mut UiState<A>, tx| {
-        tx.copy(body.clone());
-        close(s);
-    }));
+    list = list.child(item(
+        format!("menu-copy-{id}"),
+        "Copy text",
+        move |s: &mut UiState<A>, tx| {
+            tx.copy(body.clone());
+            close(s);
+        },
+    ));
     let saved_message = m.clone();
     let saved_conversation = conversation.clone();
-    list = list.child(item(format!("menu-save-{id}"), "Save this message", move |s: &mut UiState<A>, _| {
-        s.actions.save_message(&saved_conversation, &saved_message.id, saved_message.reply_to_id.clone());
-        close(s);
-    }));
+    list = list.child(item(
+        format!("menu-save-{id}"),
+        "Save this message",
+        move |s: &mut UiState<A>, _| {
+            s.actions.save_message(
+                &saved_conversation,
+                &saved_message.id,
+                saved_message.reply_to_id.clone(),
+            );
+            close(s);
+        },
+    ));
     // GPUI offers Pin for everyone in a chat and on a channel root post, never on a channel reply.
     if !channel || m.reply_to_id.is_none() {
         let pinned = s.pinned.iter().any(|pin| pin.message_id == m.id);
         let (pin_id, conversation) = (id.clone(), conversation.clone());
-        list = list.child(item(format!("menu-pin-{id}"), if pinned { "Unpin" } else { "Pin for everyone" }, move |s: &mut UiState<A>, _| {
-            s.actions.pin_message(&conversation, &pin_id, !pinned);
-            close(s);
-        }));
+        list = list.child(item(
+            format!("menu-pin-{id}"),
+            if pinned { "Unpin" } else { "Pin for everyone" },
+            move |s: &mut UiState<A>, _| {
+                s.actions.pin_message(&conversation, &pin_id, !pinned);
+                close(s);
+            },
+        ));
     }
     if m.mine {
         let message = m.clone();
-        list = list.child(item(format!("menu-edit-{id}"), "Edit", move |s: &mut UiState<A>, tx| {
-            begin_edit(s, &message, tx);
-        }));
+        list = list.child(item(
+            format!("menu-edit-{id}"),
+            "Edit",
+            move |s: &mut UiState<A>, tx| {
+                begin_edit(s, &message, tx);
+            },
+        ));
     }
     if channel {
         let followed = s.menu.followed.get(&root).copied().unwrap_or(false);
         let (follow_id, follow_conversation) = (root.clone(), conversation.clone());
-        list = list.child(item(format!("menu-follow-{id}"), follow_label(followed), move |s: &mut UiState<A>, _| {
-            s.actions.set_post_followed(&follow_conversation, &follow_id, !followed);
-            close(s);
-        }));
+        list = list.child(item(
+            format!("menu-follow-{id}"),
+            &follow_label(followed),
+            move |s: &mut UiState<A>, _| {
+                s.actions
+                    .set_post_followed(&follow_conversation, &follow_id, !followed);
+                close(s);
+            },
+        ));
         let load_conversation = conversation.clone();
-        list = list.child(el().key(format!("follow-load-{id}")).size(1.0, 1.0).on_visible(move |s: &mut UiState<A>, on, _| {
-            if on && s.menu.follow_requested.insert(root.clone()) { s.actions.load_post_followed(&load_conversation, &root); }
-        }));
+        list = list.child(
+            el().key(format!("follow-load-{id}"))
+                .size(1.0, 1.0)
+                .on_visible(move |s: &mut UiState<A>, on, _| {
+                    if on && s.menu.follow_requested.insert(root.clone()) {
+                        s.actions.load_post_followed(&load_conversation, &root);
+                    }
+                }),
+        );
     }
     if !m.reactions.is_empty() {
         let (message, conversation) = (id.clone(), conversation.clone());
-        list = list.child(item(format!("menu-reaction-people-{id}"), "Who reacted", move |s: &mut UiState<A>, _| {
-            close(s);
-            s.picker.people = Some((message.clone(), Err("Loading…".into())));
-            s.actions.load_reaction_people(&conversation, &message);
-        }));
+        list = list.child(item(
+            format!("menu-reaction-people-{id}"),
+            "Who reacted",
+            move |s: &mut UiState<A>, _| {
+                close(s);
+                s.picker.people = Some((message.clone(), Err("Loading…".into())));
+                s.actions.load_reaction_people(&conversation, &message);
+            },
+        ));
     }
     list = list.child(rule());
     if !channel && !m.mine {
         let unread_id = id.clone();
-        list = list.child(item(format!("menu-unread-{id}"), "Mark as unread", move |s: &mut UiState<A>, _| {
-            s.actions.mark_unread_from(&conversation, &unread_id);
-            close(s);
-        }));
+        list = list.child(item(
+            format!("menu-unread-{id}"),
+            "Mark as unread",
+            move |s: &mut UiState<A>, _| {
+                s.actions.mark_unread_from(&conversation, &unread_id);
+                close(s);
+            },
+        ));
     }
     let share = teams_core::outlook_compose_link(&format!("Message from {}", m.sender), &m.text);
-    list = list.child(item(format!("menu-outlook-{id}"), "Share to Outlook", move |s: &mut UiState<A>, tx| {
-        crate::rich_text::open(s, tx, &share);
-        close(s);
-    }));
-    list = list.child(submenu_item::<A>(format!("menu-translation-{id}"), "Translation", Page::Translation));
+    list = list.child(item(
+        format!("menu-outlook-{id}"),
+        "Share to Outlook",
+        move |s: &mut UiState<A>, tx| {
+            crate::rich_text::open(s, tx, &share);
+            close(s);
+        },
+    ));
+    list = list.child(submenu_item::<A>(
+        format!("menu-translation-{id}"),
+        "Translation",
+        Page::Translation,
+    ));
     if m.can_delete {
         list = list.child(rule());
         let conversation = s.selected.clone().unwrap_or_default();
         let confirming = s.confirm_delete.as_deref() == Some(id.as_str());
         let delete_id = id.clone();
-        list = list.child(item(format!("delete-{id}"), if confirming { "Confirm delete" } else { "Delete" }, move |s: &mut UiState<A>, _| {
+        list = list.child(item(
+            format!("delete-{id}"),
             if confirming {
-                s.actions.delete_message(&conversation, &delete_id);
-                close(s);
+                "Confirm delete"
             } else {
-                s.confirm_delete = Some(delete_id.clone());
-            }
-        }));
+                "Delete"
+            },
+            move |s: &mut UiState<A>, _| {
+                if confirming {
+                    s.actions.delete_message(&conversation, &delete_id);
+                    close(s);
+                } else {
+                    s.confirm_delete = Some(delete_id.clone());
+                }
+            },
+        ));
     }
     list
 }
@@ -419,41 +769,104 @@ mod tests {
     use std::cell::RefCell;
 
     #[derive(Default)]
-    struct Fake { calls: RefCell<Vec<String>> }
+    struct Fake {
+        calls: RefCell<Vec<String>>,
+    }
 
     impl Actions for Fake {
         fn open(&self, _: &str) {}
-        fn set_post_followed(&self, c: &str, root: &str, followed: bool) { self.calls.borrow_mut().push(format!("follow {c} {root} {followed}")); }
-        fn load_reaction_people(&self, c: &str, id: &str) { self.calls.borrow_mut().push(format!("people {c} {id}")); }
-        fn save_message(&self, c: &str, id: &str, root: Option<String>) { self.calls.borrow_mut().push(format!("save {c} {id} {root:?}")); }
-        fn copy_message_link(&self, c: &str, id: &str) { self.calls.borrow_mut().push(format!("link {c} {id}")); }
-        fn send(&self, _: SendTarget, _: String, _: Vec<teams_core::FileReference>) {}
-        fn send_composed(&self, target: SendTarget, composed: crate::types::Composed, _: Vec<teams_core::FileReference>) {
-            self.calls.borrow_mut().push(format!("reply {} {} {}", target.conversation_id, composed.reply.map(|r| r.message_id).unwrap_or_default(), composed.text));
+        fn set_post_followed(&self, c: &str, root: &str, followed: bool) {
+            self.calls
+                .borrow_mut()
+                .push(format!("follow {c} {root} {followed}"));
         }
-        fn edit_message(&self, c: &str, id: &str, text: &str) { self.calls.borrow_mut().push(format!("edit {c} {id} {text}")); }
-        fn pin_message(&self, c: &str, id: &str, pin: bool) { self.calls.borrow_mut().push(format!("pin {c} {id} {pin}")); }
-        fn forward_message(&self, s: &str, t: &str, ids: &[String], comment: &str) { self.calls.borrow_mut().push(format!("forward {s} {t} {} [{comment}]", ids.join(","))); }
-        fn mark_unread_from(&self, c: &str, id: &str) { self.calls.borrow_mut().push(format!("unread {c} {id}")); }
+        fn load_reaction_people(&self, c: &str, id: &str) {
+            self.calls.borrow_mut().push(format!("people {c} {id}"));
+        }
+        fn save_message(&self, c: &str, id: &str, root: Option<String>) {
+            self.calls
+                .borrow_mut()
+                .push(format!("save {c} {id} {root:?}"));
+        }
+        fn copy_message_link(&self, c: &str, id: &str) {
+            self.calls.borrow_mut().push(format!("link {c} {id}"));
+        }
+        fn send(&self, _: SendTarget, _: String, _: Vec<teams_core::FileReference>) {}
+        fn send_composed(
+            &self,
+            target: SendTarget,
+            composed: crate::types::Composed,
+            _: Vec<teams_core::FileReference>,
+        ) {
+            self.calls.borrow_mut().push(format!(
+                "reply {} {} {}",
+                target.conversation_id,
+                composed.reply.map(|r| r.message_id).unwrap_or_default(),
+                composed.text
+            ));
+        }
+        fn edit_message(&self, c: &str, id: &str, text: &str) {
+            self.calls
+                .borrow_mut()
+                .push(format!("edit {c} {id} {text}"));
+        }
+        fn pin_message(&self, c: &str, id: &str, pin: bool) {
+            self.calls.borrow_mut().push(format!("pin {c} {id} {pin}"));
+        }
+        fn forward_message(&self, s: &str, t: &str, ids: &[String], comment: &str) {
+            self.calls
+                .borrow_mut()
+                .push(format!("forward {s} {t} {} [{comment}]", ids.join(",")));
+        }
+        fn mark_unread_from(&self, c: &str, id: &str) {
+            self.calls.borrow_mut().push(format!("unread {c} {id}"));
+        }
     }
 
     fn msg(id: &str, mine: bool, text: &str) -> MessageRow {
         MessageRow {
-            forwarded: false, importance: Default::default(),
-            sender_id: None, system: false, id: id.into(), reply_to_id: None, deleted: false, can_delete: false,
-            reactions: vec![], sender: if mine { "Me".into() } else { "Ada".into() }, when: "14:06".into(),
-            text: text.into(), mine, media: Default::default(),
+            forwarded: false,
+            importance: Default::default(),
+            sender_id: None,
+            system: false,
+            id: id.into(),
+            reply_to_id: None,
+            deleted: false,
+            can_delete: false,
+            reactions: vec![],
+            sender: if mine { "Me".into() } else { "Ada".into() },
+            when: "14:06".into(),
+            text: text.into(),
+            mine,
+            media: Default::default(),
         }
     }
 
     fn show(rows: Vec<MessageRow>) -> Runtime<UiState<Fake>> {
-        let env = Env { system_dark: false, scale: 1.0 };
-        let mut rt = Runtime::new(UiState::new(Fake::default()), crate::ui::view::<Fake>, (1000.0, 700.0), env);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(
+            UiState::new(Fake::default()),
+            crate::ui::view::<Fake>,
+            (1000.0, 700.0),
+            env,
+        );
         rt.frame(0.0);
         rt.update(move |s, _| {
             s.selected = Some("a".into());
-            s.chats = vec![ChatRow { id: "b".into(), title: "Bo".into(), preview: String::new(), unread: false, when: String::new() }];
-            s.apply(Update::Messages { conversation_id: "a".into(), rows });
+            s.chats = vec![ChatRow {
+                id: "b".into(),
+                title: "Bo".into(),
+                preview: String::new(),
+                unread: false,
+                when: String::new(),
+            }];
+            s.apply(Update::Messages {
+                conversation_id: "a".into(),
+                rows,
+            });
         });
         rt.frame(1.0 / 60.0);
         rt
@@ -473,7 +886,9 @@ mod tests {
 
     /// Opens the menu with a right-click on the message, which also offers Reply.
     fn open_context_menu(rt: &mut Runtime<UiState<Fake>>, id: &str) {
-        let (x, y) = rt.find(&format!("bubble-{id}")).unwrap_or_else(|| panic!("no bubble {id}"));
+        let (x, y) = rt
+            .find(&format!("bubble-{id}"))
+            .unwrap_or_else(|| panic!("no bubble {id}"));
         rt.secondary_down(x, y);
         rt.secondary_up(x, y);
         rt.frame(1.0 / 60.0);
@@ -482,12 +897,26 @@ mod tests {
 
     /// The keys of the menu's rows in order, as the window lays them out.
     fn menu_row_keys(rt: &Runtime<UiState<Fake>>) -> Vec<String> {
-        rt.elements().iter().filter(|e| e.role == "menuitem" && e.key.as_deref().is_some_and(|k| k.starts_with("menu-") || k.starts_with("delete-")))
-            .filter_map(|e| e.key.clone()).collect()
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                e.role == "menuitem"
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("menu-") || k.starts_with("delete-"))
+            })
+            .filter_map(|e| e.key.clone())
+            .collect()
     }
 
     fn last_call(rt: &Runtime<UiState<Fake>>) -> String {
-        rt.state.actions.calls.borrow().last().cloned().unwrap_or_default()
+        rt.state
+            .actions
+            .calls
+            .borrow()
+            .last()
+            .cloned()
+            .unwrap_or_default()
     }
 
     #[test]
@@ -498,7 +927,10 @@ mod tests {
         open_context_menu(&mut rt, "m1");
         let elements = rt.elements();
         for key in ["menu-reply-m1", "menu-copy-m1", "menu-save-m1", "delete-m1"] {
-            let e = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"));
+            let e = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no element {key}"));
             assert_eq!(e.role, "menuitem", "{key}");
             assert!(e.label.is_some(), "{key} has no accessible name");
             assert!(e.focusable, "{key} is not keyboard reachable");
@@ -518,11 +950,20 @@ mod tests {
         rt.update(|s, _| s.menu.edit_text = TextEdit::new("hello there"));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "edit-field-m1");
-        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         assert_eq!(last_call(&rt), "edit a m1 hello there");
         assert!(rt.state.menu.edit_saving);
-        rt.update(|s, _| s.apply(Update::EditFinished { conversation_id: "a".into(), message_id: "m1".into(), result: Ok(()) }));
+        rt.update(|s, _| {
+            s.apply(Update::EditFinished {
+                conversation_id: "a".into(),
+                message_id: "m1".into(),
+                result: Ok(()),
+            })
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("edit-field-m1").is_none());
     }
@@ -533,13 +974,22 @@ mod tests {
         open_menu(&mut rt, "m1");
         click(&mut rt, "menu-edit-m1");
         click(&mut rt, "edit-field-m1");
-        rt.key(KeyEvent { key: Key::Text(" there".into()), mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Text(" there".into()),
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         let edited = rt.state.menu.edit_text.text.clone();
         click(&mut rt, "edit-save-m1");
         click(&mut rt, "edit-save-m1");
         assert_eq!(rt.state.actions.calls.borrow().len(), 1);
-        rt.update(|s, _| s.apply(Update::EditFinished { conversation_id: "a".into(), message_id: "m1".into(), result: Err("offline".into()) }));
+        rt.update(|s, _| {
+            s.apply(Update::EditFinished {
+                conversation_id: "a".into(),
+                message_id: "m1".into(),
+                result: Err("offline".into()),
+            })
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("edit-error").is_some());
         assert_eq!(rt.state.menu.edit_text.text, edited);
@@ -550,8 +1000,12 @@ mod tests {
     #[test]
     fn editing_a_channel_post_uses_the_body_without_duplicating_its_subject() {
         let record = store::MessageRecord {
-            conversation_id: "a".into(), message_id: "post".into(), sender_id: Some("me".into()),
-            body_html: "<b>Body</b>".into(), subject: Some("Subject".into()), ..Default::default()
+            conversation_id: "a".into(),
+            message_id: "post".into(),
+            sender_id: Some("me".into()),
+            body_html: "<b>Body</b>".into(),
+            subject: Some("Subject".into()),
+            ..Default::default()
         };
         let rows = crate::bridge::message_rows(&[record], "me", chrono::Local::now());
         let mut rt = show(rows);
@@ -564,31 +1018,60 @@ mod tests {
     #[test]
     fn up_in_an_empty_composer_edits_the_last_own_message_and_keeps_formatting() {
         let mut formatted = msg("own", true, "hello Ada");
-        formatted.media.rich.spans = teams_core::html_to_spans("<b>hello</b> <at id=\"0\">Ada</at>");
-        let mut rt = show(vec![formatted, msg("deleted", true, "gone"), msg("other", false, "later")]);
+        formatted.media.rich.spans =
+            teams_core::html_to_spans("<b>hello</b> <at id=\"0\">Ada</at>");
+        let mut rt = show(vec![
+            formatted,
+            msg("deleted", true, "gone"),
+            msg("other", false, "later"),
+        ]);
         rt.update(|s, _| s.messages[1].deleted = true);
         click(&mut rt, "composer");
-        rt.key(KeyEvent { key: Key::Up, mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Up,
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("edit-field-own").is_some());
         assert_eq!(rt.state.menu.edit_text.text, "hello @Ada");
         click(&mut rt, "edit-field-own");
-        rt.key(KeyEvent { key: Key::End, mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
-        rt.key(KeyEvent { key: Key::Text("!".into()), mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Text("!".into()),
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.menu.edit_text.text, "hello @Ada!");
-        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         assert_eq!(last_call(&rt), "edit a own <b>hello</b> @Ada!");
-        let (html, mentions) = teams_core::apply_mentions("<b>hello</b> @Ada!", &[teams_core::MentionInput::user("ada", "Ada")]);
+        let (html, mentions) = teams_core::apply_mentions(
+            "<b>hello</b> @Ada!",
+            &[teams_core::MentionInput::user("ada", "Ada")],
+        );
         assert_eq!(html, "<b>hello</b> <at id=\"0\">Ada</at>!");
         assert_eq!(mentions.len(), 1);
-        rt.update(|s, _| s.apply(Update::EditFinished { conversation_id: "a".into(), message_id: "own".into(), result: Ok(()) }));
+        rt.update(|s, _| {
+            s.apply(Update::EditFinished {
+                conversation_id: "a".into(),
+                message_id: "own".into(),
+                result: Ok(()),
+            })
+        });
         rt.update(|s, _| s.composer = TextEdit::new("draft"));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "composer");
-        rt.key(KeyEvent { key: Key::Up, mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Up,
+            mods: Mods::default(),
+        });
         assert!(rt.state.menu.edit_id.is_none());
     }
 
@@ -598,7 +1081,10 @@ mod tests {
         open_menu(&mut rt, "m1");
         click(&mut rt, "menu-edit-m1");
         click(&mut rt, "edit-field-m1");
-        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("edit-field-m1").is_none());
         assert!(rt.state.actions.calls.borrow().is_empty());
@@ -607,7 +1093,12 @@ mod tests {
     #[test]
     fn edit_is_offered_on_own_messages_only_and_edited_ones_are_marked() {
         let mut rt = show(vec![msg("m1", false, "hi"), msg("m2", true, "yo")]);
-        rt.update(|s, _| s.apply(Update::Edited { conversation_id: "a".into(), ids: vec!["m2".into()] }));
+        rt.update(|s, _| {
+            s.apply(Update::Edited {
+                conversation_id: "a".into(),
+                ids: vec!["m2".into()],
+            })
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("edited-m2").is_some());
         assert!(rt.find("edited-m1").is_none());
@@ -635,10 +1126,23 @@ mod tests {
         click(&mut rt, "send");
         assert_eq!(last_call(&rt), "reply a m1 my answer");
         assert!(rt.find("reply-reference").is_none());
-        rt.update(|s, _| s.apply(Update::SendFailed {
-            target: SendTarget { conversation_id: "a".into(), thread_root_id: None, channel: false },
-            text: "my answer".into(), reply: Some(crate::types::ReplyReference { message_id: "m1".into(), sender: "Ada".into(), text: "hi there".into() }), files: vec![], error: "offline".into(),
-        }));
+        rt.update(|s, _| {
+            s.apply(Update::SendFailed {
+                target: SendTarget {
+                    conversation_id: "a".into(),
+                    thread_root_id: None,
+                    channel: false,
+                },
+                text: "my answer".into(),
+                reply: Some(crate::types::ReplyReference {
+                    message_id: "m1".into(),
+                    sender: "Ada".into(),
+                    text: "hi there".into(),
+                }),
+                files: vec![],
+                error: "offline".into(),
+            })
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("reply-reference").is_some());
         assert_eq!(rt.state.composer.text, "my answer");
@@ -655,11 +1159,28 @@ mod tests {
     #[test]
     fn channel_posts_toggle_following_and_reaction_people_open_a_dialog() {
         let mut message = msg("post", false, "hello");
-        message.reactions = vec![teams_core::ReactionSummary { emoji: "👍".into(), count: 1, mine: false }];
+        message.reactions = vec![teams_core::ReactionSummary {
+            emoji: "👍".into(),
+            count: 1,
+            mine: false,
+        }];
         let mut rt = show(vec![message]);
         rt.update(|s, _| {
-            s.teams = vec![crate::types::TeamRow { id: "team".into(), name: "Team".into(), channels: vec![crate::types::ChannelRow { id: "a".into(), name: "General".into(), hidden: false, unread: false }] }];
-            s.apply(Update::PostFollowed { conversation: "a".into(), root: "post".into(), followed: true });
+            s.teams = vec![crate::types::TeamRow {
+                id: "team".into(),
+                name: "Team".into(),
+                channels: vec![crate::types::ChannelRow {
+                    id: "a".into(),
+                    name: "General".into(),
+                    hidden: false,
+                    unread: false,
+                }],
+            }];
+            s.apply(Update::PostFollowed {
+                conversation: "a".into(),
+                root: "post".into(),
+                followed: true,
+            });
         });
         rt.frame(1.0);
         open_menu(&mut rt, "post");
@@ -692,14 +1213,25 @@ mod tests {
         open_menu(&mut rt, "m1");
         click(&mut rt, "menu-pin-m1");
         assert_eq!(last_call(&rt), "pin a m1 true");
-        rt.update(|s, _| s.pinned = vec![crate::types::PinnedRow { message_id: "m1".into(), conversation_id: "a".into(), sender: "Ada".into(), text: "hi".into() }]);
+        rt.update(|s, _| {
+            s.pinned = vec![crate::types::PinnedRow {
+                message_id: "m1".into(),
+                conversation_id: "a".into(),
+                sender: "Ada".into(),
+                text: "hi".into(),
+            }]
+        });
         open_menu(&mut rt, "m1");
         click(&mut rt, "menu-pin-m1");
         assert_eq!(last_call(&rt), "pin a m1 false");
         rt.update(|s, _| s.pinned[0].message_id = "another-message".into());
         open_menu(&mut rt, "m1");
         click(&mut rt, "menu-pin-m1");
-        assert_eq!(last_call(&rt), "pin a m1 true", "identical text does not identify a pin");
+        assert_eq!(
+            last_call(&rt),
+            "pin a m1 true",
+            "identical text does not identify a pin"
+        );
     }
 
     #[test]
@@ -712,7 +1244,13 @@ mod tests {
         assert!(rt.state.actions.calls.borrow().is_empty());
         click(&mut rt, "forward-send");
         assert_eq!(last_call(&rt), "forward a b m1 []");
-        rt.update(|s, _| s.apply(Update::Forwarded { conversation_id: "a".into(), message_id: "m1".into(), result: Ok(()) }));
+        rt.update(|s, _| {
+            s.apply(Update::Forwarded {
+                conversation_id: "a".into(),
+                message_id: "m1".into(),
+                result: Ok(()),
+            })
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("forward-dialog").is_none());
         assert!(rt.find("menu-m1").is_none());
@@ -731,7 +1269,13 @@ mod tests {
         click(&mut rt, "forward-to-b");
         click(&mut rt, "forward-send");
         assert_eq!(last_call(&rt), "forward a b m1,m2 []");
-        rt.update(|s, _| s.apply(Update::Forwarded { conversation_id: "a".into(), message_id: "m1".into(), result: Ok(()) }));
+        rt.update(|s, _| {
+            s.apply(Update::Forwarded {
+                conversation_id: "a".into(),
+                message_id: "m1".into(),
+                result: Ok(()),
+            })
+        });
         assert!(rt.state.menu.selected.is_empty());
     }
 
@@ -739,8 +1283,23 @@ mod tests {
     fn forward_search_reaches_later_chats_and_channels_and_keeps_comment_on_failure() {
         let mut rt = show(vec![msg("m1", false, "hi")]);
         rt.update(|s, _| {
-            s.chats.extend((0..12).map(|i| ChatRow { id: format!("chat-{i}"), title: format!("Chat {i}"), preview: String::new(), unread: false, when: String::new() }));
-            s.teams = vec![crate::types::TeamRow { id: "team".into(), name: "Team".into(), channels: vec![crate::types::ChannelRow { id: "channel".into(), name: "General".into(), unread: false, hidden: false }] }];
+            s.chats.extend((0..12).map(|i| ChatRow {
+                id: format!("chat-{i}"),
+                title: format!("Chat {i}"),
+                preview: String::new(),
+                unread: false,
+                when: String::new(),
+            }));
+            s.teams = vec![crate::types::TeamRow {
+                id: "team".into(),
+                name: "Team".into(),
+                channels: vec![crate::types::ChannelRow {
+                    id: "channel".into(),
+                    name: "General".into(),
+                    unread: false,
+                    hidden: false,
+                }],
+            }];
         });
         open_menu(&mut rt, "m1");
         click(&mut rt, "menu-forward-m1");
@@ -748,7 +1307,10 @@ mod tests {
         click(&mut rt, "forward-send");
         assert!(rt.state.actions.calls.borrow().is_empty());
         click(&mut rt, "forward-search");
-        rt.key(KeyEvent { key: Key::Text("Chat 11".into()), mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Text("Chat 11".into()),
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("forward-to-chat-11").is_some());
         assert!(rt.find("forward-to-b").is_none());
@@ -756,12 +1318,24 @@ mod tests {
         rt.frame(1.0 / 60.0);
         click(&mut rt, "forward-to-channel");
         click(&mut rt, "forward-comment");
-        rt.key(KeyEvent { key: Key::Text("  Please review  ".into()), mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Text("  Please review  ".into()),
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         click(&mut rt, "forward-send");
         click(&mut rt, "forward-send");
-        assert_eq!(*rt.state.actions.calls.borrow(), ["forward a channel m1 [Please review]"]);
-        rt.update(|s, _| s.apply(Update::Forwarded { conversation_id: "a".into(), message_id: "m1".into(), result: Err("offline".into()) }));
+        assert_eq!(
+            *rt.state.actions.calls.borrow(),
+            ["forward a channel m1 [Please review]"]
+        );
+        rt.update(|s, _| {
+            s.apply(Update::Forwarded {
+                conversation_id: "a".into(),
+                message_id: "m1".into(),
+                result: Err("offline".into()),
+            })
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("forward-error").is_some());
         assert_eq!(rt.state.menu.forward_comment.text.trim(), "Please review");
@@ -772,7 +1346,9 @@ mod tests {
     }
 
     fn presented(rt: &Runtime<UiState<Fake>>, key: &str) -> [f32; 4] {
-        rt.presented(key).unwrap_or_else(|| panic!("no element {key}")).0
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("no element {key}"))
+            .0
     }
 
     #[test]
@@ -783,16 +1359,28 @@ mod tests {
         rt.secondary_up(x, y);
         rt.frame(1.0 / 60.0);
         let menu = presented(&rt, "message-menu");
-        assert!((menu[0] - x).abs() < 1.0 && menu[1] >= y && menu[1] - y < 8.0, "menu at {menu:?} for a click at ({x}, {y})");
+        assert!(
+            (menu[0] - x).abs() < 1.0 && menu[1] >= y && menu[1] - y < 8.0,
+            "menu at {menu:?} for a click at ({x}, {y})"
+        );
         let bar = presented(&rt, "menu-react-m1");
-        assert!(bar[1] < presented(&rt, "menu-m1")[1], "quick reactions head the list");
+        assert!(
+            bar[1] < presented(&rt, "menu-m1")[1],
+            "quick reactions head the list"
+        );
 
         // Near the bottom right corner it goes above and left of the pointer, reactions still on top.
         rt.update(|s, _| crate::message_menu::open_at(s, "m1", 990.0, 690.0));
         rt.frame(1.0 / 60.0);
         let menu = presented(&rt, "message-menu");
-        assert!(menu[1] + menu[3] <= 690.0 && menu[0] + menu[2] <= 1000.0, "flipped into the window: {menu:?}");
-        assert!(presented(&rt, "menu-react-m1")[1] < presented(&rt, "menu-m1")[1], "not upside down");
+        assert!(
+            menu[1] + menu[3] <= 690.0 && menu[0] + menu[2] <= 1000.0,
+            "flipped into the window: {menu:?}"
+        );
+        assert!(
+            presented(&rt, "menu-react-m1")[1] < presented(&rt, "menu-m1")[1],
+            "not upside down"
+        );
 
         click(&mut rt, "menu-forward-m1");
         click(&mut rt, "menu-forward-this-m1");
@@ -830,8 +1418,14 @@ mod tests {
         let mut rt = show(vec![msg("m1", false, "hi")]);
         open_menu(&mut rt, "m1");
         let elements = rt.elements();
-        let root = elements.iter().position(|e| e.key.as_deref() == Some("menu-m1")).expect("menu");
-        let last = elements.iter().rfind(|e| e.parent == Some(root)).expect("rows");
+        let root = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("menu-m1"))
+            .expect("menu");
+        let last = elements
+            .iter()
+            .rfind(|e| e.parent == Some(root))
+            .expect("rows");
         assert_eq!(last.role, "menuitem", "no rule after the last row");
     }
 
@@ -839,10 +1433,20 @@ mod tests {
     fn chat_message_menu_follows_gpui_order() {
         let mut rt = show(vec![msg("m1", false, "hi")]);
         open_context_menu(&mut rt, "m1");
-        assert_eq!(menu_row_keys(&rt), [
-            "menu-reply-m1", "menu-forward-m1", "menu-link-m1", "menu-copy-m1", "menu-save-m1", "menu-pin-m1",
-            "menu-unread-m1", "menu-outlook-m1", "menu-translation-m1",
-        ]);
+        assert_eq!(
+            menu_row_keys(&rt),
+            [
+                "menu-reply-m1",
+                "menu-forward-m1",
+                "menu-link-m1",
+                "menu-copy-m1",
+                "menu-save-m1",
+                "menu-pin-m1",
+                "menu-unread-m1",
+                "menu-outlook-m1",
+                "menu-translation-m1",
+            ]
+        );
     }
 
     #[test]
@@ -851,10 +1455,21 @@ mod tests {
         message.can_delete = true;
         let mut rt = show(vec![message]);
         open_context_menu(&mut rt, "m1");
-        assert_eq!(menu_row_keys(&rt), [
-            "menu-reply-m1", "menu-forward-m1", "menu-link-m1", "menu-copy-m1", "menu-save-m1", "menu-pin-m1",
-            "menu-edit-m1", "menu-outlook-m1", "menu-translation-m1", "delete-m1",
-        ]);
+        assert_eq!(
+            menu_row_keys(&rt),
+            [
+                "menu-reply-m1",
+                "menu-forward-m1",
+                "menu-link-m1",
+                "menu-copy-m1",
+                "menu-save-m1",
+                "menu-pin-m1",
+                "menu-edit-m1",
+                "menu-outlook-m1",
+                "menu-translation-m1",
+                "delete-m1",
+            ]
+        );
         assert!(rt.find("menu-unread-m1").is_none());
     }
 
@@ -862,9 +1477,19 @@ mod tests {
     fn the_more_menu_leaves_reply_to_the_hover_bar_but_chat_forward_opens_a_submenu() {
         let mut rt = show(vec![msg("m1", false, "hi")]);
         open_menu(&mut rt, "m1");
-        assert!(rt.find("menu-reply-m1").is_none(), "the hover bar has Reply");
+        assert!(
+            rt.find("menu-reply-m1").is_none(),
+            "the hover bar has Reply"
+        );
         click(&mut rt, "menu-forward-m1");
-        assert_eq!(menu_row_keys(&rt), ["menu-back-m1", "menu-forward-this-m1", "menu-forward-multiple-m1"]);
+        assert_eq!(
+            menu_row_keys(&rt),
+            [
+                "menu-back-m1",
+                "menu-forward-this-m1",
+                "menu-forward-multiple-m1"
+            ]
+        );
     }
 
     #[test]
@@ -873,7 +1498,16 @@ mod tests {
         reply.reply_to_id = Some("post".into());
         let mut rt = show(vec![msg("post", false, "root"), reply]);
         rt.update(|s, _| {
-            s.teams = vec![crate::types::TeamRow { id: "team".into(), name: "Team".into(), channels: vec![crate::types::ChannelRow { id: "a".into(), name: "General".into(), hidden: false, unread: false }] }];
+            s.teams = vec![crate::types::TeamRow {
+                id: "team".into(),
+                name: "Team".into(),
+                channels: vec![crate::types::ChannelRow {
+                    id: "a".into(),
+                    name: "General".into(),
+                    hidden: false,
+                    unread: false,
+                }],
+            }];
         });
         rt.frame(1.0 / 60.0);
         let (x, y) = rt.find("post-reply-reply").expect("channel reply");
@@ -884,7 +1518,10 @@ mod tests {
         assert!(keys.contains(&"menu-reply-reply".to_owned()), "{keys:?}");
         assert!(rt.find("menu-pin-reply").is_none());
         assert!(rt.find("menu-unread-reply").is_none());
-        assert!(rt.find("menu-forward-reply").is_some(), "a channel forward is a plain item");
+        assert!(
+            rt.find("menu-forward-reply").is_some(),
+            "a channel forward is a plain item"
+        );
     }
 
     #[test]

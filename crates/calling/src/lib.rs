@@ -24,6 +24,8 @@ pub mod end;
 pub mod engine;
 pub mod error;
 pub mod framing;
+#[cfg(target_os = "linux")]
+pub mod gpu_effects;
 pub mod health;
 pub mod hold;
 pub mod host_load;
@@ -49,6 +51,7 @@ pub mod meeting_options;
 pub mod mic_chain;
 pub mod mic_effects;
 pub mod mic_processing;
+mod mic_warm;
 pub mod mixer;
 pub mod mute;
 pub mod noise_stage;
@@ -74,12 +77,15 @@ pub mod state;
 pub mod timeline;
 pub mod transfer;
 pub mod trouter_events;
+#[cfg(target_os = "linux")]
+pub mod vaapi_probe;
 pub mod video_frame;
 pub mod video_layout;
 pub mod video_pattern;
 pub mod video_quality;
 pub mod video_receive;
 pub mod video_send;
+pub mod voice_bands;
 pub mod voice_high_pass;
 pub mod wav_dump;
 pub mod whiteboard;
@@ -91,7 +97,9 @@ pub use breakout::BreakoutMove;
 pub use call::{AcceptMode, CallOptions, CallReport, CallSpec, run_test_call};
 pub use camera::{CameraCaptureStats, CameraDevice, camera_entries, camera_entries_for};
 pub use captions::{CaptionEntry, CaptionState, SPOKEN_LANGUAGES};
-pub use control::{CallCommand, CallControl, CallHandle, CallUpdate, Progress, call_channel};
+pub use control::{
+    CallCommand, CallControl, CallHandle, CallUpdate, MicStatus, Progress, call_channel,
+};
 pub use devices::{AudioDevice, DeviceChoice, DeviceEntry, DeviceLists};
 pub use diagnostics::{CallDiagnostics, SdpLine, SdpSummary, StatsSample};
 pub use effects::CameraEffects;
@@ -105,7 +113,7 @@ pub use health::{
 pub use hold::HoldState;
 pub use level::SpeakingDetector;
 pub use meeting_options::{MeetingOptions, OptionWrite};
-pub use mic_processing::{ApmConfig, MicSettings, NoiseSuppression};
+pub use mic_processing::{ApmConfig, DeviceTrackOptions, MicSettings, NoiseMode};
 pub use mute::MuteCommand;
 pub use organizer::{MeetingCapability, Modality, RecorderOption, modality_allowed};
 pub use push::Caller;

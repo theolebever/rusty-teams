@@ -12,7 +12,6 @@ gpui = ["dep:gpui-kit"]
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 
 [dependencies]
 app-backend.workspace = true
@@ -30,6 +29,7 @@ serde.workspace = true
 serde_json.workspace = true
 session.workspace = true
 store.workspace = true
+tempfile.workspace = true
 teams-core.workspace = true
 tokio.workspace = true
 url.workspace = true
@@ -48,6 +48,9 @@ rodio = { version = "0.22", default-features = false, features = ["playback", "m
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Rune enables Fontconfig dlopen; font-kit must use the same mode in the workspace.

@@ -73,7 +73,9 @@ impl ActivityModel {
             return;
         }
         self.seen_locally_ms = Utc::now().timestamp_millis();
-        let _ = state.store.set_meta(SEEN_KEY, &self.seen_locally_ms.to_string());
+        let _ = state
+            .store
+            .set_meta(SEEN_KEY, &self.seen_locally_ms.to_string());
         self.rebuild();
     }
 

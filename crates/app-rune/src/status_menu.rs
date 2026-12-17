@@ -4,11 +4,11 @@
 //! `Update::OwnStatus`.
 
 use app_backend::schemes::active_palette;
-use state::notify::pause::menu_label as pause_menu_label;
-use state::data::presence_kind_of;
-use state::own_status::{state_summary, work_location_label};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Utc};
 use rune::*;
+use state::data::presence_kind_of;
+use state::notify::pause::menu_label as pause_menu_label;
+use state::own_status::{state_summary, work_location_label};
 use teams_core::{ForcedAvailability, ForcedKind, PresenceStatus, StatusNote, WorkLocationKind};
 
 use crate::avatar::{Presence, person, rgb};
@@ -27,8 +27,20 @@ const CHOICES: [ForcedKind; 6] = [
     ForcedKind::Away,
     ForcedKind::Offline,
 ];
-const STATUS_SPANS: [Span; 5] = [Span::HalfHour, Span::Hour, Span::TwoHours, Span::Today, Span::Week];
-const NOTE_SPANS: [Span; 5] = [Span::Never, Span::Hour, Span::FourHours, Span::Today, Span::Week];
+const STATUS_SPANS: [Span; 5] = [
+    Span::HalfHour,
+    Span::Hour,
+    Span::TwoHours,
+    Span::Today,
+    Span::Week,
+];
+const NOTE_SPANS: [Span; 5] = [
+    Span::Never,
+    Span::Hour,
+    Span::FourHours,
+    Span::Today,
+    Span::Week,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Span {
@@ -72,8 +84,14 @@ impl Span {
 fn end_of_day<Z: TimeZone>(now: &DateTime<Z>, days_ahead: i64) -> Option<DateTime<Utc>> {
     let last = NaiveTime::from_hms_milli_opt(23, 59, 59, 999).unwrap_or(NaiveTime::MIN);
     let date = now.date_naive() + Duration::days(days_ahead);
-    let local = now.timezone().from_local_datetime(&date.and_time(last)).latest();
-    Some(local.map_or_else(|| (now.clone() + Duration::days(days_ahead + 1)).with_timezone(&Utc), |moment| moment.with_timezone(&Utc)))
+    let local = now
+        .timezone()
+        .from_local_datetime(&date.and_time(last))
+        .latest();
+    Some(local.map_or_else(
+        || (now.clone() + Duration::days(days_ahead + 1)).with_timezone(&Utc),
+        |moment| moment.with_timezone(&Utc),
+    ))
 }
 
 /// A page below the account menu's top level. `Duration` sits under `Status`.
@@ -162,7 +180,10 @@ fn own_presence(status: &PresenceStatus) -> Option<Presence> {
 
 /// The forced kind a duration applies to: any forced state but Available.
 fn duration_target(status: &PresenceStatus) -> Option<ForcedKind> {
-    status.forced.map(|forced| forced.kind).filter(|kind| *kind != ForcedKind::Available)
+    status
+        .forced
+        .map(|forced| forced.kind)
+        .filter(|kind| *kind != ForcedKind::Available)
 }
 
 pub(crate) fn set_forced<A: Actions>(s: &mut UiState<A>, forced: Option<ForcedAvailability>) {
@@ -200,7 +221,9 @@ fn save_note<A: Actions>(s: &mut UiState<A>) {
 
 /// The title-bar button: the user's photo with their presence dot.
 pub fn account_button<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let (name, id) = s.own.me.as_ref().map_or(("You", None), |me| (me.name.as_str(), Some(me.user_id.as_str())));
+    let (name, id) = s.own.me.as_ref().map_or(("You", None), |me| {
+        (me.name.as_str(), Some(me.user_id.as_str()))
+    });
     row()
         .key("title-account")
         .no_window_drag()
@@ -228,7 +251,13 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Vec<El> {
     layers
 }
 
-fn item<A: Actions + 'static>(key: &str, glyph: Option<(&str, Color)>, label: &str, checked: bool, press: impl Fn(&mut UiState<A>) + 'static) -> El {
+fn item<A: Actions + 'static>(
+    key: &str,
+    glyph: Option<(&str, Color)>,
+    label: &str,
+    checked: bool,
+    press: impl Fn(&mut UiState<A>) + 'static,
+) -> El {
     // The shared row owns the geometry, role, hover and checked state. Its glyph slot uses the
     // row ink, so a coloured presence dot is overlaid in the same 14 pt slot instead.
     let mut row = crate::controls::menu_item::<A>(key, label, None, checked, press).pl(34.0);
@@ -256,14 +285,41 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
     let palette = active_palette();
     let muted = rgb(palette.text_muted);
     let mut header = col().grow(1.0).min_w(0.0);
-    let (name, id, email) = s.own.me.as_ref().map_or(("", None, ""), |me| (me.name.as_str(), Some(me.user_id.as_str()), me.email.as_str()));
+    let (name, id, email) = s.own.me.as_ref().map_or(("", None, ""), |me| {
+        (
+            me.name.as_str(),
+            Some(me.user_id.as_str()),
+            me.email.as_str(),
+        )
+    });
     header = header
-        .child(text(name.to_owned()).font(ts(14.0, 600.0)).color(rgb(palette.foreground)).truncate())
-        .child(text(email.to_owned()).font(ts(12.0, 400.0)).color(muted).truncate())
-        .child(crate::controls::button::<A>("status-menu-view-account", "View account", crate::controls::Variant::Menu, crate::controls::Size::Sm,
-            |s: &mut UiState<A>, tx: &mut Tx| crate::rich_text::open(s, tx, VIEW_ACCOUNT_URL)));
+        .child(
+            text(name.to_owned())
+                .font(ts(14.0, 600.0))
+                .color(rgb(palette.foreground))
+                .truncate(),
+        )
+        .child(
+            text(email.to_owned())
+                .font(ts(12.0, 400.0))
+                .color(muted)
+                .truncate(),
+        )
+        .child(crate::controls::button::<A>(
+            "status-menu-view-account",
+            "View account",
+            crate::controls::Variant::Menu,
+            crate::controls::Size::Sm,
+            |s: &mut UiState<A>, tx: &mut Tx| crate::rich_text::open(s, tx, VIEW_ACCOUNT_URL),
+        ));
     if let Some(note) = &s.own.status.note {
-        header = header.child(text(note.text.clone()).key("status-current-note").font(ts(12.0, 400.0)).color(rgb(palette.text_soft)).truncate());
+        header = header.child(
+            text(note.text.clone())
+                .key("status-current-note")
+                .font(ts(12.0, 400.0))
+                .color(rgb(palette.text_soft))
+                .truncate(),
+        );
     }
     let presence = own_presence(&s.own.status);
     let mut menu = col()
@@ -276,26 +332,80 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
         .border(1.0, rgb(palette.border))
         .anchored("title-account", Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut UiState<A>| s.own.menu = false)
-        .child(row().w_full().padding(6.0).gap(10.0).center_y().child(person(s, name, id, 40.0, presence)).child(header))
+        .child(
+            row()
+                .w_full()
+                .padding(6.0)
+                .gap(10.0)
+                .center_y()
+                .child(person(s, name, id, 40.0, presence))
+                .child(header),
+        )
         .child(el().w_full().h(1.0).fill(rgb(palette.border)))
-        .child(item("status-current", presence.map(status_glyph), &status_row_label(&s.own.status), false, |s: &mut UiState<A>| s.own.submenu = Some(Page::Status)));
+        .child(item(
+            "status-current",
+            presence.map(status_glyph),
+            &status_row_label(&s.own.status),
+            false,
+            |s: &mut UiState<A>| s.own.submenu = Some(Page::Status),
+        ));
     let paused = app_backend::notify::pause::is_paused(s.own.paused_until, Utc::now());
-    let pause_glyph = if paused { "notifications_off" } else { "notifications" };
-    menu = menu.child(item("status-pause", Some((pause_glyph, muted)), &pause_menu_label(s.own.paused_until, Local::now()), false, |s: &mut UiState<A>| s.own.submenu = Some(Page::Pause)));
+    let pause_glyph = if paused {
+        "notifications_off"
+    } else {
+        "notifications"
+    };
+    menu = menu.child(item(
+        "status-pause",
+        Some((pause_glyph, muted)),
+        &pause_menu_label(s.own.paused_until, Local::now(), false),
+        false,
+        |s: &mut UiState<A>| s.own.submenu = Some(Page::Pause),
+    ));
     if !s.read_only {
-        menu = menu.child(item("status-work-location", Some(("location_on", muted)), work_location_label(s.own.status.work_location), false, |s: &mut UiState<A>| s.own.submenu = Some(Page::Location)));
+        menu = menu.child(item(
+            "status-work-location",
+            Some(("location_on", muted)),
+            &work_location_label(s.own.status.work_location),
+            false,
+            |s: &mut UiState<A>| s.own.submenu = Some(Page::Location),
+        ));
     }
-    menu.child(item("status-message", Some(("edit", muted)), "Set status message", false, |s: &mut UiState<A>| {
-            s.own.note = TextEdit::new(s.own.status.note.as_ref().map(|note| note.text.clone()).unwrap_or_default());
-            s.own.show_when_messaged = s.own.status.note.as_ref().is_some_and(|note| note.show_when_messaged);
+    menu.child(item(
+        "status-message",
+        Some(("edit", muted)),
+        "Set status message",
+        false,
+        |s: &mut UiState<A>| {
+            s.own.note = TextEdit::new(
+                s.own
+                    .status
+                    .note
+                    .as_ref()
+                    .map(|note| note.text.clone())
+                    .unwrap_or_default(),
+            );
+            s.own.show_when_messaged = s
+                .own
+                .status
+                .note
+                .as_ref()
+                .is_some_and(|note| note.show_when_messaged);
             s.own.menu = false;
             s.own.dialog = true;
-        }))
-        .child(el().w_full().h(1.0).fill(rgb(palette.border)))
-        .child(item("status-switch-account", None, "Switch account", false, |s: &mut UiState<A>| {
+        },
+    ))
+    .child(el().w_full().h(1.0).fill(rgb(palette.border)))
+    .child(item(
+        "status-switch-account",
+        None,
+        "Switch account",
+        false,
+        |s: &mut UiState<A>| {
             s.own.menu = false;
             crate::account_picker::open_picker(s, false);
-        }))
+        },
+    ))
 }
 
 /// A second-level page: pause, work location, or the status states with Duration and Reset.
@@ -304,68 +414,166 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
     let palette = active_palette();
     let muted = rgb(palette.text_muted);
     let back = (page == Page::Duration).then_some(Page::Status);
-    let mut menu = col().key("status-menu").w(MENU_WIDTH).padding(6.0).gap(2.0).radius(8.0)
-        .fill(rgb(palette.popup)).border(1.0, rgb(palette.border)).anchored("title-account", Side::Bottom, Align::End, 4.0)
-        .modal(true, |s: &mut UiState<A>| { s.own.menu = false; s.own.submenu = None; })
-        .child(item("status-back", Some(("keyboard_arrow_left", muted)), "Back", false, move |s: &mut UiState<A>| s.own.submenu = back));
+    let mut menu = col()
+        .key("status-menu")
+        .w(MENU_WIDTH)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(rgb(palette.popup))
+        .border(1.0, rgb(palette.border))
+        .anchored("title-account", Side::Bottom, Align::End, 4.0)
+        .modal(true, |s: &mut UiState<A>| {
+            s.own.menu = false;
+            s.own.submenu = None;
+        })
+        .child(item(
+            "status-back",
+            Some(("keyboard_arrow_left", muted)),
+            "Back",
+            false,
+            move |s: &mut UiState<A>| s.own.submenu = back,
+        ));
     match page {
         Page::Pause => {
             for (index, span) in STATUS_SPANS.into_iter().enumerate() {
-                menu = menu.child(item(&format!("pause-for-{index}"), None, span.label(), false, move |s: &mut UiState<A>| {
-                    s.actions.set_notification_pause(span.expires_at(Local::now()));
-                    s.own.menu = false; s.own.submenu = None;
-                }));
+                menu = menu.child(item(
+                    &format!("pause-for-{index}"),
+                    None,
+                    span.label(),
+                    false,
+                    move |s: &mut UiState<A>| {
+                        s.actions
+                            .set_notification_pause(span.expires_at(Local::now()));
+                        s.own.menu = false;
+                        s.own.submenu = None;
+                    },
+                ));
             }
             if app_backend::notify::pause::is_paused(s.own.paused_until, Utc::now()) {
-                menu = menu.child(el().w_full().h(1.0).fill(rgb(palette.border)))
-                    .child(item("pause-resume", None, "Resume notifications", false, |s: &mut UiState<A>| {
-                        s.actions.set_notification_pause(None); s.own.menu = false; s.own.submenu = None;
-                    }));
+                menu = menu
+                    .child(el().w_full().h(1.0).fill(rgb(palette.border)))
+                    .child(item(
+                        "pause-resume",
+                        None,
+                        "Resume notifications",
+                        false,
+                        |s: &mut UiState<A>| {
+                            s.actions.set_notification_pause(None);
+                            s.own.menu = false;
+                            s.own.submenu = None;
+                        },
+                    ));
             }
         }
         Page::Location => {
-            menu = menu.child(text("Set work location for today").font(ts(11.0, 600.0)).color(muted).px(8.0).pt(6.0));
-            for (key, label, kind) in [("office", "Office", WorkLocationKind::Office), ("remote", "Remote", WorkLocationKind::Remote)] {
-                menu = menu.child(item(&format!("work-location-{key}"), None, label, s.own.status.work_location.map(|location| location.kind) == Some(kind), move |s: &mut UiState<A>| {
-                    let location = Span::Today.expires_at(Local::now()).map(|until| (kind, until));
-                    s.actions.set_work_location(location); s.own.menu = false; s.own.submenu = None;
-                }));
+            menu = menu.child(
+                text("Set work location for today")
+                    .font(ts(11.0, 600.0))
+                    .color(muted)
+                    .px(8.0)
+                    .pt(6.0),
+            );
+            for (key, label, kind) in [
+                ("office", "Office", WorkLocationKind::Office),
+                ("remote", "Remote", WorkLocationKind::Remote),
+            ] {
+                menu = menu.child(item(
+                    &format!("work-location-{key}"),
+                    None,
+                    label,
+                    s.own.status.work_location.map(|location| location.kind) == Some(kind),
+                    move |s: &mut UiState<A>| {
+                        let location = Span::Today
+                            .expires_at(Local::now())
+                            .map(|until| (kind, until));
+                        s.actions.set_work_location(location);
+                        s.own.menu = false;
+                        s.own.submenu = None;
+                    },
+                ));
             }
             if s.own.status.work_location.is_some() {
-                menu = menu.child(el().w_full().h(1.0).fill(rgb(palette.border)))
-                    .child(item("work-location-clear", None, "Clear work location", false, |s: &mut UiState<A>| {
-                        s.actions.set_work_location(None); s.own.menu = false; s.own.submenu = None;
-                    }));
+                menu = menu
+                    .child(el().w_full().h(1.0).fill(rgb(palette.border)))
+                    .child(item(
+                        "work-location-clear",
+                        None,
+                        "Clear work location",
+                        false,
+                        |s: &mut UiState<A>| {
+                            s.actions.set_work_location(None);
+                            s.own.menu = false;
+                            s.own.submenu = None;
+                        },
+                    ));
             }
         }
         Page::Status => {
             let current = s.own.status.forced.map(|forced| forced.kind);
             for kind in CHOICES {
                 let (glyph, color) = status_glyph(presence_of_kind(kind));
-                menu = menu.child(item(&format!("status-{}", kind.code()), Some((glyph, color)), label(kind), current == Some(kind), move |s: &mut UiState<A>| {
-                    set_forced(s, Some(ForcedAvailability { kind, expires_at: None }));
-                }));
+                menu = menu.child(item(
+                    &format!("status-{}", kind.code()),
+                    Some((glyph, color)),
+                    label(kind),
+                    current == Some(kind),
+                    move |s: &mut UiState<A>| {
+                        set_forced(
+                            s,
+                            Some(ForcedAvailability {
+                                kind,
+                                expires_at: None,
+                            }),
+                        );
+                    },
+                ));
             }
             // Duration only applies to a forced state, so it is shown disabled without one, as GPUI does.
             let target = duration_target(&s.own.status);
-            let mut duration = item("status-duration", None, "Duration", false, move |s: &mut UiState<A>| {
-                if target.is_some() {
-                    s.own.submenu = Some(Page::Duration);
-                }
-            });
+            let mut duration = item(
+                "status-duration",
+                None,
+                "Duration",
+                false,
+                move |s: &mut UiState<A>| {
+                    if target.is_some() {
+                        s.own.submenu = Some(Page::Duration);
+                    }
+                },
+            );
             if target.is_none() {
                 duration = duration.opacity(0.4).disabled(true);
             }
-            menu = menu.child(el().w_full().h(1.0).fill(rgb(palette.border)))
+            menu = menu
+                .child(el().w_full().h(1.0).fill(rgb(palette.border)))
                 .child(duration)
-                .child(item("status-reset", Some(("close", muted)), "Reset status", false, |s: &mut UiState<A>| set_forced(s, None)));
+                .child(item(
+                    "status-reset",
+                    Some(("close", muted)),
+                    "Reset status",
+                    false,
+                    |s: &mut UiState<A>| set_forced(s, None),
+                ));
         }
         Page::Duration => {
             if let Some(kind) = duration_target(&s.own.status) {
                 for (index, span) in STATUS_SPANS.into_iter().enumerate() {
-                    menu = menu.child(item(&format!("status-for-{index}"), None, span.label(), false, move |s: &mut UiState<A>| {
-                        set_forced(s, Some(ForcedAvailability { kind, expires_at: span.expires_at(Local::now()) }));
-                    }));
+                    menu = menu.child(item(
+                        &format!("status-for-{index}"),
+                        None,
+                        span.label(),
+                        false,
+                        move |s: &mut UiState<A>| {
+                            set_forced(
+                                s,
+                                Some(ForcedAvailability {
+                                    kind,
+                                    expires_at: span.expires_at(Local::now()),
+                                }),
+                            );
+                        },
+                    ));
                 }
             }
         }
@@ -377,7 +585,12 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
     let palette = active_palette();
     let mut spans = row().gap(6.0);
     for (index, span) in NOTE_SPANS.into_iter().enumerate() {
-        spans = spans.child(crate::controls::chip::<A>(&format!("note-span-{index}"), span.label(), s.own.note_span == span, move |s: &mut UiState<A>| s.own.note_span = span));
+        spans = spans.child(crate::controls::chip::<A>(
+            &format!("note-span-{index}"),
+            span.label(),
+            s.own.note_span == span,
+            move |s: &mut UiState<A>| s.own.note_span = span,
+        ));
     }
     let when = s.own.show_when_messaged;
     let sheet = col()
@@ -390,28 +603,60 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
         .role("dialog")
         .label("Status message")
         .modal(true, |s: &mut UiState<A>| s.own.dialog = false)
-        .child(text("Status message").font(ts(16.0, 600.0)).color(rgb(palette.foreground)))
-        .child(text_input(&s.own.note, ts(14.0, 400.0))
-            .key("status-note")
-            .label("Status message")
-            .placeholder("What's your status?", rgb(palette.text_muted))
-            .color(rgb(palette.foreground))
-            .w_full()
-            .padding(8.0)
-            .radius(6.0)
-            .fill(rgb(palette.surface))
-            .on_edit(|s: &mut UiState<A>| &mut s.own.note))
-        .child(text("Clear status message after").font(ts(12.0, 400.0)).color(rgb(palette.text_muted)))
+        .child(
+            text("Status message")
+                .font(ts(16.0, 600.0))
+                .color(rgb(palette.foreground)),
+        )
+        .child(
+            text_input(&s.own.note, ts(14.0, 400.0))
+                .key("status-note")
+                .label("Status message")
+                .placeholder("What's your status?", rgb(palette.text_muted))
+                .color(rgb(palette.foreground))
+                .w_full()
+                .padding(8.0)
+                .radius(6.0)
+                .fill(rgb(palette.surface))
+                .on_edit(|s: &mut UiState<A>| &mut s.own.note),
+        )
+        .child(
+            text("Clear status message after")
+                .font(ts(12.0, 400.0))
+                .color(rgb(palette.text_muted)),
+        )
         .child(spans)
-        .child(item("note-show-when", Some((if when { "check" } else { "add" }, rgb(palette.foreground))), "Show when people message me", false,
-            |s: &mut UiState<A>| s.own.show_when_messaged = !s.own.show_when_messaged))
-        .child(row().w_full().gap(8.0).justify_end()
-            .child(crate::screens::button("Clear", "note-clear", |s: &mut UiState<A>, _| {
-                s.own.note = TextEdit::new("");
-                save_note(s);
-            }))
-            .child(crate::screens::button("Done", "note-save", |s: &mut UiState<A>, _| save_note(s))));
-    el().key("status-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(Color::BLACK.alpha(0.35)).center().child(sheet)
+        .child(item(
+            "note-show-when",
+            Some((if when { "check" } else { "add" }, rgb(palette.foreground))),
+            "Show when people message me",
+            false,
+            |s: &mut UiState<A>| s.own.show_when_messaged = !s.own.show_when_messaged,
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(crate::screens::button(
+                    "Clear",
+                    "note-clear",
+                    |s: &mut UiState<A>, _| {
+                        s.own.note = TextEdit::new("");
+                        save_note(s);
+                    },
+                ))
+                .child(crate::screens::button(
+                    "Done",
+                    "note-save",
+                    |s: &mut UiState<A>, _| save_note(s),
+                )),
+        );
+    el().key("status-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.35))
+        .center()
+        .child(sheet)
 }
 
 #[cfg(test)]
@@ -424,9 +669,18 @@ mod tests {
         let zone = FixedOffset::east_opt(2 * 3600).unwrap();
         // Wednesday 14 October 2026, 14:00 local.
         let now = zone.with_ymd_and_hms(2026, 10, 14, 14, 0, 0).unwrap();
-        assert_eq!(Span::Hour.expires_at(now), Some(Utc.with_ymd_and_hms(2026, 10, 14, 13, 0, 0).unwrap()));
-        assert_eq!(Span::Today.expires_at(now).unwrap().date_naive(), chrono::NaiveDate::from_ymd_opt(2026, 10, 14).unwrap());
-        assert_eq!(Span::Week.expires_at(now).unwrap().date_naive(), chrono::NaiveDate::from_ymd_opt(2026, 10, 17).unwrap());
+        assert_eq!(
+            Span::Hour.expires_at(now),
+            Some(Utc.with_ymd_and_hms(2026, 10, 14, 13, 0, 0).unwrap())
+        );
+        assert_eq!(
+            Span::Today.expires_at(now).unwrap().date_naive(),
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 14).unwrap()
+        );
+        assert_eq!(
+            Span::Week.expires_at(now).unwrap().date_naive(),
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 17).unwrap()
+        );
         assert_eq!(Span::Never.expires_at(now), None);
     }
 }
@@ -435,10 +689,10 @@ mod tests {
 #[cfg(test)]
 mod runtime_tests {
     use crate::types::{Actions, ChatRow, MessageRow, SendTarget, Update};
-    use teams_core::{ForcedAvailability, StatusNote};
     use crate::ui::{UiState, view};
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::cell::RefCell;
+    use teams_core::{ForcedAvailability, StatusNote};
 
     #[derive(Default)]
     struct Fake {
@@ -446,21 +700,42 @@ mod runtime_tests {
     }
 
     impl Actions for Fake {
-        fn open(&self, id: &str) { self.calls.borrow_mut().push(format!("open {id}")); }
+        fn open(&self, id: &str) {
+            self.calls.borrow_mut().push(format!("open {id}"));
+        }
         fn send(&self, _: SendTarget, _: String, _: Vec<teams_core::FileReference>) {}
         fn set_availability(&self, forced: Option<ForcedAvailability>) {
-            self.calls.borrow_mut().push(format!("availability {:?}", forced.map(|forced| forced.kind)));
+            self.calls.borrow_mut().push(format!(
+                "availability {:?}",
+                forced.map(|forced| forced.kind)
+            ));
         }
         fn set_status_note(&self, note: Option<StatusNote>) {
-            self.calls.borrow_mut().push(format!("note {:?}", note.map(|note| note.text)));
+            self.calls
+                .borrow_mut()
+                .push(format!("note {:?}", note.map(|note| note.text)));
         }
-        fn load_profile(&self, id: &str) { self.calls.borrow_mut().push(format!("profile {id}")); }
-        fn open_direct(&self, id: &str) { self.calls.borrow_mut().push(format!("direct {id}")); }
-        fn call_person(&self, id: &str, name: &str) { self.calls.borrow_mut().push(format!("call {id} {name}")); }
+        fn load_profile(&self, id: &str) {
+            self.calls.borrow_mut().push(format!("profile {id}"));
+        }
+        fn open_direct(&self, id: &str) {
+            self.calls.borrow_mut().push(format!("direct {id}"));
+        }
+        fn call_person(&self, id: &str, name: &str) {
+            self.calls.borrow_mut().push(format!("call {id} {name}"));
+        }
     }
 
     fn rt() -> Runtime<UiState<Fake>> {
-        let mut rt = Runtime::new(UiState::new(Fake::default()), view::<Fake>, (1000.0, 700.0), Env { system_dark: false, scale: 1.0 });
+        let mut rt = Runtime::new(
+            UiState::new(Fake::default()),
+            view::<Fake>,
+            (1000.0, 700.0),
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
         rt.frame(0.0);
         rt
     }
@@ -482,20 +757,53 @@ mod runtime_tests {
     }
 
     fn open_chat_with_message(rt: &mut Runtime<UiState<Fake>>) {
-        apply(rt, Update::Chats(vec![ChatRow { id: "a".into(), title: "Ada".into(), preview: String::new(), unread: false, when: String::new() }]));
+        apply(
+            rt,
+            Update::Chats(vec![ChatRow {
+                id: "a".into(),
+                title: "Ada".into(),
+                preview: String::new(),
+                unread: false,
+                when: String::new(),
+            }]),
+        );
         click(rt, "chat-a");
         let row = MessageRow {
-            forwarded: false, importance: Default::default(),
-            sender_id: Some("u1".into()), system: false, id: "m".into(), reply_to_id: None, deleted: false, can_delete: false,
-            reactions: vec![], sender: "Ada".into(), when: "14:06".into(), text: "hi".into(), mine: false, media: Default::default(),
+            forwarded: false,
+            importance: Default::default(),
+            sender_id: Some("u1".into()),
+            system: false,
+            id: "m".into(),
+            reply_to_id: None,
+            deleted: false,
+            can_delete: false,
+            reactions: vec![],
+            sender: "Ada".into(),
+            when: "14:06".into(),
+            text: "hi".into(),
+            mine: false,
+            media: Default::default(),
         };
-        apply(rt, Update::Messages { conversation_id: "a".into(), rows: vec![row] });
+        apply(
+            rt,
+            Update::Messages {
+                conversation_id: "a".into(),
+                rows: vec![row],
+            },
+        );
     }
 
     #[test]
     fn the_account_menu_sets_availability_and_resets() {
         let mut rt = rt();
-        apply(&mut rt, Update::Me { user_id: "me".into(), name: "Me Myself".into(), email: "me@x.com".into() });
+        apply(
+            &mut rt,
+            Update::Me {
+                user_id: "me".into(),
+                name: "Me Myself".into(),
+                email: "me@x.com".into(),
+            },
+        );
         assert!(rt.find("status-menu").is_none());
         click(&mut rt, "title-account");
         assert!(rt.find("status-menu").is_some());
@@ -505,12 +813,21 @@ mod runtime_tests {
         assert!(rt.find("status-menu").is_none(), "picking closes the menu");
         assert_eq!(rt.state.own.status.availability, "Busy");
         click(&mut rt, "title-account");
-        assert!(rt.find("status-current").is_some(), "reopens at the top level");
+        assert!(
+            rt.find("status-current").is_some(),
+            "reopens at the top level"
+        );
         click(&mut rt, "status-current");
         click(&mut rt, "status-duration");
-        assert!(rt.find("status-for-0").is_some(), "a forced state offers durations");
+        assert!(
+            rt.find("status-for-0").is_some(),
+            "a forced state offers durations"
+        );
         click(&mut rt, "status-back");
-        assert!(rt.find("status-duration").is_some() && rt.find("status-for-0").is_none(), "Back returns to the status page");
+        assert!(
+            rt.find("status-duration").is_some() && rt.find("status-for-0").is_none(),
+            "Back returns to the status page"
+        );
         click(&mut rt, "status-reset");
         assert_eq!(calls(&rt)[1], "availability None");
     }
@@ -520,13 +837,35 @@ mod runtime_tests {
         let mut rt = rt();
         click(&mut rt, "title-account");
         let elements = rt.elements();
-        let root = elements.iter().find(|e| e.key.as_deref() == Some("status-menu")).expect("menu");
+        let root = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-menu"))
+            .expect("menu");
         let prefix = format!("{}/", root.path);
-        let rows: Vec<&str> = elements.iter().filter(|e| e.role == "menuitem" && e.path.starts_with(&prefix)).filter_map(|e| e.key.as_deref()).collect();
-        assert_eq!(rows, ["status-current", "status-pause", "status-work-location", "status-message", "status-switch-account"]);
-        let view = elements.iter().find(|e| e.key.as_deref() == Some("status-menu-view-account")).expect("View account link");
+        let rows: Vec<&str> = elements
+            .iter()
+            .filter(|e| e.role == "menuitem" && e.path.starts_with(&prefix))
+            .filter_map(|e| e.key.as_deref())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "status-current",
+                "status-pause",
+                "status-work-location",
+                "status-message",
+                "status-switch-account"
+            ]
+        );
+        let view = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-menu-view-account"))
+            .expect("View account link");
         assert_eq!(view.label.as_deref(), Some("View account"));
-        assert!(view.focusable && view.role == "button", "reachable from the keyboard");
+        assert!(
+            view.focusable && view.role == "button",
+            "reachable from the keyboard"
+        );
     }
 
     #[test]
@@ -535,14 +874,27 @@ mod runtime_tests {
         click(&mut rt, "title-account");
         click(&mut rt, "status-current");
         let elements = rt.elements();
-        let root = elements.iter().find(|e| e.key.as_deref() == Some("status-menu")).expect("menu");
+        let root = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-menu"))
+            .expect("menu");
         let prefix = format!("{}/", root.path);
-        let rows: Vec<&str> = elements.iter().filter(|e| e.role == "menuitem" && e.path.starts_with(&prefix)).filter_map(|e| e.key.as_deref()).collect();
+        let rows: Vec<&str> = elements
+            .iter()
+            .filter(|e| e.role == "menuitem" && e.path.starts_with(&prefix))
+            .filter_map(|e| e.key.as_deref())
+            .collect();
         assert_eq!(rows.len(), 9, "Back, six states, Duration, Reset: {rows:?}");
         assert_eq!(rows.first(), Some(&"status-back"));
         assert_eq!(&rows[7..], &["status-duration", "status-reset"]);
-        let duration = elements.iter().find(|e| e.key.as_deref() == Some("status-duration")).expect("Duration row");
-        assert!(duration.opacity < 1.0, "Duration is dimmed without a forced state");
+        let duration = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-duration"))
+            .expect("Duration row");
+        assert!(
+            duration.opacity < 1.0,
+            "Duration is dimmed without a forced state"
+        );
     }
 
     #[test]
@@ -551,7 +903,10 @@ mod runtime_tests {
         click(&mut rt, "title-account");
         click(&mut rt, "status-current");
         let elements = rt.elements();
-        let busy = elements.iter().find(|e| e.key.as_deref() == Some("status-Busy")).expect("Busy row");
+        let busy = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-Busy"))
+            .expect("Busy row");
         assert_eq!(busy.role, "menuitem");
         assert_eq!(busy.label.as_deref(), Some("Busy"));
         assert!(busy.focusable);
@@ -561,20 +916,35 @@ mod runtime_tests {
         click(&mut rt, "title-account");
         click(&mut rt, "status-current");
         let elements = rt.elements();
-        let busy = elements.iter().find(|e| e.key.as_deref() == Some("status-Busy")).expect("Busy row");
-        assert!(busy.item_selected, "the checked presence is exposed as a selected row");
+        let busy = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-Busy"))
+            .expect("Busy row");
+        assert!(
+            busy.item_selected,
+            "the checked presence is exposed as a selected row"
+        );
 
         // Opening the pause submenu draws a registered back arrow, not a missing glyph.
         click(&mut rt, "status-back");
         click(&mut rt, "status-pause");
-        assert!(rt.find("status-back").is_some(), "pause submenu exposes Back");
+        assert!(
+            rt.find("status-back").is_some(),
+            "pause submenu exposes Back"
+        );
         let elements = rt.elements();
-        let back = elements.iter().find(|e| e.key.as_deref() == Some("status-back")).expect("Back row");
+        let back = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-back"))
+            .expect("Back row");
         assert_eq!(back.role, "menuitem");
         assert_eq!(back.label.as_deref(), Some("Back"));
         assert!(back.focusable);
         click(&mut rt, "status-back");
-        assert!(rt.find("status-back").is_none(), "Back returns to the top-level menu");
+        assert!(
+            rt.find("status-back").is_none(),
+            "Back returns to the top-level menu"
+        );
     }
 
     #[test]
@@ -584,12 +954,23 @@ mod runtime_tests {
         click(&mut rt, "status-message");
         assert!(rt.find("status-dialog").is_some());
         click(&mut rt, "status-note");
-        rt.key(KeyEvent { key: Key::Text("Heads down".into()), mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Text("Heads down".into()),
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
         click(&mut rt, "note-save");
         assert_eq!(calls(&rt), ["note Some(\"Heads down\")"]);
         assert!(rt.find("status-dialog").is_none());
-        assert_eq!(rt.state.own.status.note.as_ref().map(|note| note.text.as_str()), Some("Heads down"));
+        assert_eq!(
+            rt.state
+                .own
+                .status
+                .note
+                .as_ref()
+                .map(|note| note.text.as_str()),
+            Some("Heads down")
+        );
     }
 
     #[test]
@@ -601,15 +982,40 @@ mod runtime_tests {
         assert_eq!(calls(&rt).last().map(String::as_str), Some("profile u1"));
         assert!(rt.find("profile-loading").is_some());
         let profile = teams_core::PersonProfile {
-            user_id: "u1".into(), display_name: Some("Ada Lovelace".into()), job_title: Some("Engineer".into()), department: None,
-            company: None, office_location: None, email: Some("ada@x.com".into()), work_phones: vec![], mobile_phone: None,
-            manager: None, direct_reports: vec![], time_zone: None, availability: None, status_message: None,
-            out_of_office: None, work_location: None,
+            user_id: "u1".into(),
+            display_name: Some("Ada Lovelace".into()),
+            job_title: Some("Engineer".into()),
+            department: None,
+            company: None,
+            office_location: None,
+            email: Some("ada@x.com".into()),
+            work_phones: vec![],
+            mobile_phone: None,
+            manager: None,
+            direct_reports: vec![],
+            time_zone: None,
+            availability: None,
+            status_message: None,
+            out_of_office: None,
+            work_location: None,
         };
-        apply(&mut rt, Update::Profile { user_id: "u1".into(), result: Ok(profile) });
-        assert!(rt.find("profile-job").is_some() && rt.find("profile-email").is_some() && rt.find("profile-loading").is_none());
+        apply(
+            &mut rt,
+            Update::Profile {
+                user_id: "u1".into(),
+                result: Ok(profile),
+            },
+        );
+        assert!(
+            rt.find("profile-job").is_some()
+                && rt.find("profile-email").is_some()
+                && rt.find("profile-loading").is_none()
+        );
         click(&mut rt, "profile-call");
-        assert_eq!(calls(&rt).last().map(String::as_str), Some("call u1 Ada Lovelace"));
+        assert_eq!(
+            calls(&rt).last().map(String::as_str),
+            Some("call u1 Ada Lovelace")
+        );
         assert!(rt.find("profile-card").is_none());
         click(&mut rt, "name-m");
         click(&mut rt, "profile-chat");
@@ -621,13 +1027,22 @@ mod runtime_tests {
         let mut rt = rt();
         apply(&mut rt, Update::Status("Online".into()));
         assert!(rt.find("toast").is_none());
-        apply(&mut rt, Update::Status("Could not rename chat: offline".into()));
+        apply(
+            &mut rt,
+            Update::Status("Could not rename chat: offline".into()),
+        );
         assert!(rt.find("toast").is_some());
         click(&mut rt, "toast-close");
         assert!(rt.find("toast").is_none());
         apply(&mut rt, Update::Status("Failed: no network".into()));
-        assert!(rt.find("connection-banner").is_none(), "not before it lasted");
-        rt.update(|s, _| { s.toast.tick(std::time::Instant::now() + std::time::Duration::from_secs(5)); });
+        assert!(
+            rt.find("connection-banner").is_none(),
+            "not before it lasted"
+        );
+        rt.update(|s, _| {
+            s.toast
+                .tick(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("reconnecting").is_some());
         assert!(rt.find("messages").is_none());

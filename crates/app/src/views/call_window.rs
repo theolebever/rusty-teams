@@ -8,7 +8,7 @@ use super::call_end_view::render_call_end;
 use super::call_pop_out::zoom_listener;
 use super::call_stage::{StageMode, render_stage_overlay, share_stage_size_changed};
 use super::call_view::render_call_view;
-use super::conversation::{ConversationView, hosted_conversation};
+use super::conversation::{CallChat, ConversationView, hosted_conversation};
 use super::image_viewer_host::ImageViewerHost;
 use super::prejoin_view::PrejoinView;
 use super::shortcuts::{
@@ -16,14 +16,15 @@ use super::shortcuts::{
     ToggleCallShare, ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::title_bar::{TITLE_BAR_HEIGHT, app_icon_image};
-use crate::app_state::{AppEvent, AppState, Selection};
+use crate::app_state::{AppEvent, AppState};
 use crate::call::ZoomStep;
+use crate::i18n::tr;
 use crate::theme;
+use crate::window_corners::WindowCorners as _;
 
 pub const CALL_WINDOW_TAG: &str = "call-window";
 pub const CALL_WINDOW_SIZE: (f32, f32) = (1180., 760.);
 pub const CALL_WINDOW_MIN_SIZE: (f32, f32) = (560., 420.);
-const FALLBACK_TITLE: &str = "Call";
 const KEY_CONTEXT: &str = "CallWindow";
 const APP_ICON_SIZE: f32 = 18.;
 
@@ -39,14 +40,14 @@ pub fn call_window_title(state: &AppState) -> String {
                 .map(|pending| pending.join.title.clone())
         })
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| FALLBACK_TITLE.to_owned())
+        .unwrap_or_else(|| tr("common.call"))
 }
 
 /// The meeting window: like Teams, a call or meeting runs in its own window and the main window stays free for chats.
 pub struct CallWindowView {
     app: Entity<AppState>,
     focus: FocusHandle,
-    call_chat: Option<(String, Entity<ConversationView>)>,
+    call_chat: Option<(CallChat, Entity<ConversationView>)>,
     people_scroll: (u64, ScrollHandle),
     image_viewer: Entity<ImageViewerHost>,
     prejoin: Option<Entity<PrejoinView>>,
@@ -83,7 +84,8 @@ impl CallWindowView {
         window.focus(&focus, cx);
         let viewer_app = app.clone();
         let viewer_focus = Some(focus.clone());
-        let image_viewer = cx.new(|cx| ImageViewerHost::new(viewer_app, viewer_focus, window, cx));
+        let image_viewer =
+            cx.new(|cx| ImageViewerHost::new(viewer_app, viewer_focus, true, window, cx));
         CallWindowView {
             app,
             focus,
@@ -102,18 +104,12 @@ impl CallWindowView {
         }
     }
 
-    fn sync_call_chat(
-        &mut self,
-        thread: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match (thread, &self.call_chat) {
+    fn sync_call_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (CallChat::from_state(self.app.read(cx)), &self.call_chat) {
             (Some(wanted), Some((open, _))) if &wanted == open => {}
             (Some(wanted), _) => {
-                let selection = Selection::Chat(wanted.clone());
                 let app = self.app.clone();
-                let view = cx.new(|cx| ConversationView::pinned_to(app, selection, window, cx));
+                let view = cx.new(|cx| ConversationView::for_call(app, &wanted, window, cx));
                 self.call_chat = Some((wanted, view));
             }
             (None, _) => self.call_chat = None,
@@ -165,9 +161,7 @@ impl CallWindowView {
             let stage_size = state
                 .call
                 .as_ref()
-                .filter(|call| {
-                    call.model.screen_sharer.is_some() && !call.share_stage.popped
-                })
+                .filter(|call| call.model.screen_sharer.is_some() && !call.share_stage.popped)
                 .map(|call| call.share_stage.size())
                 .filter(|(width, height)| *width > 1. && *height > 1.);
             (stage_mode, stage_size)
@@ -176,16 +170,13 @@ impl CallWindowView {
         let mode_changed = self.last_stage_mode != stage_mode;
         let size_changed = share_stage_size_changed(self.last_stage_size, stage_size);
         let maximized_changed = self.last_maximized.is_none_or(|last| last != maximized);
-        let owns_visible_stage = matches!(
-            stage_mode,
-            Some(StageMode::Docked | StageMode::Fullscreen)
-        );
+        let owns_visible_stage =
+            matches!(stage_mode, Some(StageMode::Docked | StageMode::Fullscreen));
         self.last_stage_mode = stage_mode;
         self.last_stage_size = stage_size;
         self.last_maximized = Some(maximized);
         if owns_visible_stage && (mode_changed || size_changed || maximized_changed) {
-            self.app
-                .update(cx, |state, cx| state.fit_share_stage(cx));
+            self.app.update(cx, |state, cx| state.fit_share_stage(cx));
         }
     }
 
@@ -255,8 +246,7 @@ impl Focusable for CallWindowView {
 impl Render for CallWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refit_share_stage_for_layout(window, cx);
-        let chat_thread = self.app.read(cx).call_chat_thread();
-        self.sync_call_chat(chat_thread, window, cx);
+        self.sync_call_chat(window, cx);
         self.sync_prejoin(window, cx);
         let state = self.app.read(cx);
         if let Some(call) = &state.call
@@ -267,8 +257,14 @@ impl Render for CallWindowView {
         let fullscreen = state.call_fullscreen();
         let open_dialogs = [
             state.transfer_picker_open,
-            state.call.as_ref().is_some_and(|call| call.options_dialog.is_some()),
-            state.call.as_ref().is_some_and(|call| call.model.consent_required),
+            state
+                .call
+                .as_ref()
+                .is_some_and(|call| call.options_dialog.is_some()),
+            state
+                .call
+                .as_ref()
+                .is_some_and(|call| call.model.consent_required),
         ]
         .into_iter()
         .filter(|open| *open)
@@ -276,7 +272,12 @@ impl Render for CallWindowView {
         let title = call_window_title(state);
         window.set_window_title(&title);
         let window_width = f32::from(window.viewport_size().width);
-        let stage_width = window_width - 2. * ISLAND_GAP;
+        // The row is inset by ISLAND_GAP on both sides except in fullscreen.
+        let call_width = if fullscreen {
+            window_width
+        } else {
+            window_width - 2. * ISLAND_GAP
+        };
         let chat_panel = self
             .call_chat
             .as_ref()
@@ -288,15 +289,19 @@ impl Render for CallWindowView {
             chat_panel,
             &self.people_scroll.1,
             fullscreen,
-            stage_width,
+            call_width,
         )
-            .or_else(|| render_call_end(&self.app, state))
-            .or_else(|| {
-                self.prejoin
-                    .clone()
-                    .map(|prejoin| prejoin.into_any_element())
-            });
-        let stage_overlay = render_stage_overlay(&self.app, state);
+        .or_else(|| render_call_end(&self.app, state))
+        .or_else(|| {
+            self.prejoin
+                .clone()
+                .map(|prejoin| prejoin.into_any_element())
+        });
+        let stage_overlay = render_stage_overlay(
+            &self.app,
+            state,
+            gpui_kit::component::window_corner_radii(window, cx),
+        );
         elevation::set_app_modal_layers(window, open_dialogs, cx);
         self.sync_fullscreen(fullscreen, window);
         let title_bar = (!fullscreen).then(|| self.title_bar(title, cx));
@@ -311,6 +316,7 @@ impl Render for CallWindowView {
             .relative()
             .size_full()
             .bg(theme::background())
+            .window_corners(window, cx)
             .text_color(theme::text())
             .text_size(px(14.))
             .on_action(call_action::<ToggleCallMute>(

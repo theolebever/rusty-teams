@@ -7,7 +7,9 @@ use crate::notice::short_error;
 use crate::rows::message_text;
 use crate::runtime;
 
-pub const SHARE_TO_OUTLOOK_LABEL: &str = "Share to Outlook";
+pub fn share_to_outlook_label() -> String {
+    app_base::ui_locale::tr("state.share_outlook")
+}
 
 pub fn share_subject(record: &MessageRecord, conversation_title: &str) -> String {
     record
@@ -58,7 +60,10 @@ impl AppState {
             if self.mode.demo {
                 let link = teams_core::chat_message_link(conversation_id, message_id, None);
                 let body = share_body(&record, Some(&link));
-                crate::external_browser::open_system(cx, &teams_core::outlook_compose_link(&subject, &body));
+                crate::external_browser::open_system(
+                    cx,
+                    &teams_core::outlook_compose_link(&subject, &body),
+                );
             }
             return;
         };
@@ -70,14 +75,21 @@ impl AppState {
             let link = match receiver.await {
                 Ok(Ok(link)) => Ok(link),
                 Ok(Err(error)) => Err(short_error(&error)),
-                Err(_) => Err("cancelled".to_owned()),
+                Err(_) => Err(app_base::ui_locale::tr("state.cancelled")),
             };
             this.update(move |state, cx| {
                 if let Err(reason) = &link {
-                    state.raise_notice(format!("No link to the message: {reason}"), None, cx);
+                    state.raise_notice(
+                        app_base::ui_locale::tr_with("state.share.no_link", &[("reason", reason)]),
+                        None,
+                        cx,
+                    );
                 }
                 let body = share_body(&record, link.as_deref().ok());
-                crate::external_browser::open_system(cx, &teams_core::outlook_compose_link(&subject, &body));
+                crate::external_browser::open_system(
+                    cx,
+                    &teams_core::outlook_compose_link(&subject, &body),
+                );
             })
             .await;
         }));

@@ -1,6 +1,6 @@
+use crate::call::{CallKind, CallModel};
 pub use app_backend::notify::rules::*;
 use calling::Progress;
-use crate::call::{CallKind, CallModel};
 
 pub fn in_call(server_in_call: bool, native_call: Option<&CallModel>) -> bool {
     server_in_call || native_call.is_some_and(CallModel::is_active)
@@ -14,7 +14,6 @@ pub fn should_ringback(native_call: Option<&CallModel>) -> bool {
             && matches!(model.progress, Some(Progress::Calling | Progress::Ringing))
     })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -90,5 +89,4 @@ mod tests {
         echo.progress = Some(Progress::Calling);
         assert!(should_ringback(Some(&echo)));
     }
-
 }
