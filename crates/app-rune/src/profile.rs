@@ -3,7 +3,8 @@
 //! `profile::open(s, user_id, name)`; the card shows what is known at once and fills in when the
 //! directory answers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use app_backend::schemes::active_palette;
 use chrono::Utc;
@@ -20,7 +21,7 @@ const CARD_WIDTH: f32 = 340.0;
 
 enum Entry {
     Loading,
-    Ready(Box<PersonProfile>),
+    Ready(Box<PersonProfile>, Instant),
     Failed(String),
 }
 
@@ -30,6 +31,7 @@ pub struct State {
     history: Vec<(String, String)>,
     open: Option<(String, String)>,
     entries: HashMap<String, Entry>,
+    in_flight: HashSet<String>,
     /// A chat created for a person, waiting for the window loop to select it (it needs a `Tx`).
     pub chat_request: Option<String>,
     pub reply_focus: bool,
@@ -39,12 +41,13 @@ pub struct State {
 impl State {
     pub fn loaded(&mut self, user_id: String, result: Result<PersonProfile, String>) {
         // A failed refresh keeps a profile that was already shown.
+        self.in_flight.remove(&user_id);
         match result {
             Ok(profile) => {
                 self.entries
-                    .insert(user_id, Entry::Ready(Box::new(profile)));
+                    .insert(user_id, Entry::Ready(Box::new(profile), Instant::now()));
             }
-            Err(_) if matches!(self.entries.get(&user_id), Some(Entry::Ready(_))) => {}
+            Err(_) if matches!(self.entries.get(&user_id), Some(Entry::Ready(..))) => {}
             Err(error) => {
                 self.entries.insert(user_id, Entry::Failed(error));
             }
@@ -52,18 +55,25 @@ impl State {
     }
 }
 
+fn load<A: Actions>(s: &mut UiState<A>, user_id: &str) {
+    let stale = matches!(s.profile.entries.get(user_id), Some(Entry::Ready(_, fetched_at)) if profile_model::is_stale(*fetched_at, Instant::now()));
+    let missing_or_failed = matches!(
+        s.profile.entries.get(user_id),
+        None | Some(Entry::Failed(_))
+    );
+    if (stale || missing_or_failed) && s.profile.in_flight.insert(user_id.to_owned()) {
+        if missing_or_failed {
+            s.profile.entries.insert(user_id.to_owned(), Entry::Loading);
+        }
+        s.actions.load_profile(user_id);
+    }
+}
+
 /// Opens the card for `user_id`; `name` is shown until the profile arrives.
 pub fn open<A: Actions>(s: &mut UiState<A>, user_id: &str, name: &str) {
     s.profile.history.clear();
     s.profile.open = Some((user_id.to_owned(), name.to_owned()));
-    s.profile
-        .entries
-        .entry(user_id.to_owned())
-        .or_insert(Entry::Loading);
-    if matches!(s.profile.entries.get(user_id), Some(Entry::Failed(_))) {
-        s.profile.entries.insert(user_id.to_owned(), Entry::Loading);
-    }
-    s.actions.load_profile(user_id);
+    load(s, user_id);
 }
 
 fn visit<A: Actions>(s: &mut UiState<A>, user_id: &str, name: &str) {
@@ -79,7 +89,7 @@ fn visit<A: Actions>(s: &mut UiState<A>, user_id: &str, name: &str) {
 fn back<A: Actions>(s: &mut UiState<A>) {
     if let Some((id, name)) = s.profile.history.pop() {
         s.profile.open = Some((id.clone(), name));
-        s.actions.load_profile(&id);
+        load(s, &id);
     }
 }
 
@@ -141,7 +151,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     let palette = active_palette();
     let entry = s.profile.entries.get(user_id);
     let profile = match entry {
-        Some(Entry::Ready(profile)) => Some(profile.as_ref()),
+        Some(Entry::Ready(profile, _)) => Some(profile.as_ref()),
         _ => None,
     };
     let title = profile
@@ -342,7 +352,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                     .wrap(),
             );
         }
-        Some(Entry::Ready(_)) => {}
+        Some(Entry::Ready(..)) => {}
     }
     if let Some(p) = profile {
         for contact in contacts {
@@ -462,8 +472,18 @@ mod tests {
             work_location: None,
         };
         state.loaded("u".into(), Ok(profile));
+        let mut s = UiState::new(Quiet);
+        s.profile = state;
+        open(&mut s, "u", "Ada");
+        assert!(!s.profile.in_flight.contains("u"));
+        if let Some(Entry::Ready(_, fetched)) = s.profile.entries.get_mut("u") {
+            *fetched -= profile_model::PROFILE_MAX_AGE;
+        }
+        open(&mut s, "u", "Ada");
+        assert!(s.profile.in_flight.contains("u"));
+        let mut state = s.profile;
         state.loaded("u".into(), Err("offline".into()));
-        assert!(matches!(state.entries.get("u"), Some(Entry::Ready(_))));
+        assert!(matches!(state.entries.get("u"), Some(Entry::Ready(..))));
         state.loaded("v".into(), Err("offline".into()));
         assert!(matches!(state.entries.get("v"), Some(Entry::Failed(_))));
     }

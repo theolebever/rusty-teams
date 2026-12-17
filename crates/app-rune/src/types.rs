@@ -314,6 +314,11 @@ pub enum Update {
     },
     /// A 1:1 chat found or created for a person; the view selects it.
     OpenChat(String),
+    /// Opens a chat and jumps to the message that was clicked in a notification.
+    OpenMessage {
+        conversation_id: String,
+        message_id: String,
+    },
     /// Full chat list, replaces the previous one.
     Chats(Vec<ChatRow>),
     Teams(Vec<TeamRow>),
@@ -474,8 +479,14 @@ pub trait Actions {
         self.save_draft(id, &composed.text);
         Ok(())
     }
-    fn load_composition(&self, _id: &str) -> Option<(Composed, Vec<teams_core::FileReference>)> {
-        None
+    fn load_composition(&self, id: &str) -> Option<(Composed, Vec<teams_core::FileReference>)> {
+        Some((
+            Composed {
+                text: self.load_draft(id)?,
+                ..Default::default()
+            },
+            vec![],
+        ))
     }
     fn follow_presence(&self, _user_id: &str, _name: &str, _follow: bool) {}
     fn load_channel_description(&self, _id: &str) {}
@@ -547,6 +558,9 @@ pub trait Actions {
     fn start_chat_call(&self, _conversation_id: &str, _video: bool) {}
     /// Shows the cached messages at once, then fetches newer ones.
     fn open(&self, conversation_id: &str);
+    fn open_at(&self, conversation_id: &str, _message: Option<&str>) {
+        self.open(conversation_id);
+    }
     fn send(&self, target: SendTarget, text: String, files: Vec<teams_core::FileReference>);
     fn send_typing(&self, _target: SendTarget, _active: bool) {}
     fn load_older(&self, _conversation_id: &str) {}

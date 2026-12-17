@@ -23,6 +23,10 @@ pub struct NavState {
     pub new_chat_requested: bool,
     /// The last message row is out of view, so "Jump to latest" shows.
     pub scrolled_up: bool,
+    pub anchors: std::collections::HashMap<String, String>,
+    pub pending_anchor: Option<String>,
+    pub notification_target: Option<(String, String)>,
+    pub pending_read: bool,
     /// Conversation ids, most recent first.
     pub(crate) recent: Vec<String>,
 }
@@ -982,6 +986,47 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn reading_waits_for_a_focused_chat_at_the_latest_message() {
+        let mut rt = rt();
+        let s = &mut rt.state;
+        s.nav.pending_read = true;
+        s.window_focused = true;
+        s.mark_visible_read(false);
+        assert!(s.nav.pending_read);
+        s.nav.scrolled_up = true;
+        s.mark_visible_read(true);
+        assert!(s.nav.pending_read);
+        s.nav.scrolled_up = false;
+        s.mark_visible_read(true);
+        assert!(!s.nav.pending_read);
+    }
+
+    #[test]
+    fn returning_to_a_chat_centers_the_previous_reading_position() {
+        let mut rt = rt();
+        rt.update(|_, tx| tx.scroll_to_y("messages", 0.0));
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let anchor = rt.state.nav.anchors["a"].clone();
+        let rows = rt.state.messages.clone();
+        rt.update(|s, tx| open_chat(s, "b", tx));
+        rt.frame(0.3);
+        rt.update(|s, tx| {
+            crate::screens::go_back(s, tx);
+            assert_eq!(s.nav.pending_anchor.as_ref(), Some(&anchor));
+            s.apply(Update::Messages {
+                conversation_id: "a".into(),
+                rows,
+            });
+            crate::find::restore_position(s, tx);
+        });
+        rt.frame(0.4);
+        rt.frame(0.5);
+        assert!(rt.find(&format!("msg-{anchor}")).is_some());
+        assert!(rt.state.nav.scrolled_up);
     }
 
     #[test]

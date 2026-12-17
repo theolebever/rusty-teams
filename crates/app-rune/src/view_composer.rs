@@ -49,7 +49,11 @@ pub struct Compose {
     /// The delivery options, opened from the "+" menu.
     pub delivery_menu: bool,
     /// Conversation and text last handed to `Actions::save_draft`.
-    saved: Option<(String, String)>,
+    saved: Option<(
+        String,
+        crate::types::Composed,
+        Vec<teams_core::FileReference>,
+    )>,
     save_retry: Option<Instant>,
 }
 
@@ -131,36 +135,29 @@ pub(crate) fn persist_draft<A: Actions>(s: &mut UiState<A>) {
     if s.compose.save_retry.is_some_and(|at| Instant::now() < at) {
         return;
     }
-    let Some(id) = s.selected.clone().filter(|_| s.thread_root_id.is_none()) else {
+    let Some(target) = active_target(s) else {
         return;
     };
-    let composed = s.compose.snapshot(s.composer.text.clone());
-    let target = active_target(s).expect("selected conversation");
+    let id = crate::composed::target_draft_key(&target);
     let files = s.media.files(&target);
-    let inline: Vec<_> = composed
-        .inline
-        .iter()
-        .map(|(marker, image)| (marker, image.image.id))
-        .collect();
-    let now = (
-        id,
-        format!(
-            "{:?}",
-            (
-                &composed.text,
-                &composed.mentions,
-                &composed.gifs,
-                &composed.reply,
-                &composed.importance,
-                &composed.subject,
-                &composed.banner,
-                inline,
-                &files
-            )
-        ),
-    );
+    if let Some((key, last, attachments)) = &s.compose.saved
+        && key == &id
+        && attachments == &files
+        && last.text == s.composer.text
+        && last.mentions.is_empty()
+        && s.compose.mentions.chosen.is_empty()
+        && last.gifs == s.compose.gifs
+        && last.inline == s.compose.inline
+        && last.reply == s.compose.reply
+        && last.importance == s.compose.importance
+        && last.subject.as_deref().unwrap_or_default() == s.compose.subject.text
+        && last.banner.as_ref().map_or("", |b| b.title.as_str()) == s.compose.headline.text
+    {
+        return;
+    }
+    let now = (id, s.compose.snapshot(s.composer.text.clone()), files);
     if s.compose.saved.as_ref() != Some(&now) {
-        match s.actions.save_composition(&now.0, &composed, &files) {
+        match s.actions.save_composition(&now.0, &now.1, &now.2) {
             Ok(()) => {
                 s.compose.saved = Some(now);
                 s.compose.save_retry = None;
@@ -1743,6 +1740,41 @@ mod tests {
             "{}",
             rt.state.composer.text
         );
+    }
+
+    #[test]
+    fn thread_drafts_survive_reopening_without_replacing_the_channel_post() {
+        #[derive(Default)]
+        struct Drafts(std::cell::RefCell<std::collections::HashMap<String, String>>);
+        impl Actions for Drafts {
+            fn open(&self, _: &str) {}
+            fn send(
+                &self,
+                _: crate::types::SendTarget,
+                _: String,
+                _: Vec<teams_core::FileReference>,
+            ) {
+            }
+            fn save_draft(&self, id: &str, text: &str) {
+                self.0.borrow_mut().insert(id.into(), text.into());
+            }
+            fn load_draft(&self, id: &str) -> Option<String> {
+                self.0.borrow().get(id).cloned()
+            }
+        }
+        let mut s = UiState::new(Drafts::default());
+        s.selected = Some("channel".into());
+        s.composer = TextEdit::new("post");
+        crate::ui::select_thread(&mut s, Some("root".into()));
+        s.composer = TextEdit::new("reply");
+        persist_draft(&mut s);
+        let mut s = UiState::new(s.actions);
+        crate::ui::open_chat(&mut s, "channel", &mut Tx::default());
+        assert_eq!(s.composer.text, "post");
+        crate::ui::select_thread(&mut s, Some("root".into()));
+        assert_eq!(s.composer.text, "reply");
+        crate::ui::select_thread(&mut s, Some("other".into()));
+        assert!(s.composer.text.is_empty());
     }
 
     #[test]

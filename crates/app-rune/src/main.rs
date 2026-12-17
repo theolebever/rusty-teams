@@ -155,9 +155,8 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
             now,
             app_backend::user_activity::IDLE_AFTER,
         ));
-    let chat = rune_notify::app_focused()
-        .then(|| s.foreground_chat())
-        .flatten();
+    let focused = rune_notify::app_focused();
+    let chat = focused.then(|| s.foreground_chat()).flatten();
     s.actions.set_foreground(
         chat,
         s.calls
@@ -165,6 +164,7 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
             .as_ref()
             .is_some_and(calling::CallState::is_active),
     );
+    s.mark_visible_read(focused);
     view_composer::persist_draft(s);
     chat_window::prune(s);
     let updates = s.actions.poll();
@@ -206,6 +206,7 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
         command.run(s, tx);
     }
     let opened = notifications::open_pending(s, tx);
+    find::restore_position(s, tx);
     if opened {
         rune_notify::bring_to_front();
     }

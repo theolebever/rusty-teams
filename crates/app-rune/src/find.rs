@@ -177,9 +177,49 @@ pub fn jump_visible<A: Actions>(s: &UiState<A>) -> bool {
     s.nav.scrolled_up
 }
 
+/// Wait for the new conversation's rows before looking up the target key.
+pub fn restore_position<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
+    if s.messages.is_empty() || s.search_results.is_some() {
+        return;
+    }
+    let Some(id) = s.nav.pending_anchor.take() else {
+        return;
+    };
+    let Some(message) = s.messages.iter().find(|row| row.id == id) else {
+        tx.scroll_to_bottom_instant("messages");
+        s.toast.show("Message unavailable in recent history");
+        return;
+    };
+    let key = if let Some(root) = &message.reply_to_id
+        && s.selected
+            .as_deref()
+            .is_some_and(|chat| s.channel(chat).is_some())
+        && s.messages.iter().any(|row| row.id == *root)
+    {
+        s.expanded_posts.insert(root.clone());
+        format!("post-reply-{id}")
+    } else {
+        format!("msg-{id}")
+    };
+    tx.scroll_center_in_instant("messages", key);
+}
+
 /// Records which rows the list shows. True when the jump bar appears or goes away.
 pub fn rows_visible<A: Actions>(s: &mut UiState<A>, rows: std::ops::Range<usize>) -> bool {
     let up = !s.messages.is_empty() && s.search_results.is_none() && rows.end < s.messages.len();
+    if s.search_results.is_none()
+        && s.nav.pending_anchor.is_none()
+        && !rows.is_empty()
+        && let Some(chat) = &s.selected
+    {
+        if up {
+            if let Some(message) = s.messages.get(rows.start + rows.len() / 2) {
+                s.nav.anchors.insert(chat.clone(), message.id.clone());
+            }
+        } else {
+            s.nav.anchors.remove(chat);
+        }
+    }
     std::mem::replace(&mut s.nav.scrolled_up, up) != up
 }
 

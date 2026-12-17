@@ -223,7 +223,23 @@ impl<A: Actions> UiState<A> {
         }
     }
 
-    /// Applies one bridge update. Messages for a conversation other than `selected` are dropped.
+    /// Defer the read receipt until the focused chat reaches the latest messages.
+    pub(crate) fn mark_visible_read(&mut self, focused: bool) {
+        if focused
+            && self.nav.pending_read
+            && !self.nav.scrolled_up
+            && self.nav.pending_anchor.is_none()
+            && !self.messages.is_empty()
+            && self.search_results.is_none()
+            && !self.toast.reconnecting
+            && !self.read_only
+            && let Some(id) = self.foreground_chat()
+        {
+            self.actions.set_chat_read(id, true);
+            self.nav.pending_read = false;
+        }
+    }
+
     pub(crate) fn foreground_chat(&self) -> Option<&str> {
         if self.window_focused
             && matches!(
@@ -461,13 +477,11 @@ impl<A: Actions> UiState<A> {
                                     self.compose_drafts.remove(&target);
                                     self.reply_drafts.remove(&target);
                                 }
-                                if target.thread_root_id.is_none()
-                                    && let Err(error) = self.actions.save_composition(
-                                        &target.conversation_id,
-                                        &Default::default(),
-                                        &[],
-                                    )
-                                {
+                                if let Err(error) = self.actions.save_composition(
+                                    &crate::composed::target_draft_key(&target),
+                                    &Default::default(),
+                                    &[],
+                                ) {
                                     self.toast.show(format!(
                                         "Message scheduled, but couldn't clear draft: {error}"
                                     ));
@@ -674,6 +688,13 @@ impl<A: Actions> UiState<A> {
             }
             Update::OwnStatus(status) => self.own.status = status,
             Update::Profile { user_id, result } => self.profile.loaded(user_id, result),
+            Update::OpenMessage {
+                conversation_id,
+                message_id,
+            } => {
+                self.nav.notification_target = Some((conversation_id.clone(), message_id));
+                self.profile.chat_request = Some(conversation_id);
+            }
             Update::OpenChat(id) => self.profile.chat_request = Some(id),
             Update::Chats(rows) => {
                 self.chats = rows;
@@ -972,9 +993,17 @@ fn arrived(old: &[MessageRow], new: &[MessageRow]) -> Vec<String> {
 }
 
 pub(crate) fn open_chat<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx) {
+    crate::screens::remember_chat(s, id);
+    restore_chat(s, id, tx);
+}
+
+pub(crate) fn restore_chat<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx) {
     s.launch_reply_last = None;
     s.chatlist.quick_view = None;
     save_draft(s);
+    if let Some(previous) = &s.selected {
+        s.nav.touch(previous);
+    }
     s.selected = Some(id.to_owned());
     s.shared_open = false;
     s.details_open = false;
@@ -1000,9 +1029,20 @@ pub(crate) fn open_chat<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx) {
     s.nav.touch(id);
     s.nav.find = Default::default();
     s.nav.scrolled_up = false;
+    s.nav.pending_read = !s.read_only;
+    s.nav.anchors.retain(|chat, _| s.nav.recent.contains(chat));
+    s.nav.pending_anchor = s
+        .nav
+        .notification_target
+        .take()
+        .filter(|(chat, _)| chat == id)
+        .map(|(_, message)| message)
+        .or_else(|| s.nav.anchors.remove(id));
     restore_draft(s);
-    s.actions.open(id);
-    tx.scroll_to_bottom_instant("messages");
+    s.actions.open_at(id, s.nav.pending_anchor.as_deref());
+    if s.nav.pending_anchor.is_none() {
+        tx.scroll_to_bottom_instant("messages");
+    }
 }
 
 pub(crate) fn active_target<A: Actions>(s: &UiState<A>) -> Option<SendTarget> {
@@ -1044,9 +1084,9 @@ pub(crate) fn forget_cached_draft<A: Actions>(s: &mut UiState<A>) {
 
 pub(crate) fn restore_draft<A: Actions>(s: &mut UiState<A>) {
     if let Some(target) = active_target(s) {
+        let key = crate::composed::target_draft_key(&target);
         if !s.drafts.contains_key(&target)
-            && target.thread_root_id.is_none()
-            && let Some((stored, files)) = s.actions.load_composition(&target.conversation_id)
+            && let Some((stored, files)) = s.actions.load_composition(&key)
         {
             let mut compose = crate::view_composer::Compose::default();
             compose.mentions.chosen = stored.mentions;
@@ -1067,12 +1107,7 @@ pub(crate) fn restore_draft<A: Actions>(s: &mut UiState<A>) {
             s.compose_drafts.insert(target.clone(), compose);
             s.media.restore_files(target.clone(), files);
         }
-        let stored = if target.thread_root_id.is_none() {
-            s.actions.load_draft(&target.conversation_id)
-        } else {
-            None
-        };
-        s.composer = TextEdit::new(s.drafts.remove(&target).or(stored).unwrap_or_default());
+        s.composer = TextEdit::new(s.drafts.remove(&target).unwrap_or_default());
         s.compose = s.compose_drafts.remove(&target).unwrap_or_default();
         s.compose.reply = s.reply_drafts.remove(&target);
         s.send_error = s.send_errors.remove(&target);

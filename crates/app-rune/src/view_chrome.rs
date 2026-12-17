@@ -205,7 +205,7 @@ fn history_button<A: Actions + 'static>(
     glyph: &str,
     label: &str,
     enabled: bool,
-    go: fn(&mut UiState<A>),
+    go: fn(&mut UiState<A>, &mut Tx),
 ) -> El {
     let palette = active_palette();
     let ink = tone(if enabled {
@@ -213,16 +213,9 @@ fn history_button<A: Actions + 'static>(
     } else {
         palette.text_muted
     });
-    crate::controls::icon_button_with_ink::<A>(
-        key,
-        glyph,
-        label,
-        false,
-        ink,
-        move |s: &mut UiState<A>, _| go(s),
-    )
-    .disabled(!enabled)
-    .no_window_drag()
+    crate::controls::icon_button_with_ink::<A>(key, glyph, label, false, ink, go)
+        .disabled(!enabled)
+        .no_window_drag()
 }
 
 /// The global search box opens and focuses the switcher.

@@ -101,9 +101,9 @@ pub struct ScreenState {
     pub activity_search: TextEdit,
     pub screen: Screen,
     /// Screens left by `navigate`, newest last; the title bar's back button pops it.
-    back: Vec<Screen>,
+    back: Vec<(Screen, Option<String>)>,
     /// Screens left by going back, newest last; any other navigation clears it.
-    forward: Vec<Screen>,
+    forward: Vec<(Screen, Option<String>)>,
     pub activity: ActivitySnapshot,
     pub calendar: Vec<CalendarRow>,
     pub agenda: Vec<chatsvc::CalendarEvent>,
@@ -176,8 +176,21 @@ pub(crate) fn occurs_on(event: &CalendarRow, date: NaiveDate) -> bool {
 /// A navigation history deeper than this is not useful and would grow for a whole session.
 const MAX_SCREEN_HISTORY: usize = 32;
 
-fn remember<A: Actions>(s: &mut UiState<A>, screen: Screen) {
-    s.screens.back.push(screen);
+fn location<A: Actions>(s: &UiState<A>) -> (Screen, Option<String>) {
+    (s.screens.screen, s.selected.clone())
+}
+
+pub(crate) fn remember_chat<A: Actions>(s: &mut UiState<A>, id: &str) {
+    if matches!(s.screens.screen, Screen::Chat | Screen::Teams)
+        && s.selected.as_deref().is_some_and(|old| old != id)
+    {
+        remember(s);
+        s.screens.forward.clear();
+    }
+}
+
+fn remember<A: Actions>(s: &mut UiState<A>) {
+    s.screens.back.push(location(s));
     if s.screens.back.len() > MAX_SCREEN_HISTORY {
         s.screens.back.remove(0);
     }
@@ -186,28 +199,37 @@ fn remember<A: Actions>(s: &mut UiState<A>, screen: Screen) {
 /// Opens `screen` and records the one left, so the title bar's back button can return to it.
 pub fn navigate<A: Actions>(s: &mut UiState<A>, screen: Screen) {
     if s.screens.screen != screen {
-        remember(s, s.screens.screen);
+        remember(s);
         s.screens.forward.clear();
     }
     enter(s, screen);
 }
 
 /// Steps one screen back through `ScreenState::back`; does nothing at the start of the history.
-pub fn go_back<A: Actions>(s: &mut UiState<A>) {
-    let Some(screen) = s.screens.back.pop() else {
+pub fn go_back<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
+    let Some((screen, chat)) = s.screens.back.pop() else {
         return;
     };
-    s.screens.forward.push(s.screens.screen);
-    enter(s, screen);
+    s.screens.forward.push(location(s));
+    restore(s, screen, chat, tx);
 }
 
 /// Undoes `go_back`; does nothing when no screen was stepped back from.
-pub fn go_forward<A: Actions>(s: &mut UiState<A>) {
-    let Some(screen) = s.screens.forward.pop() else {
+pub fn go_forward<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
+    let Some((screen, chat)) = s.screens.forward.pop() else {
         return;
     };
-    remember(s, s.screens.screen);
+    remember(s);
+    restore(s, screen, chat, tx);
+}
+
+fn restore<A: Actions>(s: &mut UiState<A>, screen: Screen, chat: Option<String>, tx: &mut Tx) {
     enter(s, screen);
+    if matches!(screen, Screen::Chat | Screen::Teams)
+        && let Some(id) = chat.filter(|id| s.selected.as_ref() != Some(id))
+    {
+        ui::restore_chat(s, &id, tx);
+    }
 }
 
 fn enter<A: Actions>(s: &mut UiState<A>, screen: Screen) {
@@ -264,7 +286,7 @@ pub fn navigate_tab<A: Actions>(s: &mut UiState<A>, screen: Screen, tx: &mut Tx)
         _ => return,
     };
     if let Some(id) = remembered.filter(|id| s.selected.as_ref() != Some(id)) {
-        ui::open_chat(s, &id, tx);
+        ui::restore_chat(s, &id, tx);
     }
 }
 
@@ -1316,21 +1338,33 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn history_restores_chats_without_recording_the_restore() {
+        let mut s = UiState::new(Fake::default());
+        let mut tx = Tx::default();
+        ui::open_chat(&mut s, "a", &mut tx);
+        ui::open_chat(&mut s, "b", &mut tx);
+        go_back(&mut s, &mut tx);
+        assert_eq!(s.selected.as_deref(), Some("a"));
+        go_forward(&mut s, &mut tx);
+        assert_eq!(s.selected.as_deref(), Some("b"));
+    }
+
+    #[test]
     fn back_and_forward_walk_the_screens_visited() {
         let mut state = UiState::new(Fake::default());
         navigate(&mut state, Screen::Teams);
         navigate(&mut state, Screen::Settings);
-        go_back(&mut state);
+        go_back(&mut state, &mut Tx::default());
         assert_eq!(state.screens.screen, Screen::Teams);
-        go_back(&mut state);
+        go_back(&mut state, &mut Tx::default());
         assert_eq!(state.screens.screen, Screen::Chat);
-        go_back(&mut state);
+        go_back(&mut state, &mut Tx::default());
         assert_eq!(
             state.screens.screen,
             Screen::Chat,
             "nothing before the first screen"
         );
-        go_forward(&mut state);
+        go_forward(&mut state, &mut Tx::default());
         assert_eq!(state.screens.screen, Screen::Teams);
         navigate(&mut state, Screen::Calls);
         assert!(

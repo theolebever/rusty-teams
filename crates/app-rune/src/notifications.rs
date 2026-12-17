@@ -19,7 +19,10 @@ pub fn clicked(click: &rune_notify::Click) -> Option<crate::types::Update> {
         Some(match click.get("action") {
             Some("reply") => crate::types::Update::NotificationReply(id.into()),
             Some("read") => crate::types::Update::NotificationRead(id.into()),
-            _ => crate::types::Update::OpenChat(id.into()),
+            _ => crate::types::Update::OpenMessage {
+                conversation_id: id.into(),
+                message_id: click.id.clone(),
+            },
         })
     } else {
         click
@@ -47,8 +50,12 @@ pub fn open_pending<A: crate::types::Actions>(
     } else {
         crate::screens::Screen::Chat
     };
-    crate::screens::navigate(s, screen);
-    crate::ui::open_chat(s, &id, tx);
+    if s.screens.screen == screen {
+        crate::ui::open_chat(s, &id, tx);
+    } else {
+        crate::screens::navigate(s, screen);
+        crate::ui::restore_chat(s, &id, tx);
+    }
     if std::mem::take(&mut s.profile.reply_focus) {
         tx.focus("composer", false);
     }
@@ -409,6 +416,31 @@ mod tests {
     }
 
     #[test]
+    fn notification_click_opens_the_message_while_reply_and_read_keep_their_actions() {
+        let click = |action: Option<&str>| rune_notify::Click {
+            id: "message-id".into(),
+            info: [
+                Some(("conversation_id".into(), "chat-id".into())),
+                action.map(|action| ("action".into(), action.into())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        };
+        assert!(
+            matches!(clicked(&click(None)), Some(crate::types::Update::OpenMessage {
+            conversation_id, message_id
+        }) if conversation_id == "chat-id" && message_id == "message-id")
+        );
+        assert!(
+            matches!(clicked(&click(Some("reply"))), Some(crate::types::Update::NotificationReply(id)) if id == "chat-id")
+        );
+        assert!(
+            matches!(clicked(&click(Some("read"))), Some(crate::types::Update::NotificationRead(id)) if id == "chat-id")
+        );
+    }
+
+    #[test]
     fn clicking_a_notification_opens_its_chat_from_another_screen_and_keeps_the_draft() {
         let mut state = UiState::new(Fake::default());
         state.selected = Some("old".into());
@@ -434,6 +466,7 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected.as_deref(), Some("target"));
+        assert_eq!(rt.state.nav.pending_anchor.as_deref(), Some("message"));
         assert_eq!(rt.state.screens.screen, crate::screens::Screen::Chat);
         assert_eq!(*rt.state.actions.0.borrow(), ["target"]);
         assert!(rt.find("composer").is_some());

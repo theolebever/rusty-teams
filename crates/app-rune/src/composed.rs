@@ -268,6 +268,20 @@ pub fn draft_record(conversation_id: &str, text: &str) -> Option<DraftRecord> {
     })
 }
 
+/// Store keys for Rune drafts; the length prefix makes embedded separators unambiguous.
+pub fn target_draft_key(target: &crate::types::SendTarget) -> String {
+    let conversation = &target.conversation_id;
+    match &target.thread_root_id {
+        Some(root) => format!(
+            "rune-thread-draft:{}:{}:{}",
+            conversation.len(),
+            conversation,
+            root
+        ),
+        None => conversation.clone(),
+    }
+}
+
 pub fn draft_text(payload: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(payload).ok()?;
     let lines: Vec<DraftLine> = serde_json::from_value(value.get("lines")?.clone()).ok()?;

@@ -2428,6 +2428,9 @@ impl Actions for Bridge {
     }
 
     fn open(&self, conversation_id: &str) {
+        self.open_at(conversation_id, None);
+    }
+    fn open_at(&self, conversation_id: &str, message: Option<&str>) {
         if let Some(id) = &self.detached_chat {
             if id != conversation_id {
                 self.shared
@@ -2465,7 +2468,7 @@ impl Actions for Bridge {
             .shared
             .message_limit
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = 50;
+            .unwrap_or_else(PoisonError::into_inner) = if message.is_some() { 500 } else { 50 };
         *self
             .shared
             .open
@@ -2492,13 +2495,6 @@ impl Actions for Bridge {
             let conversation_id = conversation_id.to_owned();
             let engine = engine.clone();
             app_backend::runtime::handle().spawn(async move {
-                if !shared.read_only
-                    && let Err(error) = engine.mark_read(&conversation_id).await
-                {
-                    shared.publish(Update::Status(format!(
-                        "Could not mark conversation {conversation_id} read: {error}"
-                    )));
-                }
                 refresh_pins(&shared, &engine, &conversation_id).await;
                 if let Err(error) = engine.refresh_receipts(&conversation_id).await {
                     app_backend::diagnostics::record(format!(
@@ -2715,7 +2711,16 @@ impl Actions for Bridge {
         &self,
         id: &str,
     ) -> Option<(crate::types::Composed, Vec<teams_core::FileReference>)> {
-        crate::composed::composition(&self.shared.store.draft(id).ok()??)
+        let record = self.shared.store.draft(id).ok()??;
+        crate::composed::composition(&record).or_else(|| {
+            Some((
+                crate::types::Composed {
+                    text: crate::composed::draft_text(&record.payload)?,
+                    ..Default::default()
+                },
+                vec![],
+            ))
+        })
     }
 
     fn load_draft(&self, conversation_id: &str) -> Option<String> {
@@ -2913,14 +2918,16 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
     let mut notifications = crate::notifications::Notifications::new();
     let mut directory = data::Directory::default();
     let mut live = false;
-    let mut refresh_sidebar = |engine: &Arc<Engine>, live| {
+    let mut online = None;
+    let mut had_live = false;
+    let refresh_sidebar = |engine: &Arc<Engine>, live, directory: &mut data::Directory| {
         let mut contacts = shared.publish_chats(engine);
         contacts.extend(
             state::presence_follow::load_followed(engine.store())
                 .into_iter()
                 .map(|p| p.user_id),
         );
-        request_presence(engine, sidebar_presence(&mut directory, contacts, live));
+        request_presence(engine, sidebar_presence(directory, contacts, live));
     };
     let mut urgent_tick = tokio::time::interval(std::time::Duration::from_secs(10));
     urgent_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2937,7 +2944,24 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
         };
         match event {
             BackendEvent::Live(state) => {
-                live = state == app_backend::backend::LiveState::Live;
+                let connected = state == app_backend::backend::LiveState::Live;
+                if connected
+                    && !live
+                    && had_live
+                    && let Some(engine) = shared.engine()
+                {
+                    directory = data::Directory::default();
+                    refresh_sidebar(&engine, true, &mut directory);
+                    tokio::spawn(async move {
+                        if let Err(error) = engine.resubscribe_presence().await {
+                            app_backend::diagnostics::record(format!(
+                                "Presence renewal failed: {error}"
+                            ));
+                        }
+                    });
+                }
+                live = connected;
+                had_live |= live;
                 shared.publish(Update::Live(state));
             }
             BackendEvent::LiveRetry(retry) => {
@@ -2960,10 +2984,14 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
             }
             BackendEvent::Typing(event) => shared.publish(Update::Typing(event)),
             BackendEvent::Connection(state) => {
+                let previous = online.replace(state == ConnectionState::Online);
                 if state == ConnectionState::Online
                     && let Some(engine) = shared.engine()
                 {
-                    refresh_sidebar(&engine, live);
+                    if previous == Some(false) {
+                        directory = data::Directory::default();
+                    }
+                    refresh_sidebar(&engine, live, &mut directory);
                     refresh_me(&shared, &engine);
                     remember_account(&shared);
                 }
@@ -2981,7 +3009,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                 // The engine exists only after a session, and its cached chats are shown now.
                 // The backend's own Online comes after its first sidebar refresh (and folders),
                 // so set it here; later Connection events, sent after this one, still override it.
-                refresh_sidebar(&engine, live);
+                refresh_sidebar(&engine, live, &mut directory);
                 refresh_me(&shared, &engine);
                 let pending = shared
                     .open
@@ -3054,7 +3082,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                         }
                     }
                     CoreEvent::SidebarChanged | CoreEvent::FoldersChanged => {
-                        refresh_sidebar(&engine, live);
+                        refresh_sidebar(&engine, live, &mut directory);
                     }
                     CoreEvent::PresenceChanged => {
                         notifications.presence_changed(&engine);

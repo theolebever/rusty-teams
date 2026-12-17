@@ -91,7 +91,8 @@ pub fn prune(s: &mut UiState<Bridge>) {
 pub fn forward(s: &UiState<Bridge>, update: &Update) {
     if matches!(
         update,
-        Update::OpenChat(_)
+        Update::OpenMessage { .. }
+            | Update::OpenChat(_)
             | Update::OpenDirect(_)
             | Update::PopOutChat(_)
             | Update::NotificationReply(_)
