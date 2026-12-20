@@ -656,10 +656,15 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    fn right_click(rt: &mut Runtime<UiState<Fake>>, key: &str) {
-        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
-        rt.secondary_down(x, y);
-        rt.secondary_up(x, y);
+    /// The rows come from the shared state (see `view_chatlist` tests); here the menu opens as a
+    /// row's right-click opens it.
+    fn menu_on(rt: &mut Runtime<UiState<Fake>>, id: &str) {
+        rt.update(|s, _| open_menu(s, id, 300.0, 120.0));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn select(rt: &mut Runtime<UiState<Fake>>, id: &str) {
+        rt.update(|s, tx| open_chat(s, id, tx));
         rt.frame(1.0 / 60.0);
     }
 
@@ -670,7 +675,7 @@ mod tests {
     #[test]
     fn chat_menu_and_its_submenu_rows_are_accessible_menu_items() {
         let mut rt = rt();
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         let elements = rt.elements();
         let read = elements
             .iter()
@@ -718,7 +723,7 @@ mod tests {
     #[test]
     fn chat_menu_requests_a_separate_window() {
         let mut rt = rt();
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         click(&mut rt, "menu-pop-out");
         assert!(calls(&rt).contains(&"popout duo".into()));
     }
@@ -726,15 +731,15 @@ mod tests {
     #[test]
     fn right_click_menu_reads_mutes_hides_and_leaves_groups_only() {
         let mut rt = rt();
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         assert!(rt.find("menu-read").is_some() && rt.find("menu-leave").is_none());
         click(&mut rt, "menu-read");
         assert!(rt.find("chat-menu").is_none());
-        right_click(&mut rt, "chat-crew");
+        menu_on(&mut rt, "crew");
         click(&mut rt, "menu-mute");
-        right_click(&mut rt, "chat-crew");
+        menu_on(&mut rt, "crew");
         click(&mut rt, "menu-hide");
-        right_click(&mut rt, "chat-crew");
+        menu_on(&mut rt, "crew");
         click(&mut rt, "menu-leave");
         assert_eq!(
             calls(&rt),
@@ -747,12 +752,34 @@ mod tests {
 
     #[test]
     fn the_more_button_opens_the_same_menu_and_the_backdrop_closes_it() {
-        let mut rt = rt();
-        click(&mut rt, "chat-more-crew");
-        assert!(rt.find("chat-menu").is_some());
-        click(&mut rt, "overlay-backdrop");
-        assert!(rt.find("chat-menu").is_none());
-        assert!(calls(&rt).is_empty());
+        let mut rt = crate::view_chatlist::tests::demo();
+        let id = rt.state.app.as_ref().expect("hosted").state.sidebar.chats[0]
+            .id
+            .clone();
+        for open in ["press", "right-click"] {
+            let (x, y) = rt.find(&format!("chat-{id}")).expect("first chat row");
+            if open == "press" {
+                let (x, y) = rt.find(&format!("chat-more-{id}")).expect("more button");
+                rt.pointer_move(x, y);
+                rt.frame(1.0 / 60.0);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            } else {
+                rt.secondary_down(x, y);
+                rt.secondary_up(x, y);
+            }
+            rt.frame(1.0 / 60.0);
+            assert_eq!(
+                rt.state.chatlist.manage.menu.as_ref().map(|m| m.0.as_str()),
+                Some(id.as_str()),
+                "{open}"
+            );
+            let (x, y) = rt.find("overlay-backdrop").expect("backdrop");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("chat-menu").is_none(), "{open}");
+        }
     }
 
     #[test]
@@ -853,7 +880,7 @@ mod tests {
     fn chat_menu_entries_follow_gpui_order() {
         let mut rt = rt();
         sign_in_as_me(&mut rt);
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         assert_eq!(
             keys_of_menu_rows(&rt),
             [
@@ -887,7 +914,7 @@ mod tests {
         };
         rt.update(|s, _| s.chatlist.folders.push(favorites("f", vec!["duo".into()])));
         rt.frame(1.0 / 60.0);
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         assert!(
             rt.find("menu-sections").is_none(),
             "its only section is the one it is in"
@@ -905,14 +932,14 @@ mod tests {
             })
         });
         rt.frame(1.0 / 60.0);
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         assert!(rt.find("menu-sections").is_some());
     }
 
     #[test]
     fn manage_notifications_has_both_section_titles() {
         let mut rt = rt();
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         click(&mut rt, "menu-notifications");
         assert!(rt.find("menu-heading-mode").is_some());
         assert!(rt.find("menu-heading-desktop").is_some());
@@ -922,10 +949,10 @@ mod tests {
     fn notify_when_available_follows_the_one_to_one_partner_only() {
         let mut rt = rt();
         sign_in_as_me(&mut rt);
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         click(&mut rt, "menu-notify-available");
         assert_eq!(calls(&rt).last().unwrap(), "follow-presence ann ANN true");
-        right_click(&mut rt, "chat-crew");
+        menu_on(&mut rt, "crew");
         assert!(
             rt.find("menu-notify-available").is_none(),
             "a group has no presence to follow"
@@ -935,7 +962,7 @@ mod tests {
     #[test]
     fn notify_when_available_needs_a_real_one_to_one_and_a_known_own_profile() {
         let mut rt = rt();
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         assert!(
             rt.find("menu-notify-available").is_none(),
             "the own profile is not loaded yet"
@@ -944,7 +971,7 @@ mod tests {
         sign_in_as_me(&mut rt);
         rt.update(|s, _| s.details.get_mut("duo").expect("duo").kind = "meeting".into());
         rt.frame(1.0 / 60.0);
-        right_click(&mut rt, "chat-duo");
+        menu_on(&mut rt, "duo");
         assert!(
             rt.find("menu-notify-available").is_none(),
             "a meeting chat of two is not a 1:1"
@@ -954,7 +981,7 @@ mod tests {
     #[test]
     fn members_panel_lists_adds_and_removes() {
         let mut rt = rt();
-        click(&mut rt, "chat-crew");
+        select(&mut rt, "crew");
         click(&mut rt, "participants");
         assert!(rt.find("member-2").is_some());
         click(&mut rt, "member-remove-2");
@@ -971,7 +998,7 @@ mod tests {
         assert_eq!(calls(&rt).last().unwrap(), "add crew 1");
         // 1:1 members cannot be removed.
         click(&mut rt, "overlay-backdrop");
-        click(&mut rt, "chat-duo");
+        select(&mut rt, "duo");
         click(&mut rt, "add-people"); // a 1:1 has no participant count; its add button opens the panel
         assert!(rt.find("member-0").is_some() && rt.find("member-remove-0").is_none());
     }

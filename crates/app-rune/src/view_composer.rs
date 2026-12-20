@@ -1454,10 +1454,7 @@ mod tests {
                 when: "14:05".into(),
             }]))
         });
-        rt.frame(1.0 / 60.0);
-        let (x, y) = rt.find("chat-b").expect("chat row");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
+        rt.update(|s, tx| crate::ui::open_chat(s, "b", tx));
         rt.frame(1.0 / 60.0);
         rt
     }

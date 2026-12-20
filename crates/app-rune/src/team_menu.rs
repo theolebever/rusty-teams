@@ -3,9 +3,16 @@
 use app_backend::schemes::active_palette;
 use rune::*;
 
+use app_backend::ui_locale::tr;
+use state::app_state::AppState;
+use state::channel_menu::{
+    ChannelMenuItem, MenuEntry, TeamMenuItem, TeamMenuState, channel_menu_entries,
+    team_menu_entries,
+};
+
 use crate::types::Actions;
 use crate::ui::{UiState, text, ts};
-use crate::view_chatlist::tone;
+use crate::view_chatlist::{tone, update};
 
 #[derive(Default)]
 pub struct State {
@@ -34,8 +41,8 @@ pub fn more<A: Actions + 'static>(id: &str, channel: bool) -> El {
         .size(24.0, 24.0)
         .center()
         .radius(6.0)
-        .label("More options")
-        .help("More options")
+        .label(tr("sidebar.more_options"))
+        .help(tr("sidebar.more_options"))
         .hover(tone(active_palette().row_hover))
         .on_pointer_move(|s: &mut UiState<A>, at| s.chatlist.team_menu.anchor = (at.x, at.y))
         .on_press(move |s: &mut UiState<A>| {
@@ -63,6 +70,226 @@ fn item<A: Actions + 'static>(
     )
 }
 
+/// Opens the create-channel dialog for `team_id`.
+pub fn open_create<A: Actions>(s: &mut UiState<A>, team_id: &str) {
+    let state = &mut s.chatlist.team_menu;
+    state.menu = None;
+    state.create_team = Some(team_id.to_owned());
+    state.name.clear();
+    state.description.clear();
+    state.private = false;
+}
+
+fn open_edit<A: Actions>(s: &mut UiState<A>, id: &str, delete: bool) {
+    let name = crate::view_chatlist::app(s)
+        .and_then(|app| app.channel_name(id))
+        .unwrap_or_default();
+    let state = &mut s.chatlist.team_menu;
+    state.edit_channel = Some(id.to_owned());
+    state.name = TextEdit::new(&name);
+    state.description.clear();
+    state.delete_confirm = delete;
+    state.pending = false;
+    state.loading = !delete;
+    state.error = None;
+    state.description_ready = false;
+    if !delete {
+        s.actions.load_channel_description(id);
+    }
+}
+
+fn rule(key: &str) -> El {
+    el().key(key.to_owned())
+        .w_full()
+        .h(1.0)
+        .fill(tone(active_palette().border))
+}
+
+fn heading(label: String) -> El {
+    text(label)
+        .font(ts(11.0, 600.0))
+        .color(tone(active_palette().text_muted))
+        .padding(8.0)
+}
+
+/// The channel menu from `channel_menu_entries`, as GPUI's `channel_menu`; its two submenus
+/// are drawn inline under a heading.
+fn channel_menu<A: Actions + 'static>(
+    s: &UiState<A>,
+    app: &AppState,
+    id: &str,
+    mut menu: El,
+) -> El {
+    let menu_state = app.channel_menu_state(id);
+    for (index, entry) in channel_menu_entries(menu_state).into_iter().enumerate() {
+        let item = match entry {
+            MenuEntry::Separator => {
+                menu = menu.child(rule(&format!("channel-menu-rule-{index}")));
+                continue;
+            }
+            MenuEntry::Item(ChannelMenuItem::Notifications) => {
+                menu = notifications(s, app, id, menu);
+                continue;
+            }
+            MenuEntry::Item(ChannelMenuItem::MoveTo) => {
+                menu = menu.child(heading(ChannelMenuItem::MoveTo.label()));
+                for (folder_id, name) in app.channel_move_targets(id) {
+                    let (chat, key) = (id.to_owned(), format!("channel-move-{folder_id}"));
+                    menu = menu.child(item(&name, &key, false, move |s: &mut UiState<A>| {
+                        update(s, |state, cx| state.move_chat(&chat, Some(&folder_id), cx))
+                    }));
+                }
+                continue;
+            }
+            MenuEntry::Item(item) => item,
+        };
+        let key = match item {
+            ChannelMenuItem::Pin | ChannelMenuItem::Unpin => "channel-pin",
+            ChannelMenuItem::RemoveFromSection => "channel-remove-section",
+            ChannelMenuItem::Show | ChannelMenuItem::Hide => "channel-show",
+            ChannelMenuItem::EditChannel => "channel-edit",
+            ChannelMenuItem::ManageChannel => "channel-manage",
+            ChannelMenuItem::CopyLink => "team-copy-link",
+            ChannelMenuItem::DeleteChannel => "channel-delete",
+            ChannelMenuItem::Notifications | ChannelMenuItem::MoveTo => continue,
+        };
+        let chat = id.to_owned();
+        let read_only = s.read_only
+            && !matches!(
+                item,
+                ChannelMenuItem::CopyLink | ChannelMenuItem::ManageChannel
+            );
+        menu = menu.child(
+            self::item(
+                &item.label(),
+                key,
+                false,
+                move |s: &mut UiState<A>| match item {
+                    ChannelMenuItem::EditChannel => open_edit(s, &chat, false),
+                    ChannelMenuItem::DeleteChannel => open_edit(s, &chat, true),
+                    _ => update(s, |state, cx| match item {
+                        ChannelMenuItem::Pin => state.set_channel_pinned(&chat, true, cx),
+                        ChannelMenuItem::Unpin => state.set_channel_pinned(&chat, false, cx),
+                        ChannelMenuItem::RemoveFromSection => state.move_chat(&chat, None, cx),
+                        ChannelMenuItem::Show => state.set_channel_shown(&chat, true, cx),
+                        ChannelMenuItem::Hide => state.set_channel_shown(&chat, false, cx),
+                        ChannelMenuItem::ManageChannel => {
+                            state.manage_channel_in_browser(&chat, cx)
+                        }
+                        ChannelMenuItem::CopyLink => state.copy_channel_link(&chat, cx),
+                        _ => {}
+                    }),
+                },
+            )
+            .disabled(read_only || menu_state.disables(item)),
+        );
+    }
+    menu
+}
+
+fn notifications<A: Actions + 'static>(
+    s: &UiState<A>,
+    app: &AppState,
+    id: &str,
+    mut menu: El,
+) -> El {
+    use store::{ChannelNotificationLevel as Level, ChannelNotifications};
+    let current = app.channel_notifications(id).unwrap_or_default();
+    menu = menu.child(heading(tr("sidebar.notifications")));
+    for (key, label, level) in [
+        (
+            "banner",
+            "sidebar.notify_banner_activity",
+            Level::BannerAndFeed,
+        ),
+        ("feed", "sidebar.notify_activity_only", Level::Feed),
+        ("off", "sidebar.notify_off", Level::Off),
+    ] {
+        let chat = id.to_owned();
+        let changed = ChannelNotifications {
+            level,
+            include_replies: current.include_replies && level != Level::Off,
+        };
+        menu = menu.child(
+            item(
+                &tr(label),
+                &format!("channel-notify-{key}"),
+                current.level == level,
+                move |s: &mut UiState<A>| {
+                    update(s, |state, cx| {
+                        state.set_channel_notifications(&chat, changed, cx)
+                    })
+                },
+            )
+            .disabled(s.read_only),
+        );
+    }
+    let chat = id.to_owned();
+    let replies = ChannelNotifications {
+        include_replies: !current.include_replies,
+        ..current
+    };
+    menu.child(
+        item(
+            &tr("sidebar.include_thread_replies"),
+            "channel-notify-replies",
+            current.include_replies,
+            move |s: &mut UiState<A>| {
+                update(s, |state, cx| {
+                    state.set_channel_notifications(&chat, replies, cx)
+                })
+            },
+        )
+        .disabled(s.read_only || current.level == Level::Off),
+    )
+}
+
+fn team_menu<A: Actions + 'static>(
+    s: &UiState<A>,
+    app: &AppState,
+    id: &str,
+    mut menu: El,
+) -> Option<El> {
+    let entry = app.sidebar.teams.iter().find(|entry| entry.team.id == id)?;
+    let flags = TeamMenuState {
+        hidden: entry.hidden,
+        can_add_channel: entry.rights.add_channel && !s.read_only,
+    };
+    for (index, entry) in team_menu_entries(flags).into_iter().enumerate() {
+        let MenuEntry::Item(item) = entry else {
+            menu = menu.child(rule(&format!("team-menu-rule-{index}")));
+            continue;
+        };
+        let key = match item {
+            TeamMenuItem::AddChannel => "team-create-channel",
+            TeamMenuItem::Show | TeamMenuItem::Hide => "team-show",
+            TeamMenuItem::ManageTeam => "team-manage",
+            TeamMenuItem::CopyLink => "team-copy-link",
+        };
+        let team = id.to_owned();
+        let read_only = s.read_only && matches!(item, TeamMenuItem::Show | TeamMenuItem::Hide);
+        menu = menu.child(
+            self::item(
+                &item.label(),
+                key,
+                false,
+                move |s: &mut UiState<A>| match item {
+                    TeamMenuItem::AddChannel => open_create(s, &team),
+                    _ => update(s, |state, cx| match item {
+                        TeamMenuItem::Show => state.set_team_shown(&team, true, cx),
+                        TeamMenuItem::Hide => state.set_team_shown(&team, false, cx),
+                        TeamMenuItem::ManageTeam => state.open_manage_team(&team, cx),
+                        TeamMenuItem::CopyLink => state.copy_team_link(&team, cx),
+                        TeamMenuItem::AddChannel => {}
+                    }),
+                },
+            )
+            .disabled(read_only),
+        );
+    }
+    Some(menu)
+}
+
 pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     if let Some(id) = &s.chatlist.team_menu.edit_channel {
         return Some(edit_dialog(s, id));
@@ -71,8 +298,9 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         return Some(create_dialog(s, team));
     }
     let (id, channel, x, y) = s.chatlist.team_menu.menu.as_ref()?;
+    let app = crate::view_chatlist::app(s)?;
     let p = active_palette();
-    let mut menu = col()
+    let menu = col()
         .key("team-channel-menu")
         .w(260.0)
         .padding(6.0)
@@ -80,192 +308,11 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         .radius(8.0)
         .fill(tone(p.popup))
         .border(1.0, tone(p.border_strong));
-    let copy_id = id.clone();
-    let is_channel = *channel;
-    menu = menu.child(item(
-        "Copy link",
-        "team-copy-link",
-        false,
-        move |s: &mut UiState<A>| s.actions.copy_team_link(&copy_id, is_channel),
-    ));
-    if !s.read_only {
-        if *channel {
-            let row = s.channel(id)?;
-            if let Some(team) = s
-                .teams
-                .iter()
-                .find(|team| team.channels.iter().any(|channel| channel.id == *id))
-            {
-                let rights = s
-                    .chatlist
-                    .team_details
-                    .get(&team.id)
-                    .map(|details| details.rights)
-                    .unwrap_or_default();
-                for (delete, allowed, label) in [
-                    (false, rights.owner || rights.edit_channel, "Edit channel"),
-                    (
-                        true,
-                        rights.owner || rights.delete_channel,
-                        "Delete channel",
-                    ),
-                ] {
-                    if allowed {
-                        let (id, name) = (id.clone(), row.name.clone());
-                        menu = menu.child(item(
-                            label,
-                            if delete {
-                                "channel-delete"
-                            } else {
-                                "channel-edit"
-                            },
-                            false,
-                            move |s: &mut UiState<A>| {
-                                let state = &mut s.chatlist.team_menu;
-                                state.edit_channel = Some(id.clone());
-                                state.name = TextEdit::new(&name);
-                                state.description.clear();
-                                state.delete_confirm = delete;
-                                state.pending = false;
-                                state.loading = !delete;
-                                state.error = None;
-                                state.description_ready = false;
-                                if !delete {
-                                    s.actions.load_channel_description(&id);
-                                }
-                            },
-                        ));
-                    }
-                }
-            }
-            let pinned = s.chatlist.pinned_channels.contains(id);
-            let chat = id.clone();
-            menu = menu.child(item(
-                if pinned {
-                    "Unpin channel"
-                } else {
-                    "Pin channel"
-                },
-                "channel-pin",
-                false,
-                move |s: &mut UiState<A>| s.actions.set_channel_pinned(&chat, !pinned),
-            ));
-            let (chat, shown) = (id.clone(), row.hidden);
-            menu = menu.child(item(
-                if shown { "Show" } else { "Hide" },
-                "channel-show",
-                false,
-                move |s: &mut UiState<A>| s.actions.set_channel_shown(&chat, shown),
-            ));
-            let chat = id.clone();
-            menu = menu.child(item(
-                "Mark all as read",
-                "channel-read",
-                false,
-                move |s: &mut UiState<A>| s.actions.set_chat_read(&chat, true),
-            ));
-            let current = s
-                .chatlist
-                .channel_details
-                .get(id)
-                .map(|details| details.notifications)
-                .unwrap_or_default();
-            menu = menu.child(
-                text("Channel notifications")
-                    .font(ts(11.0, 600.0))
-                    .color(tone(p.text_muted))
-                    .padding(8.0),
-            );
-            for (key, label, level) in [
-                (
-                    "banner",
-                    "Banner and feed",
-                    store::ChannelNotificationLevel::BannerAndFeed,
-                ),
-                (
-                    "feed",
-                    "Only show in feed",
-                    store::ChannelNotificationLevel::Feed,
-                ),
-                ("off", "Off", store::ChannelNotificationLevel::Off),
-            ] {
-                let chat = id.clone();
-                menu = menu.child(item(
-                    label,
-                    &format!("channel-notify-{key}"),
-                    current.level == level,
-                    move |s: &mut UiState<A>| {
-                        s.actions.set_channel_notifications(
-                            &chat,
-                            store::ChannelNotifications { level, ..current },
-                        )
-                    },
-                ));
-            }
-            let chat = id.clone();
-            menu = menu.child(item(
-                "Include replies",
-                "channel-notify-replies",
-                current.include_replies,
-                move |s: &mut UiState<A>| {
-                    s.actions.set_channel_notifications(
-                        &chat,
-                        store::ChannelNotifications {
-                            include_replies: !current.include_replies,
-                            ..current
-                        },
-                    );
-                },
-            ));
-        } else {
-            let team = s.teams.iter().find(|team| &team.id == id)?;
-            let shown = s
-                .chatlist
-                .team_details
-                .get(id)
-                .is_some_and(|details| details.hidden);
-            let team_id = id.clone();
-            menu = menu.child(item(
-                if shown { "Show" } else { "Hide" },
-                "team-show",
-                false,
-                move |s: &mut UiState<A>| s.actions.set_team_shown(&team_id, shown),
-            ));
-            let channels: Vec<_> = team
-                .channels
-                .iter()
-                .map(|channel| channel.id.clone())
-                .collect();
-            menu = menu.child(item(
-                "Mark all as read",
-                "team-read",
-                false,
-                move |s: &mut UiState<A>| {
-                    for channel in &channels {
-                        s.actions.set_chat_read(channel, true);
-                    }
-                },
-            ));
-            if s.chatlist
-                .team_details
-                .get(id)
-                .is_some_and(|details| details.rights.owner || details.rights.add_channel)
-            {
-                let team_id = id.clone();
-                menu = menu.child(item(
-                    "Add channel",
-                    "team-create-channel",
-                    false,
-                    move |s: &mut UiState<A>| {
-                        s.chatlist.team_menu.create_team = Some(team_id.clone());
-                        s.chatlist.team_menu.name.clear();
-                        s.chatlist.team_menu.description.clear();
-                        s.chatlist.team_menu.private = false;
-                    },
-                ));
-            }
-        }
-    }
+    let menu = if *channel {
+        channel_menu(s, app, id, menu)
+    } else {
+        team_menu(s, app, id, menu)?
+    };
     Some(
         el().key("team-menu-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -477,13 +524,10 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct Fake(std::cell::RefCell<Vec<String>>);
+    struct Fake;
     impl Actions for Fake {
         fn open(&self, _: &str) {}
         fn send(&self, _: crate::types::SendTarget, _: String, _: Vec<teams_core::FileReference>) {}
-        fn set_channel_pinned(&self, id: &str, pinned: bool) {
-            self.0.borrow_mut().push(format!("pin {id} {pinned}"));
-        }
     }
 
     #[test]
@@ -512,101 +556,99 @@ mod tests {
         assert!(!s.chatlist.team_menu.pending);
     }
 
-    #[test]
-    fn notification_rows_use_selected_state_instead_of_a_text_check() {
-        use crate::types::ChannelDetails;
-
-        let mut s = UiState::new(Fake::default());
-        s.screens.screen = crate::screens::Screen::Teams;
-        s.teams.push(crate::types::TeamRow {
-            id: "team".into(),
-            name: "Team".into(),
-            channels: vec![crate::types::ChannelRow {
-                id: "channel".into(),
-                name: "General".into(),
-                hidden: false,
-                unread: false,
-            }],
-        });
-        s.chatlist.channel_details.insert(
-            "channel".into(),
-            ChannelDetails {
-                notifications: store::ChannelNotifications {
-                    level: store::ChannelNotificationLevel::BannerAndFeed,
-                    include_replies: true,
-                },
-                ..Default::default()
-            },
-        );
-        open(&mut s, "channel", true, 200.0, 100.0);
-        let mut rt = Runtime::new(
-            s,
-            crate::ui::view::<Fake>,
-            (1280.0, 800.0),
-            Env {
-                system_dark: false,
-                scale: 1.0,
-            },
-        );
-        rt.frame(1.0);
-        let elements = rt.elements();
-        let row = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("no element {key}"))
+    fn menu_for(channel: bool) -> (Runtime<UiState<Fake>>, String) {
+        let mut rt = crate::view_chatlist::tests::hosted(Fake::default());
+        let team = rt.state.app.as_ref().unwrap().state.sidebar.teams[0].clone();
+        let id = if channel {
+            team.channels[0].id.clone()
+        } else {
+            team.team.id.clone()
         };
-        for (key, label) in [
-            ("channel-notify-banner", "Banner and feed"),
-            ("channel-notify-replies", "Include replies"),
-        ] {
-            let e = row(key);
-            assert_eq!(e.role, "menuitem", "{key}");
-            assert_eq!(e.label.as_deref(), Some(label), "{key}");
-            assert!(
-                e.focusable && e.item_selected,
-                "{key} should be a selected menu row"
-            );
-            assert_eq!(e.fill.a, 0.0, "{key} is filled at rest");
-        }
-        assert!(
-            elements
-                .iter()
-                .all(|e| e.text.as_deref().is_none_or(|text| !text.contains('✓'))),
-            "no textual checkmarks in the menu"
-        );
+        rt.update(|s, _| {
+            s.screens.screen = crate::screens::Screen::Teams;
+            open(s, &id, channel, 200.0, 100.0);
+        });
+        crate::view_chatlist::tests::frame(&mut rt);
+        (rt, id)
+    }
+
+    fn menu_labels(rt: &Runtime<UiState<Fake>>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .filter_map(|e| e.label)
+            .collect()
     }
 
     #[test]
-    fn channel_menu_pins_the_channel() {
-        let mut s = UiState::new(Fake::default());
-        s.screens.screen = crate::screens::Screen::Teams;
-        s.teams.push(crate::types::TeamRow {
-            id: "team".into(),
-            name: "Team".into(),
-            channels: vec![crate::types::ChannelRow {
-                id: "channel".into(),
-                name: "General".into(),
-                hidden: false,
-                unread: false,
-            }],
-        });
-        open(&mut s, "channel", true, 200.0, 100.0);
-        let mut rt = Runtime::new(
-            s,
-            crate::ui::view::<Fake>,
-            (1280.0, 800.0),
-            Env {
-                system_dark: false,
-                scale: 1.0,
-            },
+    fn channel_menu_follows_the_shared_entries() {
+        let _guard = app_backend::ui_locale::locale_test_lock();
+        app_backend::ui_locale::apply_locale("en");
+        let (rt, id) = menu_for(true);
+        let app = &rt.state.app.as_ref().unwrap().state;
+        let expected: Vec<String> = channel_menu_entries(app.channel_menu_state(&id))
+            .into_iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(ChannelMenuItem::Notifications | ChannelMenuItem::MoveTo) => None,
+                MenuEntry::Item(item) => Some(item.label()),
+                MenuEntry::Separator => None,
+            })
+            .collect();
+        let labels = menu_labels(&rt);
+        for label in &expected {
+            assert!(labels.contains(label), "{label} missing from {labels:?}");
+        }
+        assert!(labels.contains(&tr("sidebar.notify_banner_activity")));
+        assert!(labels.contains(&tr("sidebar.include_thread_replies")));
+    }
+
+    #[test]
+    fn notification_rows_mark_the_current_level() {
+        let (rt, id) = menu_for(true);
+        let level = rt
+            .state
+            .app
+            .as_ref()
+            .unwrap()
+            .state
+            .channel_notifications(&id)
+            .unwrap_or_default()
+            .level;
+        let key = match level {
+            store::ChannelNotificationLevel::BannerAndFeed => "channel-notify-banner",
+            store::ChannelNotificationLevel::Feed => "channel-notify-feed",
+            store::ChannelNotificationLevel::Off => "channel-notify-off",
+        };
+        let elements = rt.elements();
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"));
+        assert_eq!(row.role, "menuitem");
+        assert!(
+            row.focusable && row.item_selected,
+            "{key} should be selected"
         );
-        rt.frame(1.0);
-        let (x, y) = rt.find("channel-pin").expect("pin menu item");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(*rt.state.actions.0.borrow(), ["pin channel true"]);
+        assert_eq!(row.fill.a, 0.0, "{key} is filled at rest");
+    }
+
+    #[test]
+    fn channel_menu_pins_the_channel_in_the_shared_state() {
+        let (mut rt, id) = menu_for(true);
+        crate::view_chatlist::tests::click(&mut rt, "channel-pin");
+        let pinned = rt.state.app.as_ref().unwrap().state.channel_pinned(&id);
+        assert!(pinned);
         assert!(rt.state.chatlist.team_menu.menu.is_none());
+    }
+
+    #[test]
+    fn team_menu_follows_the_shared_entries() {
+        let _guard = app_backend::ui_locale::locale_test_lock();
+        app_backend::ui_locale::apply_locale("en");
+        let (rt, _) = menu_for(false);
+        let labels = menu_labels(&rt);
+        assert!(labels.contains(&TeamMenuItem::ManageTeam.label()));
+        assert!(labels.contains(&TeamMenuItem::CopyLink.label()));
+        assert!(labels.contains(&TeamMenuItem::Hide.label()));
     }
 }

@@ -231,16 +231,7 @@ impl Shared {
                         })
                     })
                     .collect();
-                match engine.pinned_channels() {
-                    Ok(pinned) => self.publish(Update::TeamMetadata {
-                        teams,
-                        channels,
-                        pinned,
-                    }),
-                    Err(error) => app_backend::diagnostics::record(format!(
-                        "Rune: pinned channels unavailable: {error}"
-                    )),
-                }
+                self.publish(Update::TeamMetadata { teams, channels });
                 let me = engine
                     .store()
                     .meta(META_USER_ID)
@@ -264,6 +255,12 @@ impl Shared {
                         .flat_map(|chat| &chat.members)
                         .filter_map(|member| member.user_id.clone())
                         .chain(pictures)
+                        .chain(
+                            sidebar
+                                .teams
+                                .iter()
+                                .map(|team| teams_core::team_avatar_key(&team.team.id)),
+                        )
                         .collect(),
                 );
                 self.warm_recent(&sidebar.chats);
@@ -328,10 +325,6 @@ impl Shared {
                         self.publish(Update::Status(format!("Sections unavailable: {error}")))
                     }
                 }
-                self.publish(Update::ChatPaging {
-                    more: engine.has_older_chats(),
-                    loading: engine.is_loading_older_chats(),
-                });
                 contacts
             }
             Err(error) => {
@@ -1344,26 +1337,6 @@ impl Actions for Bridge {
             });
         });
     }
-    fn set_channel_pinned(&self, id: &str, pinned: bool) {
-        self.chat_task(id, "pin channel", move |engine, id| async move {
-            engine.set_channel_pinned(&id, pinned).await
-        });
-    }
-    fn set_channel_shown(&self, id: &str, shown: bool) {
-        self.chat_task(
-            id,
-            "change channel visibility",
-            move |engine, id| async move { engine.set_channel_shown(&id, shown).await },
-        );
-    }
-    fn set_team_shown(&self, id: &str, shown: bool) {
-        self.chat_task(id, "change team visibility", move |engine, id| async move {
-            engine.set_team_shown(&id, shown).await
-        });
-    }
-    fn set_channel_notifications(&self, id: &str, notifications: store::ChannelNotifications) {
-        self.chat_task(id, "change channel notifications", move |engine, id| async move { engine.set_channel_notifications(&id, notifications).await });
-    }
     fn create_channel(&self, team: &str, name: &str, description: &str, private: bool) {
         let (name, description) = (name.to_owned(), description.to_owned());
         self.chat_task(team, "create channel", move |engine, team| async move {
@@ -1379,20 +1352,6 @@ impl Actions for Bridge {
                     },
                 )
                 .await
-        });
-    }
-    fn copy_team_link(&self, id: &str, channel: bool) {
-        let Some(engine) = self.shared.engine() else {
-            return;
-        };
-        let (shared, id) = (self.shared.clone(), id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
-            let result = if channel {
-                engine.channel_link(&id).await
-            } else {
-                engine.team_link(&id).await
-            };
-            shared.publish(Update::CopyLink(result.map_err(|error| error.to_string())));
         });
     }
     fn save_message(&self, conversation: &str, message: &str, root: Option<String>) {
@@ -1420,12 +1379,6 @@ impl Actions for Bridge {
             ));
         });
     }
-    fn change_folders(&self, change: teams_core::FolderChange) {
-        self.chat_task("", "change section", move |engine, _| async move {
-            engine.change_folders(change).await
-        });
-    }
-
     fn move_to_folder(&self, id: &str, folder: &str) {
         let folder = folder.to_owned();
         self.chat_task(id, "move chat", move |engine, id| async move {
@@ -1440,33 +1393,6 @@ impl Actions for Bridge {
             "remove chat from section",
             move |engine, id| async move { engine.remove_from_folder(&id, &folder).await },
         );
-    }
-
-    fn set_folder_expanded(&self, id: &str, expanded: bool) {
-        self.chat_task(
-            id,
-            "change section expansion",
-            move |engine, id| async move {
-                engine.set_folder_expanded(&id, expanded).await?;
-                engine.store().set_folder_expanded(&id, expanded)?;
-                Ok(())
-            },
-        );
-    }
-
-    fn load_older_chats(&self) {
-        let Some(engine) = self.shared.engine() else {
-            return;
-        };
-        let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
-            if let Err(error) = engine.load_older_chats().await {
-                shared.publish(Update::Status(format!(
-                    "Could not load older chats: {error}"
-                )));
-            }
-            shared.publish_chats(&engine);
-        });
     }
 
     fn set_chat_notifications(
@@ -3265,8 +3191,11 @@ fn status_text(state: &ConnectionState) -> String {
 }
 
 /// Newest activity first; chats without activity last.
+/// The search and switcher rows. Ordered and labelled by the time GPUI's chat list shows: the
+/// preview's, else the last message's.
 pub fn chat_rows(mut chats: Vec<ChatRecord>, now: DateTime<Local>) -> Vec<ChatRow> {
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at));
+    let shown_at = |chat: &ChatRecord| chat.preview_at.or(chat.last_message_at);
+    chats.sort_by_key(|chat| std::cmp::Reverse(shown_at(chat)));
     chats
         .iter()
         .map(|chat| ChatRow {
@@ -3274,9 +3203,14 @@ pub fn chat_rows(mut chats: Vec<ChatRecord>, now: DateTime<Local>) -> Vec<ChatRo
             title: chat.display_title(),
             preview: chat_preview(chat),
             unread: chat.unread,
-            when: chat
-                .last_message_at
-                .map(|at| format_when(at, now, false))
+            when: shown_at(chat)
+                .map(|at| {
+                    app_backend::format::list_time_label(
+                        at,
+                        now.date_naive(),
+                        app_base::format::Zone::Local,
+                    )
+                })
                 .unwrap_or_default(),
         })
         .collect()
@@ -3414,7 +3348,6 @@ fn is_snapshot(update: &Update) -> bool {
             | Update::TeamMetadata { .. }
             | Update::SectionSettings(_)
             | Update::Folders(_)
-            | Update::ChatPaging { .. }
     )
 }
 

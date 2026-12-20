@@ -408,6 +408,6 @@ mod tests {
         click(&mut rt, "chat-search-clear");
         assert!(rt.state.global_search.results.is_none());
         assert!(rt.state.global_search.edit.text.is_empty());
-        assert!(rt.find("chat-a").is_some());
+        assert!(rt.find("chat-search-results").is_none());
     }
 }

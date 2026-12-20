@@ -222,14 +222,9 @@ pub enum Update {
     TeamMetadata {
         teams: std::collections::HashMap<String, TeamDetails>,
         channels: std::collections::HashMap<String, ChannelDetails>,
-        pinned: Vec<String>,
     },
     CopyLink(Result<String, String>),
     Folders(Vec<teams_core::ChatFolder>),
-    ChatPaging {
-        more: bool,
-        loading: bool,
-    },
     Saved(Result<Vec<teams_core::SavedMessage>, String>),
     /// Directory search answer for `query` (`new_chat.rs`).
     People {
@@ -526,17 +521,9 @@ pub trait Actions {
         _query: String,
     ) {
     }
-    fn set_channel_pinned(&self, _id: &str, _pinned: bool) {}
-    fn set_channel_shown(&self, _id: &str, _shown: bool) {}
-    fn set_team_shown(&self, _id: &str, _shown: bool) {}
-    fn set_channel_notifications(&self, _id: &str, _notifications: store::ChannelNotifications) {}
-    fn copy_team_link(&self, _id: &str, _channel: bool) {}
     fn create_channel(&self, _team: &str, _name: &str, _description: &str, _private: bool) {}
-    fn change_folders(&self, _change: teams_core::FolderChange) {}
     fn move_to_folder(&self, _id: &str, _folder: &str) {}
     fn remove_from_folder(&self, _id: &str, _folder: &str) {}
-    fn set_folder_expanded(&self, _id: &str, _expanded: bool) {}
-    fn load_older_chats(&self) {}
     fn set_chat_notifications(
         &self,
         _id: &str,

@@ -110,6 +110,15 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../assets/fluent/notifications_off.svg"),
     ),
     (
+        "notification_important_fill",
+        include_str!("../../app/assets/symbols/notification_important_fill.svg"),
+    ),
+    (
+        "meeting_live",
+        include_str!("../../app/assets/symbols/meeting_live.svg"),
+    ),
+    ("tag", include_str!("../../app/assets/symbols/tag.svg")),
+    (
         "person_add",
         include_str!("../assets/fluent/person_add.svg"),
     ),

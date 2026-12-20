@@ -83,6 +83,37 @@ pub fn person<A: crate::types::Actions + 'static>(
     root
 }
 
+/// A team's picture on a rounded square, as GPUI's `team_avatar`: its photo once loaded, else
+/// the name's initials.
+pub fn team<A: crate::types::Actions + 'static>(
+    s: &crate::ui::UiState<A>,
+    name: &str,
+    team_id: &str,
+    size: f32,
+) -> El {
+    let radius = size / 4.0;
+    let key = teams_core::team_avatar_key(team_id);
+    if let Some(image) = photo(s, Some(&key)) {
+        return el()
+            .size(size, size)
+            .radius(radius)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill)
+            .label(name);
+    }
+    let palette = active_palette();
+    el().size(size, size)
+        .radius(radius)
+        .fill(rgb(
+            palette.avatar_palette[palette_index(name, palette.avatar_palette.len())]
+        ))
+        .center()
+        .child(
+            text(initials(name))
+                .font(ts((size * INITIALS_RATIO).round(), 600.0))
+                .color(rgb(WHITE)),
+        )
+}
+
 /// A chat's avatar: the other person, the group's own picture, else two of its members as a pair.
 pub fn chat<A: crate::types::Actions + 'static>(
     s: &crate::ui::UiState<A>,

@@ -130,6 +130,7 @@ pub fn attach<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, wake: Wak
     if let Some(claimed) = s.actions.claimed_outbox() {
         hosted.state.outbox_claimed = claimed;
     }
+    s.screens.activity_seen_ms = state::activity::service::seen_locally_ms(&hosted.state.store);
     s.app = Some(hosted);
 }
 

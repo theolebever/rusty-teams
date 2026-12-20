@@ -68,6 +68,7 @@ mod types;
 mod ui;
 mod updates;
 mod video;
+mod view_channels;
 mod view_chatlist;
 mod view_chrome;
 mod view_composer;
@@ -481,6 +482,7 @@ fn demo_init() -> UiState<DemoActions> {
         app.state.sidebar.teams.clone(),
     )));
     let initial = state::demo::first_selection().conversation_id().to_owned();
+    s.screens.activity_seen_ms = state::activity::service::seen_locally_ms(&app.state.store);
     s.app = Some(app);
     s.apply(Update::Status("Online".into()));
     s.status = app_backend::ui_locale::tr("rune.demo_online");

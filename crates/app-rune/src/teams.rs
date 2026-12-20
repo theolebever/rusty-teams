@@ -29,7 +29,6 @@ pub fn overview<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>) -
     // Teams lays its cards out three across: avatar and name side by side, the detail beneath.
     let mut tiles = col().w_full().equal_columns(3).gap(16.0);
     for team in &s.teams {
-        let team_id = team.id.clone();
         let channel = team.channels.first().map(|c| c.id.clone());
         let mut tile = col()
             .key(format!("team-card-{}", team.id))
@@ -67,9 +66,6 @@ pub fn overview<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>) -
             tile = tile
                 .hover(c("#EBEBEB"))
                 .on_press_tx(move |s: &mut UiState<A>, tx| {
-                    if !s.expanded_teams.contains(&team_id) {
-                        s.expanded_teams.push(team_id.clone());
-                    }
                     crate::ui::open_chat(s, &channel, tx);
                 });
         }

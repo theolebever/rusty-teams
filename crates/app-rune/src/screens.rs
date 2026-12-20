@@ -105,6 +105,8 @@ pub struct ScreenState {
     /// Screens left by going back, newest last; any other navigation clears it.
     forward: Vec<(Screen, Option<String>)>,
     pub activity: ActivitySnapshot,
+    /// When the Activity feed was last opened; the bell counts only what came after.
+    pub activity_seen_ms: i64,
     pub calendar: Vec<CalendarRow>,
     pub agenda: Vec<chatsvc::CalendarEvent>,
     pub week: NaiveDate,
@@ -136,6 +138,7 @@ impl Default for ScreenState {
             back: Vec::new(),
             forward: Vec::new(),
             activity: ActivitySnapshot::default(),
+            activity_seen_ms: 0,
             calendar: Vec::new(),
             agenda: Vec::new(),
             week: monday(Local::now().date_naive()),
@@ -232,6 +235,11 @@ fn restore<A: Actions>(s: &mut UiState<A>, screen: Screen, chat: Option<String>,
     }
 }
 
+/// The count on the Activity bell: what counts for it and came after the feed was last seen.
+pub(crate) fn bell_count<A: Actions>(s: &UiState<A>) -> usize {
+    state::activity::server::feed_of(&s.screens.activity, s.screens.activity_seen_ms).bell_count()
+}
+
 fn enter<A: Actions>(s: &mut UiState<A>, screen: Screen) {
     if s.screens.screen != screen {
         crate::view_composer::stop_typing(s);
@@ -252,6 +260,13 @@ fn enter<A: Actions>(s: &mut UiState<A>, screen: Screen) {
         s.pin_index = 0;
     }
     s.screens.screen = screen;
+    // Teams resets the bell when the feed opens, as GPUI's `ActivityModel::mark_seen`.
+    if screen == Screen::Activity
+        && bell_count(s) > 0
+        && let Some(app) = &s.app
+    {
+        s.screens.activity_seen_ms = state::activity::service::store_seen_now(&app.state.store);
+    }
     if screen == Screen::Calendar {
         reload_calendar(s);
     }
@@ -356,27 +371,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
         Screen::Calls => crate::calls::view(s),
         Screen::Settings => crate::settings::view(s, width),
         Screen::Chat => col(),
-        Screen::Teams => col()
-            .key("teams")
-            .w(320.0)
-            .h_full()
-            .min_h(0.0)
-            .child(
-                text("Teams")
-                    .font(style(18.0, 600.0))
-                    .color(color("#242424"))
-                    .padding(20.0),
-            )
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .w_full()
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(crate::view_chatlist::teams(s)),
-            ),
+        Screen::Teams => crate::view_channels::screen(s),
         Screen::Agents => crate::agent_panel::view(s),
     }
 }

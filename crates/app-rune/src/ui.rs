@@ -69,7 +69,6 @@ pub struct UiState<A: Actions> {
     pub chats: Vec<ChatRow>,
     pub selected: Option<String>,
     pub teams: Vec<TeamRow>,
-    pub expanded_teams: Vec<String>,
     pub chatlist: crate::view_chatlist::ChatListState,
     /// Messages of `selected`, oldest first.
     pub messages: Vec<MessageRow>,
@@ -194,7 +193,6 @@ impl<A: Actions> UiState<A> {
             chats: Vec::new(),
             selected: None,
             teams: Vec::new(),
-            expanded_teams: Vec::new(),
             chatlist: Default::default(),
             messages: Vec::new(),
             outbox: Vec::new(),
@@ -726,20 +724,11 @@ impl<A: Actions> UiState<A> {
                 self.toast.show(error);
             }
             Update::Folders(folders) => self.chatlist.folders = folders,
-            Update::ChatPaging { more, loading } => {
-                self.chatlist.has_older = more;
-                self.chatlist.loading_older = loading;
-            }
             Update::Saved(result) => self.chatlist.saved = Some(result),
             Update::Teams(rows) => self.teams = rows,
-            Update::TeamMetadata {
-                teams,
-                channels,
-                pinned,
-            } => {
+            Update::TeamMetadata { teams, channels } => {
                 self.chatlist.team_details = teams;
                 self.chatlist.channel_details = channels;
-                self.chatlist.pinned_channels = pinned;
             }
             Update::CopyLink(result) => match result {
                 Ok(link) => self.chatlist.copy_link = Some(link),
@@ -1009,6 +998,9 @@ pub(crate) fn restore_chat<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx
         s.nav.touch(previous);
     }
     s.selected = Some(id.to_owned());
+    if s.channel(id).is_some() {
+        crate::view_chatlist::update(s, |state, cx| state.expand_team_of(id, cx));
+    }
     s.shared_open = false;
     s.details_open = false;
     s.library = Default::default();
@@ -1317,6 +1309,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
         .children(crate::status_menu::layer(s))
         .children(crate::view_chrome::more_menu(s))
         .children(crate::view_chatlist::more_menu(s))
+        .children(crate::view_channels::menus(s))
         .children(crate::team_menu::layer(s))
         .children(if prejoin {
             Vec::new()
@@ -1546,6 +1539,13 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
+    /// Opens a chat or channel the way pressing its row does; the rows themselves come from the
+    /// shared state and are tested in `view_chatlist` and `view_channels`.
+    fn open(rt: &mut Runtime<UiState<Fake>>, id: &str) {
+        rt.update(|s, tx| open_chat(s, id, tx));
+        rt.frame(1.0 / 60.0);
+    }
+
     fn press(rt: &mut Runtime<UiState<Fake>>, key: Key, mods: Mods) {
         rt.key(KeyEvent { key, mods });
         rt.frame(1.0 / 60.0);
@@ -1652,7 +1652,7 @@ mod tests {
             &mut rt,
             Update::Chats(vec![chat("a", "Ada"), chat("b", "Bo")]),
         );
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         let mut own = msg("own", "Me", "deleted", true);
         own.deleted = true;
         let mut other = msg("other", "Ada", "deleted", false);
@@ -1683,7 +1683,7 @@ mod tests {
         assert!(rt.find("undo-delete-other").is_none());
         click(&mut rt, "undo-delete-own");
         assert_eq!(calls(&rt).last().unwrap(), "undo a own");
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         apply(
             &mut rt,
             Update::Messages {
@@ -1692,7 +1692,7 @@ mod tests {
             },
         );
         assert!(rt.find("undo-delete-own").is_none());
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         apply(
             &mut rt,
             Update::Messages {
@@ -1732,7 +1732,7 @@ mod tests {
                 }],
             }]),
         );
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         rt.update(|s, _| s.composer = TextEdit::new("Keep this draft"));
         rt.frame(1.0);
         click(&mut rt, "nav-Teams");
@@ -1745,7 +1745,7 @@ mod tests {
         rt.frame(3.0);
         assert_eq!(rt.state.selected.as_deref(), Some("a"));
         assert_eq!(rt.state.composer.text, "Keep this draft");
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         assert_eq!(rt.state.composer.text, "Keep this draft");
     }
 
@@ -1796,18 +1796,6 @@ mod tests {
     }
 
     #[test]
-    fn chats_update_shows_rows() {
-        let mut rt = rt();
-        apply(
-            &mut rt,
-            Update::Chats(vec![chat("a", "Ada"), chat("b", "Bo")]),
-        );
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("chat-a").is_some() && rt.find("chat-b").is_some());
-        assert!(rt.find("chat-c").is_none());
-    }
-
-    #[test]
     fn team_expansion_opens_channel_and_posts() {
         let mut rt = rt();
         apply(
@@ -1824,10 +1812,7 @@ mod tests {
             }]),
         );
         assert!(rt.find("channel-channel").is_none());
-        // Teams live on their own rail screen, not in the chat list.
-        click(&mut rt, "nav-Teams");
-        click(&mut rt, "team-team");
-        click(&mut rt, "channel-channel");
+        open(&mut rt, "channel");
         assert_eq!(rt.state.selected.as_deref(), Some("channel"));
         assert_eq!(calls(&rt), ["open channel"]);
         click(&mut rt, "composer");
@@ -1842,19 +1827,17 @@ mod tests {
             },
         );
         assert!(rt.find("msg-post").is_some());
-        click(&mut rt, "team-team");
-        assert!(rt.find("channel-channel").is_none());
     }
 
     #[test]
-    fn clicking_a_chat_selects_it_and_opens_it() {
+    fn opening_a_chat_selects_it_and_asks_the_bridge() {
         let mut rt = rt();
         apply(
             &mut rt,
             Update::Chats(vec![chat("a", "Ada"), chat("b", "Bo")]),
         );
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         assert_eq!(rt.state.selected.as_deref(), Some("b"));
         assert_eq!(calls(&rt), ["open b"]);
     }
@@ -1867,7 +1850,7 @@ mod tests {
             Update::Chats(vec![chat("a", "Ada"), chat("b", "Bo")]),
         );
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         apply(
             &mut rt,
             Update::Messages {
@@ -1895,7 +1878,7 @@ mod tests {
         let mut rt = rt();
         apply(&mut rt, Update::Chats(vec![chat("b", "Bo")]));
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         click(&mut rt, "composer");
         press(&mut rt, Key::Text("  hello".into()), Mods::default());
         click(&mut rt, "send");
@@ -1908,7 +1891,7 @@ mod tests {
         let mut rt = rt();
         apply(&mut rt, Update::Chats(vec![chat("b", "Bo")]));
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         click(&mut rt, "composer");
         press(&mut rt, Key::Text("   ".into()), Mods::default());
         press(&mut rt, Key::Enter, Mods::default());
@@ -1924,7 +1907,7 @@ mod tests {
         let mut rt = rt();
         apply(&mut rt, Update::Chats(vec![chat("b", "Bo")]));
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         let long = (0..12)
             .map(|n| format!("line {n}"))
             .collect::<Vec<_>>()
@@ -1955,7 +1938,7 @@ mod tests {
         let mut rt = rt();
         apply(&mut rt, Update::Chats(vec![chat("b", "Bo")]));
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         apply(
             &mut rt,
             Update::SendFailed {
@@ -1982,10 +1965,10 @@ mod tests {
             &mut rt,
             Update::Chats(vec![chat("a", "Ada"), chat("b", "Bo")]),
         );
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         click(&mut rt, "composer");
         press(&mut rt, Key::Text("draft a".into()), Mods::default());
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         assert!(rt.state.composer.text.is_empty());
         click(&mut rt, "composer");
         press(&mut rt, Key::Text("draft b".into()), Mods::default());
@@ -2005,7 +1988,7 @@ mod tests {
         );
         assert_eq!(rt.state.composer.text, "draft b");
         assert!(rt.state.send_error.is_none());
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         assert_eq!(rt.state.composer.text, "failed\ndraft a");
         assert!(
             rt.state
@@ -2014,7 +1997,7 @@ mod tests {
                 .unwrap()
                 .contains("could not be confirmed")
         );
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         assert_eq!(rt.state.composer.text, "draft b");
     }
 
@@ -2022,7 +2005,7 @@ mod tests {
     fn failed_send_preserves_new_text_in_the_same_chat() {
         let mut rt = rt();
         apply(&mut rt, Update::Chats(vec![chat("a", "Ada")]));
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         click(&mut rt, "composer");
         press(&mut rt, Key::Text("sent".into()), Mods::default());
         click(&mut rt, "send");
@@ -2052,7 +2035,7 @@ mod tests {
             &mut rt,
             Update::Chats(vec![chat("a", "Ada"), chat("b", "Bo")]),
         );
-        click(&mut rt, "chat-b");
+        open(&mut rt, "b");
         apply(
             &mut rt,
             Update::ComposeFailed {
@@ -2087,7 +2070,7 @@ mod tests {
             },
         );
         assert!(rt.state.compose.gifs.is_empty());
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         assert_eq!(rt.state.compose.gifs.len(), 1);
         assert_eq!(rt.state.compose.mentions.chosen.len(), 1);
         assert_eq!(
@@ -2115,9 +2098,7 @@ mod tests {
                 }],
             }]),
         );
-        click(&mut rt, "nav-Teams");
-        click(&mut rt, "team-team");
-        click(&mut rt, "channel-channel");
+        open(&mut rt, "channel");
         apply(
             &mut rt,
             Update::Messages {
@@ -2153,7 +2134,7 @@ mod tests {
     fn deleting_requires_confirmation() {
         let mut rt = rt();
         apply(&mut rt, Update::Chats(vec![chat("a", "Ada")]));
-        click(&mut rt, "chat-a");
+        open(&mut rt, "a");
         let mut row = msg("m", "Me", "hello", true);
         row.can_delete = true;
         apply(

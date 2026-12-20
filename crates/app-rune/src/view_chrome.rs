@@ -279,13 +279,22 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
         .fill(tone(active_palette().surface))
         .items_center()
         .gap(2.0);
-    let activity = &s.screens.activity;
-    let activity_unread = activity
-        .items
-        .iter()
-        .filter(|item| activity.counts_for_bell(item))
-        .count();
+    let activity_unread = crate::screens::bell_count(s);
     let combined = s.chatlist.combined;
+    // GPUI's rail: items the account context or the tenant has no use for stay off it.
+    let shown = |screen: Screen| {
+        let Some(app) = &s.app else {
+            return true;
+        };
+        let caps = app.state.mode.capabilities();
+        match screen {
+            Screen::Teams => caps.teams_and_channels,
+            Screen::Calendar => app.state.calendar_available(),
+            Screen::Calls => caps.calls(),
+            Screen::Agents => caps.mcp_agents,
+            _ => true,
+        }
+    };
     // The combined view (Rune-only) lists channels with the chats, so it counts them there.
     let combined_channels = if combined {
         s.visible_channels()
@@ -300,7 +309,7 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
         channels,
         usize::from(s.agent.running),
     ) {
-        if combined && item.screen == Screen::Teams {
+        if (combined && item.screen == Screen::Teams) || !shown(item.screen) {
             continue;
         }
         let active = s.screens.screen == item.screen

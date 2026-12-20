@@ -642,7 +642,8 @@ mod runtime_tests {
                 when: String::new(),
             }]),
         );
-        click(rt, "chat-a");
+        rt.update(|s, tx| crate::ui::open_chat(s, "a", tx));
+        rt.frame(1.0 / 60.0);
         let row = MessageRow {
             forwarded: false,
             importance: Default::default(),
