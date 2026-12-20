@@ -69,8 +69,12 @@ pub fn environment(engine: &Engine, chat_in_foreground: bool, native_in_call: bo
         .ok()
         .flatten()
         .and_then(|id| engine.presence(&id));
+    let now = Utc::now();
+    // As `AppState::notifications_paused`: a manual pause or the weekly schedule.
     let paused =
-        app_backend::notify::pause::is_paused(app_backend::notify::pause::load(store), Utc::now());
+        app_backend::notify::pause::is_paused(app_backend::notify::pause::load(store), now)
+            || state::notify::pause::WeeklyPause::load(store)
+                .active(now.with_timezone(&chrono::Local).naive_local());
     Environment {
         chat_in_foreground,
         system_quiet: system_quiet(),
@@ -102,36 +106,17 @@ pub(crate) fn system_quiet() -> bool {
     false
 }
 
-/// What the taskbar button counts, as GPUI's `taskbar_badge_count`: unmuted unread chats, the
-/// Activity bell and, with the adaptive rail on, each channel with an unread @mention.
+/// What the taskbar button counts: GPUI's `taskbar_badge_count` over the hosted state's chat
+/// list and the Activity feed.
 pub fn badge_count<A: crate::types::Actions>(s: &crate::ui::UiState<A>) -> usize {
-    let activity = &s.screens.activity;
-    let muted = |id: &str| s.details.get(id).is_some_and(|details| details.muted);
-    let chats = s
-        .chats
-        .iter()
-        .filter(|chat| chat.unread && !muted(&chat.id))
-        .count();
-    let bell = activity
-        .items
-        .iter()
-        .filter(|item| activity.counts_for_bell(item))
-        .count();
-    let channels = if s.section_settings.adaptive_rail() {
-        let ids = s
-            .teams
-            .iter()
-            .flat_map(|team| &team.channels)
-            .map(|channel| channel.id.as_str())
-            .collect();
-        state::notify::taskbar::channels_with_mentions(
-            &state::activity::server::feed_of(activity, 0),
-            &ids,
-        )
-    } else {
-        0
+    let Some(app) = crate::view_chatlist::app(s) else {
+        return 0;
     };
-    chats + bell + channels
+    state::notify::taskbar::taskbar_badge_count(
+        &app.sidebar,
+        &state::activity::server::feed_of(&s.screens.activity, s.screens.activity_seen_ms),
+        app.directory.section_settings.adaptive_rail(),
+    )
 }
 
 /// Rings while a call comes in (`rules::ringtone_for`) and flashes the taskbar when it starts;
@@ -483,51 +468,21 @@ mod tests {
     }
 
     #[test]
-    fn the_badge_skips_muted_chats_and_counts_channel_mentions_with_the_adaptive_rail() {
-        use crate::types::{ChannelRow, ChatDetails, ChatRow, TeamRow, Update};
-        let mut s = UiState::new(Fake::default());
-        let chat = |id: &str| ChatRow {
-            id: id.into(),
-            title: id.into(),
-            preview: String::new(),
-            unread: true,
-            when: String::new(),
-        };
-        s.apply(Update::Chats(vec![chat("open"), chat("muted")]));
-        s.details.insert(
-            "muted".into(),
-            ChatDetails {
-                muted: true,
-                ..Default::default()
-            },
+    fn the_badge_counts_the_hosted_chats_unless_muted() {
+        let mut rt = crate::view_chatlist::tests::demo();
+        let base = badge_count(&rt.state);
+        let app = rt.state.app.as_mut().expect("hosted");
+        let chat = &mut app.state.sidebar.chats[0];
+        let was_unread = chat.unread && !chat.muted;
+        chat.unread = true;
+        chat.muted = false;
+        let unread = badge_count(&rt.state);
+        assert_eq!(unread, base + usize::from(!was_unread));
+        rt.state.app.as_mut().expect("hosted").state.sidebar.chats[0].muted = true;
+        assert_eq!(
+            badge_count(&rt.state),
+            unread - 1,
+            "a muted chat does not count"
         );
-        s.apply(Update::Teams(vec![TeamRow {
-            id: "team".into(),
-            name: "Team".into(),
-            channels: vec![ChannelRow {
-                hidden: false,
-                id: "channel".into(),
-                name: "General".into(),
-                unread: true,
-            }],
-        }]));
-        let mention = teams_core::ActivityItem {
-            message_id: "m".into(),
-            source_thread_id: "channel".into(),
-            activity_type: "mention".into(),
-            activity_subtype: "person".into(),
-            version_ms: 1,
-            ..Default::default()
-        };
-        s.apply(Update::Activity(teams_core::ActivitySnapshot {
-            items: vec![mention],
-            ..Default::default()
-        }));
-        assert_eq!(badge_count(&s), 1);
-        s.apply(Update::SectionSettings(teams_core::ChatSectionSettings {
-            adaptive_rail: Some(true),
-            ..Default::default()
-        }));
-        assert_eq!(badge_count(&s), 2);
     }
 }

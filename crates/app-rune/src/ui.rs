@@ -606,7 +606,6 @@ impl<A: Actions> UiState<A> {
                     self.receipts = states;
                 }
             }
-            Update::NotificationPause(until) => self.own.paused_until = until,
             Update::SwitcherSearch {
                 session,
                 query,
@@ -671,9 +670,11 @@ impl<A: Actions> UiState<A> {
                 self.chatlist.manage.new_chat.creating = false;
                 self.chatlist.manage.new_chat.error = Some(error);
             }
-            // Prefix match as in `toast::State::observe`: read-only sessions append " · Read-only".
+            Update::Connection(state) => {
+                self.online_once |= state == app_backend::backend::ConnectionState::Online;
+                self.toast.connection(state);
+            }
             Update::Status(s) => {
-                self.online_once |= s.starts_with("Online");
                 self.toast.observe(&s);
                 self.status = s;
             }
@@ -1610,7 +1611,10 @@ mod tests {
     #[test]
     fn live_failure_offers_retry_without_hiding_chat_and_calendar_updates_apply() {
         let mut rt = rt();
-        apply(&mut rt, Update::Status("Online".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Online),
+        );
         apply(&mut rt, Update::LiveRetryReady);
         let synced = chrono::Utc::now();
         apply(&mut rt, Update::Synced(synced));
@@ -1631,7 +1635,15 @@ mod tests {
         apply(&mut rt, Update::Status("Could not load a photo".into()));
         assert!(rt.find("live-retry").is_some());
         apply(&mut rt, Update::Live(app_backend::backend::LiveState::Live));
-        assert!(rt.find("connection-banner").is_none());
+        rt.update(|s, _| {
+            s.toast
+                .tick(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.find("connection-banner").is_none(),
+            "gone after it showed long enough"
+        );
         apply(&mut rt, Update::CalendarRefresh);
         assert_eq!(
             calls(&rt),

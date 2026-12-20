@@ -207,7 +207,6 @@ pub enum Update {
         error: String,
     },
     Outbox(Vec<crate::outbox::Row>),
-    NotificationPause(Option<chrono::DateTime<chrono::Utc>>),
     MeetingReady(Result<String, String>),
     CalendarRange {
         start: chrono::NaiveDate,
@@ -291,7 +290,9 @@ pub enum Update {
         message_id: String,
         result: Result<(), String>,
     },
-    /// Human-readable connection line: "Connecting…", "Online", "Sign in in the browser window", …
+    /// The backend's connection; drives the reconnect page and the banner (`toast.rs`).
+    Connection(app_backend::backend::ConnectionState),
+    /// A notice for the toast, e.g. "Could not rename chat: offline".
     Status(String),
     /// The Teams session ended and needs a sign-in again (`account_picker.rs`).
     SessionExpired,
@@ -507,7 +508,6 @@ pub trait Actions {
     fn check_app_update(&self) {}
     fn save_message(&self, _conversation: &str, _message: &str, _root: Option<String>) {}
     fn copy_message_link(&self, _conversation: &str, _message: &str) {}
-    fn set_notification_pause(&self, _until: Option<chrono::DateTime<chrono::Utc>>) {}
     fn set_work_location(
         &self,
         _location: Option<(teams_core::WorkLocationKind, chrono::DateTime<chrono::Utc>)>,

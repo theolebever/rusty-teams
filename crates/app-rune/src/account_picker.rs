@@ -424,7 +424,10 @@ mod tests {
     #[test]
     fn expired_after_online_shows_banner() {
         let mut rt = rt(vec![account("C:/a", "ada@x.com")]);
-        apply(&mut rt, Update::Status("Online".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Online),
+        );
         apply(&mut rt, Update::SessionExpired);
         assert_eq!(flags(&rt), None, "the banner waits for a click");
         assert!(rt.state.toast.session_expired);
@@ -433,7 +436,10 @@ mod tests {
     #[test]
     fn session_banner_opens_the_expired_picker() {
         let mut rt = rt(vec![account("C:/a", "ada@x.com")]);
-        apply(&mut rt, Update::Status("Online".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Online),
+        );
         apply(&mut rt, Update::SessionExpired);
         assert_eq!(flags(&rt), None, "the banner waits for a click");
         click(&mut rt, "session-sign-in");
@@ -447,11 +453,20 @@ mod tests {
     #[test]
     fn online_clears_the_session_banner() {
         let mut rt = rt(vec![account("C:/a", "ada@x.com")]);
-        apply(&mut rt, Update::Status("Online".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Online),
+        );
         apply(&mut rt, Update::SessionExpired);
         assert!(rt.find("session-expired-banner").is_some());
-        apply(&mut rt, Update::Status("Connecting…".into()));
-        apply(&mut rt, Update::Status("Online".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Connecting),
+        );
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Online),
+        );
         assert!(rt.find("session-expired-banner").is_none());
     }
 

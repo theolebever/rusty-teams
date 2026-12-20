@@ -788,14 +788,22 @@ mod tests {
     #[test]
     fn reconnect_hides_content_until_online_even_after_a_notice() {
         let mut rt = runtime("c0");
-        rt.update(|s, _| s.apply(crate::types::Update::Status("Connecting…".into())));
+        rt.update(|s, _| {
+            s.apply(crate::types::Update::Connection(
+                app_backend::backend::ConnectionState::Connecting,
+            ))
+        });
         rt.frame(0.1);
         assert!(rt.find("reconnecting").is_some());
         assert!(rt.find("messages").is_none());
         rt.update(|s, _| s.apply(crate::types::Update::Status("Presence unavailable".into())));
         rt.frame(0.2);
         assert!(rt.find("reconnecting").is_some());
-        rt.update(|s, _| s.apply(crate::types::Update::Status("Online".into())));
+        rt.update(|s, _| {
+            s.apply(crate::types::Update::Connection(
+                app_backend::backend::ConnectionState::Online,
+            ))
+        });
         rt.frame(0.3);
         assert!(rt.find("reconnecting").is_none());
         assert!(rt.find("messages").is_some());

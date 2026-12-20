@@ -4,6 +4,7 @@
 //! `Update::OwnStatus`.
 
 use app_backend::schemes::active_palette;
+use app_backend::ui_locale::tr;
 use chrono::{DateTime, Local, Utc};
 use rune::*;
 use state::data::presence_kind_of;
@@ -39,7 +40,6 @@ pub struct Me {
 }
 
 pub struct State {
-    pub paused_until: Option<DateTime<Utc>>,
     submenu: Option<Page>,
     pub me: Option<Me>,
     pub status: PresenceStatus,
@@ -53,7 +53,6 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
-            paused_until: None,
             submenu: None,
             me: None,
             status: PresenceStatus::default(),
@@ -64,6 +63,39 @@ impl Default for State {
             show_when_messaged: false,
         }
     }
+}
+
+/// The notification pause the shared state holds: a manual deadline and the weekly schedule.
+struct Pause {
+    until: Option<DateTime<Utc>>,
+    manual: bool,
+    scheduled: bool,
+    weekly: bool,
+}
+
+impl Pause {
+    fn of<A: Actions>(s: &UiState<A>) -> Self {
+        let Some(app) = crate::view_chatlist::app(s) else {
+            return Pause {
+                until: None,
+                manual: false,
+                scheduled: false,
+                weekly: false,
+            };
+        };
+        let until = app.notifications_paused_until;
+        Pause {
+            until,
+            manual: state::notify::pause::is_paused(until, Utc::now()),
+            scheduled: app.weekly_pause.active(Local::now().naive_local()),
+            weekly: app.weekly_pause.enabled,
+        }
+    }
+}
+
+fn close<A: Actions>(s: &mut UiState<A>) {
+    s.own.menu = false;
+    s.own.submenu = None;
 }
 
 fn presence_of(availability: teams_core::Availability) -> Option<Presence> {
@@ -184,7 +216,7 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
         )
         .child(crate::controls::button::<A>(
             "status-menu-view-account",
-            "View account",
+            &tr("status_menu.view_account"),
             crate::controls::Variant::Menu,
             crate::controls::Size::Sm,
             |s: &mut UiState<A>, tx: &mut Tx| crate::rich_text::open(s, tx, VIEW_ACCOUNT_URL),
@@ -226,8 +258,8 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
             false,
             |s: &mut UiState<A>| s.own.submenu = Some(Page::Status),
         ));
-    let paused = app_backend::notify::pause::is_paused(s.own.paused_until, Utc::now());
-    let pause_glyph = if paused {
+    let pause = Pause::of(s);
+    let pause_glyph = if pause.manual || pause.scheduled {
         "notifications_off"
     } else {
         "notifications"
@@ -235,7 +267,7 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
     menu = menu.child(item(
         "status-pause",
         Some((pause_glyph, muted)),
-        &pause_menu_label(s.own.paused_until, Local::now(), false),
+        &pause_menu_label(pause.until, Local::now(), pause.scheduled),
         false,
         |s: &mut UiState<A>| s.own.submenu = Some(Page::Pause),
     ));
@@ -251,7 +283,7 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
     menu.child(item(
         "status-message",
         Some(("edit", muted)),
-        "Set status message",
+        &tr("status_menu.set_status_message"),
         false,
         |s: &mut UiState<A>| {
             s.own.note = TextEdit::new(
@@ -276,7 +308,7 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
     .child(item(
         "status-switch-account",
         None,
-        "Switch account",
+        &tr("status_menu.switch_account"),
         false,
         |s: &mut UiState<A>| {
             s.own.menu = false;
@@ -307,7 +339,7 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
         .child(item(
             "status-back",
             Some(("keyboard_arrow_left", muted)),
-            "Back",
+            &tr("conversation.details.back"),
             false,
             move |s: &mut UiState<A>| s.own.submenu = back,
         ));
@@ -320,45 +352,68 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
                     &span.label(),
                     false,
                     move |s: &mut UiState<A>| {
-                        s.actions
-                            .set_notification_pause(Some(span.expires_at(Local::now())));
-                        s.own.menu = false;
-                        s.own.submenu = None;
+                        let until = span.expires_at(Local::now());
+                        crate::view_chatlist::update(s, |state, cx| {
+                            state.pause_notifications(until, cx)
+                        });
+                        close(s);
                     },
                 ));
             }
-            if app_backend::notify::pause::is_paused(s.own.paused_until, Utc::now()) {
+            let pause = Pause::of(s);
+            if pause.weekly {
+                menu = menu
+                    .child(el().w_full().h(1.0).fill(rgb(palette.border)))
+                    .child(item(
+                        "pause-weekly",
+                        Some(("notifications", muted)),
+                        &tr("settings.notifications.weekly_pause"),
+                        false,
+                        |s: &mut UiState<A>| {
+                            close(s);
+                            s.settings.section = crate::settings::Section::Notifications;
+                            crate::screens::navigate(s, crate::screens::Screen::Settings);
+                        },
+                    ));
+            }
+            if pause.manual {
+                let label = if pause.scheduled {
+                    tr("settings.notifications.end_manual")
+                } else {
+                    tr("status_menu.resume_notifications")
+                };
                 menu = menu
                     .child(el().w_full().h(1.0).fill(rgb(palette.border)))
                     .child(item(
                         "pause-resume",
                         None,
-                        "Resume notifications",
+                        &label,
                         false,
                         |s: &mut UiState<A>| {
-                            s.actions.set_notification_pause(None);
-                            s.own.menu = false;
-                            s.own.submenu = None;
+                            crate::view_chatlist::update(s, |state, cx| {
+                                state.resume_notifications(cx)
+                            });
+                            close(s);
                         },
                     ));
             }
         }
         Page::Location => {
             menu = menu.child(
-                text("Set work location for today")
+                text(tr("status_menu.work_location_today"))
                     .font(ts(11.0, 600.0))
                     .color(muted)
                     .px(8.0)
                     .pt(6.0),
             );
             for (key, label, kind) in [
-                ("office", "Office", WorkLocationKind::Office),
-                ("remote", "Remote", WorkLocationKind::Remote),
+                ("office", tr("status_menu.office"), WorkLocationKind::Office),
+                ("remote", tr("status_menu.remote"), WorkLocationKind::Remote),
             ] {
                 menu = menu.child(item(
                     &format!("work-location-{key}"),
                     None,
-                    label,
+                    &label,
                     s.own.status.work_location.map(|location| location.kind) == Some(kind),
                     move |s: &mut UiState<A>| {
                         let location = Some((kind, end_of_day(&Local::now())));
@@ -374,7 +429,7 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
                     .child(item(
                         "work-location-clear",
                         None,
-                        "Clear work location",
+                        &tr("status_menu.clear_work_location"),
                         false,
                         |s: &mut UiState<A>| {
                             s.actions.set_work_location(None);
@@ -409,7 +464,7 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
             let mut duration = item(
                 "status-duration",
                 None,
-                "Duration",
+                &tr("status_menu.duration"),
                 false,
                 move |s: &mut UiState<A>| {
                     if target.is_some() {
@@ -426,7 +481,7 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
                 .child(item(
                     "status-reset",
                     Some(("close", muted)),
-                    "Reset status",
+                    &tr("status_menu.reset_status"),
                     false,
                     |s: &mut UiState<A>| set_forced(s, None),
                 ));
@@ -476,18 +531,18 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
         .radius(8.0)
         .fill(rgb(palette.popup))
         .role("dialog")
-        .label("Status message")
+        .label(tr("status_menu.set_status_message"))
         .modal(true, |s: &mut UiState<A>| s.own.dialog = false)
         .child(
-            text("Status message")
+            text(tr("status_menu.set_status_message"))
                 .font(ts(16.0, 600.0))
                 .color(rgb(palette.foreground)),
         )
         .child(
             text_input(&s.own.note, ts(14.0, 400.0))
                 .key("status-note")
-                .label("Status message")
-                .placeholder("What's your status?", rgb(palette.text_muted))
+                .label(tr("status_menu.set_status_message"))
+                .placeholder(tr("status.placeholder"), rgb(palette.text_muted))
                 .color(rgb(palette.foreground))
                 .w_full()
                 .padding(8.0)
@@ -496,7 +551,7 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .on_edit(|s: &mut UiState<A>| &mut s.own.note),
         )
         .child(
-            text("Clear status message after")
+            text(tr("status.clear_after"))
                 .font(ts(12.0, 400.0))
                 .color(rgb(palette.text_muted)),
         )
@@ -504,7 +559,7 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
         .child(item(
             "note-show-when",
             Some((if when { "check" } else { "add" }, rgb(palette.foreground))),
-            "Show when people message me",
+            &tr("status.show_when_messaged"),
             false,
             |s: &mut UiState<A>| s.own.show_when_messaged = !s.own.show_when_messaged,
         ))
@@ -514,7 +569,7 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .gap(8.0)
                 .justify_end()
                 .child(crate::screens::button(
-                    "Clear",
+                    &tr("status.clear_message"),
                     "note-clear",
                     |s: &mut UiState<A>, _| {
                         s.own.note = TextEdit::new("");
@@ -522,7 +577,7 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
                     },
                 ))
                 .child(crate::screens::button(
-                    "Done",
+                    &tr("common.done"),
                     "note-save",
                     |s: &mut UiState<A>, _| save_note(s),
                 )),
@@ -557,6 +612,58 @@ mod tests {
             chrono::NaiveDate::from_ymd_opt(2026, 10, 17).unwrap()
         );
         assert_eq!(NoteDuration::Never.expires_at(now), None);
+    }
+
+    #[test]
+    fn the_pause_page_follows_the_shared_pause_and_weekly_schedule() {
+        use crate::view_chatlist::tests::{click, demo};
+        use chrono::{NaiveTime, Timelike};
+        let mut rt = demo();
+        click(&mut rt, "title-account");
+        click(&mut rt, "status-pause");
+        assert!(rt.find("pause-weekly").is_none() && rt.find("pause-resume").is_none());
+        click(&mut rt, "pause-for-0");
+        let app = &mut rt.state.app.as_mut().expect("hosted").state;
+        assert!(
+            app.notifications_paused(Utc::now()),
+            "pausing goes through the shared state"
+        );
+        // A schedule running now: from the last half hour for an hour.
+        let time = Local::now().time();
+        let start = NaiveTime::from_hms_opt(time.hour(), time.minute() / 30 * 30, 0).unwrap();
+        app.weekly_pause = state::notify::pause::WeeklyPause {
+            enabled: true,
+            days: 0b111_1111,
+            start,
+            end: start + chrono::Duration::hours(1),
+        };
+        click(&mut rt, "title-account");
+        click(&mut rt, "status-pause");
+        let label = |rt: &rune::Runtime<_>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .and_then(|e| e.label)
+        };
+        assert_eq!(
+            label(&rt, "pause-resume"),
+            Some(tr("settings.notifications.end_manual"))
+        );
+        click(&mut rt, "pause-resume");
+        let app = &rt.state.app.as_ref().expect("hosted").state;
+        assert_eq!(app.notifications_paused_until, None);
+        assert!(
+            app.notifications_paused(Utc::now()),
+            "the schedule still pauses"
+        );
+        click(&mut rt, "title-account");
+        click(&mut rt, "status-pause");
+        click(&mut rt, "pause-weekly");
+        assert_eq!(
+            rt.state.settings.section,
+            crate::settings::Section::Notifications
+        );
+        assert_eq!(rt.state.screens.screen, crate::screens::Screen::Settings);
     }
 }
 
@@ -903,7 +1010,10 @@ mod runtime_tests {
     #[test]
     fn status_notices_show_a_toast_and_failure_shows_reconnection() {
         let mut rt = rt();
-        apply(&mut rt, Update::Status("Online".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Online),
+        );
         assert!(rt.find("toast").is_none());
         apply(
             &mut rt,
@@ -912,7 +1022,12 @@ mod runtime_tests {
         assert!(rt.find("toast").is_some());
         click(&mut rt, "toast-close");
         assert!(rt.find("toast").is_none());
-        apply(&mut rt, Update::Status("Failed: no network".into()));
+        apply(
+            &mut rt,
+            Update::Connection(app_backend::backend::ConnectionState::Failed(
+                "no network".into(),
+            )),
+        );
         assert!(
             rt.find("connection-banner").is_none(),
             "not before it lasted"

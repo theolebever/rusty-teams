@@ -53,7 +53,8 @@ pub fn poll<A: Actions>(s: &mut UiState<A>, now: DateTime<Utc>) -> bool {
 /// the model asks for one (from the meeting's start on).
 fn announce<A: Actions>(s: &UiState<A>, toast: &MeetingToast, chime: bool) {
     let settings = &s.settings.prefs.notify;
-    let paused = app_backend::notify::pause::is_paused(s.own.paused_until, Utc::now());
+    let paused =
+        crate::view_chatlist::app(s).is_some_and(|app| app.notifications_paused(Utc::now()));
     let silent = settings.do_not_disturb || paused || crate::notifications::system_quiet();
     if chime
         && app_backend::notify::rules::meeting_start_sound(

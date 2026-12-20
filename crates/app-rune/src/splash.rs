@@ -135,7 +135,7 @@ pub(crate) fn fading_line(key: &str, line: &str) -> El {
 }
 
 /// The title under the mark, rising in.
-pub(crate) fn title(key: &'static str, line: &'static str) -> El {
+pub(crate) fn title(key: &'static str, line: impl Into<String>) -> El {
     text(line)
         .key(key)
         .font(ts(28.0, 600.0))

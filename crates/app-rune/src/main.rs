@@ -126,7 +126,9 @@ fn init() -> UiState<Bridge> {
     for update in state.actions.poll() {
         state.apply(update);
     }
-    state.apply(Update::Status("Connecting…".into()));
+    state.apply(Update::Connection(
+        app_backend::backend::ConnectionState::Connecting,
+    ));
     state
 }
 
@@ -484,8 +486,11 @@ fn demo_init() -> UiState<DemoActions> {
     let initial = state::demo::first_selection().conversation_id().to_owned();
     s.screens.activity_seen_ms = state::activity::service::seen_locally_ms(&app.state.store);
     s.app = Some(app);
-    s.apply(Update::Status("Online".into()));
+    s.apply(Update::Connection(
+        app_backend::backend::ConnectionState::Online,
+    ));
     s.status = app_backend::ui_locale::tr("rune.demo_online");
+    s.toast.quiet(&s.status);
     s.apply(Update::Calendar {
         week: s.screens.week,
         rows: vec![screens::CalendarRow {

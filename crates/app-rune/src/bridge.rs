@@ -1277,17 +1277,6 @@ impl Actions for Bridge {
             shared.publish(Update::ReleaseCheck(result));
         });
     }
-    fn set_notification_pause(&self, until: Option<DateTime<Utc>>) {
-        match self.shared.store.set_meta(
-            app_backend::notify::pause::META_KEY,
-            &until.map(|time| time.to_rfc3339()).unwrap_or_default(),
-        ) {
-            Ok(()) => self.shared.publish(Update::NotificationPause(until)),
-            Err(error) => self.shared.publish(Update::Status(format!(
-                "Could not pause notifications: {error}"
-            ))),
-        }
-    }
     fn set_work_location(&self, location: Option<(teams_core::WorkLocationKind, DateTime<Utc>)>) {
         self.chat_task("", "set work location", move |engine, _| async move {
             engine.set_own_work_location(location).await
@@ -2958,7 +2947,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                         remember_account(&shared);
                     }
                     let expired = state == ConnectionState::SessionExpired;
-                    shared.publish(Update::Status(status_text(&state)));
+                    shared.publish(Update::Connection(state));
                     if expired {
                         shared.publish(Update::SessionExpired);
                     }
@@ -2987,8 +2976,6 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                     shared.publish(Update::Appearance(app_backend::appearance::load(
                         engine.store(),
                     )));
-                    let paused_until = app_backend::notify::pause::load(engine.store());
-                    shared.publish(Update::NotificationPause(paused_until));
                     let settings = engine
                         .store()
                         .meta(agents::SETTINGS_KEY)
@@ -3172,21 +3159,6 @@ async fn refresh_pins(shared: &Shared, engine: &Engine, id: &str) {
         Err(error) => shared.publish(Update::Status(format!(
             "Pinned messages unavailable: {error}"
         ))),
-    }
-}
-
-fn status_text(state: &ConnectionState) -> String {
-    match state {
-        ConnectionState::Connecting => "Connecting…".into(),
-        ConnectionState::Online => "Online".into(),
-        ConnectionState::NoBrowser => "No browser found".into(),
-        ConnectionState::NoAppTab => "Open Teams in a browser tab".into(),
-        ConnectionState::LoginRequired => "Sign in in the browser window".into(),
-        ConnectionState::SessionExpired => "Session expired".into(),
-        ConnectionState::UnsupportedAccount => {
-            app_base::ui_locale::tr("auth.banner.personal_account_unsupported").into()
-        }
-        ConnectionState::Failed(error) => format!("Failed: {error}"),
     }
 }
 
