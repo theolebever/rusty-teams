@@ -411,6 +411,14 @@ pub enum Update {
 
 /// What the view asks of the bridge. Calls return at once; results arrive as `Update`s.
 pub trait Actions {
+    /// Backend events since the last call, for the hosted `AppState` (`app_host.rs`).
+    fn backend_events(&mut self) -> Vec<app_backend::backend::BackendEvent> {
+        Vec::new()
+    }
+    /// The store the hosted `AppState` reads; `None` where nothing is hosted (tests).
+    fn store(&self) -> Option<std::sync::Arc<store::Store>> {
+        None
+    }
     /// The registered accounts (`accounts.rs`), for the account picker.
     fn accounts(&self) -> Vec<crate::accounts::Account> {
         Vec::new()

@@ -34,6 +34,8 @@ const UNKNOWN_SENDER: &str = "Unknown";
 pub struct Bridge {
     shared: Arc<Shared>,
     updates: Receiver<Update>,
+    /// Every backend event, after Rune's own handling, for the hosted `AppState`.
+    backend_events: Receiver<BackendEvent>,
     // Kept alive so the backend's activity watch stays open. The view always counts as active.
     _activity: watch::Sender<bool>,
     /// The call window's bridge: `open` follows the call chat and leaves the main chat alone.
@@ -69,6 +71,7 @@ pub(crate) struct Shared {
     live_retry: Mutex<Option<Arc<tokio::sync::Notify>>>,
     calendar_nudge: Mutex<Option<tokio_mpsc::UnboundedSender<()>>>,
     updates: Sender<Update>,
+    backend_events: Sender<BackendEvent>,
     /// The last sidebar snapshot of each kind sent, so an identical republish (presence
     /// changes reload the whole sidebar) does not rebuild the view.
     last_snapshots: Mutex<std::collections::HashMap<std::mem::Discriminant<Update>, Update>>,
@@ -518,6 +521,7 @@ impl Bridge {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Bridge {
         let (updates, receiver) = mpsc::channel();
+        let (backend_events, backend_receiver) = mpsc::channel();
         let database = database.unwrap_or_else(|| data_path(DATABASE_FILE));
         let folder = accounts::account_folder(&database);
         let store = Arc::new(open_store(&database));
@@ -578,6 +582,7 @@ impl Bridge {
                     live_retry: Mutex::new(None),
                     calendar_nudge: Mutex::new(None),
                     updates,
+                    backend_events,
                     last_snapshots: Mutex::default(),
                     wake: Box::new(wake),
                     store: store.clone(),
@@ -616,6 +621,7 @@ impl Bridge {
         Bridge {
             shared,
             updates: receiver,
+            backend_events: backend_receiver,
             _activity: activity_sender,
             call_chat: false,
             detached_chat: None,
@@ -628,6 +634,7 @@ impl Bridge {
         Self {
             shared: self.shared.clone(),
             updates,
+            backend_events: mpsc::channel().1,
             _activity: self._activity.clone(),
             call_chat: true,
             detached_chat: None,
@@ -647,6 +654,7 @@ impl Bridge {
         Self {
             shared: self.shared.clone(),
             updates,
+            backend_events: mpsc::channel().1,
             _activity: self._activity.clone(),
             call_chat: false,
             detached_chat: Some(id.into()),
@@ -727,6 +735,12 @@ impl Bridge {
 }
 
 impl Actions for Bridge {
+    fn backend_events(&mut self) -> Vec<BackendEvent> {
+        self.backend_events.try_iter().collect()
+    }
+    fn store(&self) -> Option<Arc<Store>> {
+        Some(self.shared.store.clone())
+    }
     fn accounts(&self) -> Vec<accounts::Account> {
         accounts::Accounts::load(&accounts::default_root()).list
     }
@@ -2954,200 +2968,210 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                 continue;
             }
         };
-        match event {
-            BackendEvent::Live(state) => {
-                let connected = state == app_backend::backend::LiveState::Live;
-                if connected
-                    && !live
-                    && had_live
-                    && let Some(engine) = shared.engine()
-                {
-                    directory = data::Directory::default();
-                    refresh_sidebar(&engine, true, &mut directory);
-                    tokio::spawn(async move {
-                        if let Err(error) = engine.resubscribe_presence().await {
-                            app_backend::diagnostics::record(format!(
-                                "Presence renewal failed: {error}"
-                            ));
-                        }
-                    });
-                }
-                live = connected;
-                had_live |= live;
-                shared.publish(Update::Live(state));
-            }
-            BackendEvent::LiveRetry(retry) => {
-                *shared
-                    .live_retry
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(retry);
-                shared.publish(Update::LiveRetryReady);
-            }
-            BackendEvent::Synced(at) => shared.publish(Update::Synced(at)),
-            BackendEvent::Calendar(events) => {
-                shared.publish(Update::Agenda(events));
-                shared.publish(Update::CalendarRefresh);
-            }
-            BackendEvent::CalendarNudge(nudge) => {
-                *shared
-                    .calendar_nudge
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(nudge);
-            }
-            BackendEvent::Typing(event) => shared.publish(Update::Typing(event)),
-            BackendEvent::Connection(state) => {
-                let previous = online.replace(state == ConnectionState::Online);
-                if state == ConnectionState::Online
-                    && let Some(engine) = shared.engine()
-                {
-                    if previous == Some(false) {
+        // `AppState` gets the event after Rune (`app_host.rs`); `break 'rune` still hands it on.
+        'rune: {
+            match &event {
+                BackendEvent::Live(state) => {
+                    let state = *state;
+                    let connected = state == app_backend::backend::LiveState::Live;
+                    if connected
+                        && !live
+                        && had_live
+                        && let Some(engine) = shared.engine()
+                    {
                         directory = data::Directory::default();
+                        refresh_sidebar(&engine, true, &mut directory);
+                        tokio::spawn(async move {
+                            if let Err(error) = engine.resubscribe_presence().await {
+                                app_backend::diagnostics::record(format!(
+                                    "Presence renewal failed: {error}"
+                                ));
+                            }
+                        });
                     }
-                    refresh_sidebar(&engine, live, &mut directory);
-                    refresh_me(&shared, &engine);
-                    remember_account(&shared);
+                    live = connected;
+                    had_live |= live;
+                    shared.publish(Update::Live(state));
                 }
-                let expired = state == ConnectionState::SessionExpired;
-                shared.publish(Update::Status(status_text(&state)));
-                if expired {
-                    shared.publish(Update::SessionExpired);
+                BackendEvent::LiveRetry(retry) => {
+                    *shared
+                        .live_retry
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(retry.clone());
+                    shared.publish(Update::LiveRetryReady);
                 }
-            }
-            BackendEvent::Engine(engine) => {
-                *shared.engine.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(engine.clone());
-                crate::outbox::publish(&shared);
-                crate::outbox::resume(shared.clone());
-                // The engine exists only after a session, and its cached chats are shown now.
-                // The backend's own Online comes after its first sidebar refresh (and folders),
-                // so set it here; later Connection events, sent after this one, still override it.
-                refresh_sidebar(&engine, live, &mut directory);
-                refresh_me(&shared, &engine);
-                let pending = shared
-                    .open
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                if let Some(id) = pending {
-                    shared.publish(Update::OpenChat(id));
+                BackendEvent::Synced(at) => shared.publish(Update::Synced(*at)),
+                BackendEvent::Calendar(events) => {
+                    shared.publish(Update::Agenda(events.clone()));
+                    shared.publish(Update::CalendarRefresh);
                 }
-                if let Some(activity) = teams_core::stored_activity_feed(engine.store()) {
-                    shared.publish(Update::Activity(activity));
+                BackendEvent::CalendarNudge(nudge) => {
+                    *shared
+                        .calendar_nudge
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(nudge.clone());
                 }
-                shared.publish(Update::Appearance(app_backend::appearance::load(
-                    engine.store(),
-                )));
-                let paused_until = app_backend::notify::pause::load(engine.store());
-                shared.publish(Update::NotificationPause(paused_until));
-                let settings = engine
-                    .store()
-                    .meta(agents::SETTINGS_KEY)
-                    .ok()
-                    .flatten()
-                    .and_then(|json| agents::AgentSettings::from_json(&json).ok())
-                    .unwrap_or_default();
-                shared.publish(Update::AgentSettings(settings));
-                crate::agent_runs::resume(shared.clone());
-                crate::settings_backend::refresh(shared.clone(), engine.clone());
-                shared.publish(Update::FollowedPresence(
-                    state::presence_follow::load_followed(engine.store()),
-                ));
-            }
-            BackendEvent::Calls(calls, session) => {
-                *shared
-                    .live_session
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(session);
-                shared.call_control.set_launcher(calls.clone());
-                *shared.calls.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
-                shared.publish(Update::CalendarRefresh);
-            }
-            BackendEvent::Ring(event) => shared.publish(Update::Ring(event)),
-            BackendEvent::Core(event) => {
-                let Some(engine) = shared.engine() else {
-                    continue;
-                };
-                match event {
-                    CoreEvent::AvatarsChanged { user_ids } => {
-                        let updates: Vec<Update> = user_ids
-                            .iter()
-                            .filter_map(|id| {
-                                engine
-                                    .avatar(id)
-                                    .map(|photo| avatar_update(format!("avatar:{id}"), photo.bytes))
-                            })
-                            .collect();
-                        for update in updates {
-                            shared.publish(update);
+                BackendEvent::Typing(typing) => shared.publish(Update::Typing(typing.clone())),
+                BackendEvent::Connection(state) => {
+                    let state = state.clone();
+                    let previous = online.replace(state == ConnectionState::Online);
+                    if state == ConnectionState::Online
+                        && let Some(engine) = shared.engine()
+                    {
+                        if previous == Some(false) {
+                            directory = data::Directory::default();
                         }
+                        refresh_sidebar(&engine, live, &mut directory);
+                        refresh_me(&shared, &engine);
+                        remember_account(&shared);
                     }
-                    CoreEvent::ImagesChanged { keys } => {
-                        for key in keys {
-                            if let Some(image) = engine.image(&key) {
-                                shared.publish(Update::Image {
-                                    key,
-                                    bytes: image.bytes,
-                                });
+                    let expired = state == ConnectionState::SessionExpired;
+                    shared.publish(Update::Status(status_text(&state)));
+                    if expired {
+                        shared.publish(Update::SessionExpired);
+                    }
+                }
+                BackendEvent::Engine(engine) => {
+                    *shared.engine.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(engine.clone());
+                    crate::outbox::publish(&shared);
+                    crate::outbox::resume(shared.clone());
+                    // The engine exists only after a session, and its cached chats are shown now.
+                    // The backend's own Online comes after its first sidebar refresh (and folders),
+                    // so set it here; later Connection events, sent after this one, still override it.
+                    refresh_sidebar(engine, live, &mut directory);
+                    refresh_me(&shared, engine);
+                    let pending = shared
+                        .open
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    if let Some(id) = pending {
+                        shared.publish(Update::OpenChat(id));
+                    }
+                    if let Some(activity) = teams_core::stored_activity_feed(engine.store()) {
+                        shared.publish(Update::Activity(activity));
+                    }
+                    shared.publish(Update::Appearance(app_backend::appearance::load(
+                        engine.store(),
+                    )));
+                    let paused_until = app_backend::notify::pause::load(engine.store());
+                    shared.publish(Update::NotificationPause(paused_until));
+                    let settings = engine
+                        .store()
+                        .meta(agents::SETTINGS_KEY)
+                        .ok()
+                        .flatten()
+                        .and_then(|json| agents::AgentSettings::from_json(&json).ok())
+                        .unwrap_or_default();
+                    shared.publish(Update::AgentSettings(settings));
+                    crate::agent_runs::resume(shared.clone());
+                    crate::settings_backend::refresh(shared.clone(), engine.clone());
+                    shared.publish(Update::FollowedPresence(
+                        state::presence_follow::load_followed(engine.store()),
+                    ));
+                }
+                BackendEvent::Calls(calls, session) => {
+                    *shared
+                        .live_session
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(session.clone());
+                    shared.call_control.set_launcher(calls.clone());
+                    *shared.calls.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(calls.clone());
+                    shared.publish(Update::CalendarRefresh);
+                }
+                BackendEvent::Ring(ring) => shared.publish(Update::Ring(ring.clone())),
+                BackendEvent::Core(core) => {
+                    let Some(engine) = shared.engine() else {
+                        break 'rune;
+                    };
+                    match core {
+                        CoreEvent::AvatarsChanged { user_ids } => {
+                            let updates: Vec<Update> = user_ids
+                                .iter()
+                                .filter_map(|id| {
+                                    engine.avatar(id).map(|photo| {
+                                        avatar_update(format!("avatar:{id}"), photo.bytes)
+                                    })
+                                })
+                                .collect();
+                            for update in updates {
+                                shared.publish(update);
+                            }
+                        }
+                        CoreEvent::ImagesChanged { keys } => {
+                            for key in keys {
+                                if let Some(image) = engine.image(key) {
+                                    shared.publish(Update::Image {
+                                        key: key.clone(),
+                                        bytes: image.bytes,
+                                    });
+                                }
+                            }
+                        }
+                        CoreEvent::Error { message } => {
+                            shared.publish(Update::Status(message.clone()))
+                        }
+                        CoreEvent::ActivityChanged => {
+                            if let Some(activity) = teams_core::stored_activity_feed(engine.store())
+                            {
+                                shared.publish(Update::Activity(activity));
+                            }
+                        }
+                        CoreEvent::SidebarChanged | CoreEvent::FoldersChanged => {
+                            refresh_sidebar(&engine, live, &mut directory);
+                        }
+                        CoreEvent::PresenceChanged => {
+                            notifications.presence_changed(&engine);
+                            shared.publish_chats(&engine);
+                        }
+                        CoreEvent::PresenceStatusChanged(status) => {
+                            shared.publish(Update::OwnStatus(status.clone()))
+                        }
+                        CoreEvent::PinsChanged { conversation_id } => {
+                            if shared.is_open(conversation_id) {
+                                refresh_pins(&shared, &engine, conversation_id).await;
+                            }
+                        }
+                        CoreEvent::ReceiptsChanged { conversation_id } => {
+                            if shared.is_open(conversation_id) {
+                                shared.publish_messages(&engine, conversation_id);
+                            }
+                        }
+                        CoreEvent::MessagesStoredLate {
+                            conversation_id,
+                            message_ids,
+                        } => {
+                            notifications.mark_late(conversation_id, message_ids.clone());
+                            if shared.is_open(conversation_id) {
+                                shared.publish_messages(&engine, conversation_id);
+                            }
+                        }
+                        CoreEvent::MessagesChanged { conversation_id } => {
+                            let (foreground, in_call) = shared
+                                .foreground
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .clone();
+                            let environment = crate::notifications::environment(
+                                &engine,
+                                foreground.as_deref() == Some(conversation_id.as_str()),
+                                in_call,
+                            );
+                            if notifications.messages(&engine, conversation_id, environment) {
+                                shared.publish(Update::Mentioned(conversation_id.clone()));
+                            }
+                            if shared.is_open(conversation_id) {
+                                shared.publish_messages(&engine, conversation_id);
                             }
                         }
                     }
-                    CoreEvent::Error { message } => shared.publish(Update::Status(message)),
-                    CoreEvent::ActivityChanged => {
-                        if let Some(activity) = teams_core::stored_activity_feed(engine.store()) {
-                            shared.publish(Update::Activity(activity));
-                        }
-                    }
-                    CoreEvent::SidebarChanged | CoreEvent::FoldersChanged => {
-                        refresh_sidebar(&engine, live, &mut directory);
-                    }
-                    CoreEvent::PresenceChanged => {
-                        notifications.presence_changed(&engine);
-                        shared.publish_chats(&engine);
-                    }
-                    CoreEvent::PresenceStatusChanged(status) => {
-                        shared.publish(Update::OwnStatus(status))
-                    }
-                    CoreEvent::PinsChanged { conversation_id } => {
-                        if shared.is_open(&conversation_id) {
-                            refresh_pins(&shared, &engine, &conversation_id).await;
-                        }
-                    }
-                    CoreEvent::ReceiptsChanged { conversation_id } => {
-                        if shared.is_open(&conversation_id) {
-                            shared.publish_messages(&engine, &conversation_id);
-                        }
-                    }
-                    CoreEvent::MessagesStoredLate {
-                        conversation_id,
-                        message_ids,
-                    } => {
-                        notifications.mark_late(&conversation_id, message_ids);
-                        if shared.is_open(&conversation_id) {
-                            shared.publish_messages(&engine, &conversation_id);
-                        }
-                    }
-                    CoreEvent::MessagesChanged { conversation_id } => {
-                        let (foreground, in_call) = shared
-                            .foreground
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .clone();
-                        let environment = crate::notifications::environment(
-                            &engine,
-                            foreground.as_deref() == Some(&conversation_id),
-                            in_call,
-                        );
-                        if notifications.messages(&engine, &conversation_id, environment) {
-                            shared.publish(Update::Mentioned(conversation_id.clone()));
-                        }
-                        if shared.is_open(&conversation_id) {
-                            shared.publish_messages(&engine, &conversation_id);
-                        }
-                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        let _ = shared.backend_events.send(event);
     }
 }
 

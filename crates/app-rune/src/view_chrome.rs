@@ -258,7 +258,20 @@ fn search_box<A: Actions + 'static>(width: f32) -> El {
 
 /// The navigation rail down the left: icon over label, the selected screen on a raised pill.
 pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let unread = s.chats.iter().filter(|chat| chat.unread).count();
+    // GPUI's rail counts: muted chats and hidden teams stay out (`sidebar_model`).
+    let (unread, channels) = match s.app.as_ref() {
+        Some(app) => (
+            state::sidebar_model::unread_chat_count(&app.state.sidebar.chats) as usize,
+            usize::from(state::sidebar_model::any_unread_channel(&app.state.sidebar)),
+        ),
+        // ponytail: the demo and tests host no AppState yet; drop this once they do.
+        None => (
+            s.chats.iter().filter(|chat| chat.unread).count(),
+            s.visible_channels()
+                .filter(|(_, channel)| channel.unread)
+                .count(),
+        ),
+    };
     let mut rail = col()
         .key("rail")
         .w(RAIL_WIDTH)
@@ -272,14 +285,18 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
         .iter()
         .filter(|item| activity.counts_for_bell(item))
         .count();
-    let channels = s
-        .visible_channels()
-        .filter(|(_, channel)| channel.unread)
-        .count();
     let combined = s.chatlist.combined;
+    // The combined view (Rune-only) lists channels with the chats, so it counts them there.
+    let combined_channels = if combined {
+        s.visible_channels()
+            .filter(|(_, channel)| channel.unread)
+            .count()
+    } else {
+        0
+    };
     for item in rail_items(
         activity_unread,
-        unread + if combined { channels } else { 0 },
+        unread + combined_channels,
         channels,
         usize::from(s.agent.running),
     ) {

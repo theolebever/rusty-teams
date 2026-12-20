@@ -8,6 +8,7 @@ mod accounts;
 mod agent_panel;
 mod agent_runs;
 mod agent_settings;
+mod app_host;
 mod arguments;
 mod avatar;
 mod bridge;
@@ -106,6 +107,14 @@ fn init() -> UiState<Bridge> {
         },
     );
     let mut state = UiState::new(bridge);
+    app_host::attach(
+        &mut state,
+        std::sync::Arc::new(|| {
+            if let Some(wake) = WAKER.get() {
+                wake();
+            }
+        }),
+    );
     state.starting = true;
     state.from_splash = true;
     state.launch_command = arguments.command.clone();
@@ -167,13 +176,17 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
     s.mark_visible_read(focused);
     view_composer::persist_draft(s);
     chat_window::prune(s);
+    let app_changed = app_host::frame(s, tx);
     let updates = s.actions.poll();
     // Arrivals animate in the one commit that adds them (`view_messages::snappy`).
     s.appearing.clear();
     let before = s.typing.len();
     s.typing
         .retain(|_, event| (chrono::Utc::now() - event.received_at).num_seconds() < 8);
-    let changed = !updates.is_empty() || s.typing.len() != before || s.media.voice.is_playing();
+    let changed = app_changed
+        || !updates.is_empty()
+        || s.typing.len() != before
+        || s.media.voice.is_playing();
     for update in updates {
         if let Update::PopOutChat(id) = update {
             chat_window::open(s, id);

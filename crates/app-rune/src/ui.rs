@@ -34,6 +34,9 @@ pub(crate) fn text(content: impl Into<String>) -> El {
 /// Everything the window shows. `apply` folds bridge updates in; `view` reads the rest.
 pub struct UiState<A: Actions> {
     pub actions: A,
+    /// The shared app state GPUI runs on, hosted on this thread (`app_host.rs`). `None` in
+    /// the demo and in tests, which feed `UiState` directly.
+    pub(crate) app: Option<crate::app_host::Hosted>,
     pub read_only: bool,
     pub(crate) window_focused: bool,
     pub(crate) starting: bool,
@@ -140,6 +143,7 @@ impl<A: Actions> UiState<A> {
     pub fn new(actions: A) -> Self {
         let read_only = actions.read_only();
         UiState {
+            app: None,
             actions,
             agent: Default::default(),
             settings: Default::default(),

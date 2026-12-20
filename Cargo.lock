@@ -530,6 +530,7 @@ dependencies = [
  "chrono",
  "directories",
  "embed-resource",
+ "futures-util",
  "image",
  "reqwest 0.13.5",
  "rodio",

@@ -23,6 +23,7 @@ calling.workspace = true
 chatsvc.workspace = true
 chrono.workspace = true
 directories.workspace = true
+futures-util.workspace = true
 # Rune enables PNG by default; Microsoft profile photos are JPEG.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rodio = { version = "0.22", default-features = false, features = ["playback", "mp3", "mp4", "wav", "vorbis"] }
