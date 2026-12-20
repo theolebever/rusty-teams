@@ -3318,6 +3318,7 @@ pub fn message_rows(
     records
         .iter()
         .map(|record| MessageRow {
+            created_at: record.created_at,
             sender_id: record.sender_id.clone(),
             system: teams_core::call_event(record).is_some()
                 || teams_core::roster_event::roster_event(record).is_some(),

@@ -1,4 +1,4 @@
-use calling::{CallCommand, CallSpec, Callee, EndKind, EndReason, HoldState};
+use calling::{CallCommand, CallSpec, Callee, EndKind, EndReason};
 
 use super::background::BackgroundPick;
 use super::demo::DemoCall;
@@ -123,10 +123,8 @@ impl AppState {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        let hold = match call.model.hold {
-            HoldState::Local => false,
-            HoldState::Active if call.model.can_hold() => true,
-            _ => return,
+        let Some(hold) = call.model.hold_target() else {
+            return;
         };
         self.send_call_command(CallCommand::Hold(hold));
     }

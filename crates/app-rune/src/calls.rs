@@ -680,6 +680,7 @@ pub struct CallView {
     show_captions: bool,
     caption_language: Option<String>,
     recording: bool,
+    hold: calling::HoldState,
     recording_pending: bool,
     recording_audio_only: bool,
     transcribing: bool,
@@ -768,6 +769,7 @@ impl Default for CallView {
             show_captions: false,
             caption_language: None,
             recording: false,
+            hold: calling::HoldState::Active,
             recording_pending: false,
             recording_audio_only: false,
             transcribing: false,
@@ -955,6 +957,7 @@ impl CallView {
                     self.show_captions = false;
                     self.caption_language = None;
                     self.recording = false;
+                    self.hold = calling::HoldState::Active;
                     self.recording_pending = false;
                     self.recording_audio_only = false;
                     self.transcribing = false;
@@ -1066,6 +1069,7 @@ impl CallView {
                 }
                 self.caption = Some(caption);
             }
+            CallUpdate::Hold(hold) => self.hold = hold,
             CallUpdate::Recording(recording) => self.recording = recording,
             CallUpdate::RecordingPending(pending) => self.recording_pending = pending,
             CallUpdate::RecordingAudioOnly(audio) => self.recording_audio_only = audio,
@@ -1108,9 +1112,10 @@ impl CallView {
     }
 
     /// What GPUI's record rights (`app_call_model::record_rights`) see of this call.
-    fn record_model(&self) -> CallModel {
+    fn call_model(&self) -> CallModel {
         let mut model = CallModel::meeting("", false);
         model.kind = self.kind();
+        model.hold = self.hold;
         model.recording_policy = self.recording_policy;
         model.own_tenant.clone_from(&self.own_tenant);
         model.meeting_tenant.clone_from(&self.meeting_tenant);
@@ -2115,7 +2120,7 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
         // GPUI's order: Mic and Camera with their device chevrons, Share | Reactions, Chat,
         // People | View, More, then Leave. Rune has no pop-out stage and no Return-to-main
         // (breakout rooms), so those two have no control here.
-        let model = call.record_model();
+        let model = call.call_model();
         let (muted, camera) = (call.muted, call.camera);
         controls = controls
             .child(tool::<A>(
@@ -2294,7 +2299,7 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
                         let allowed = match &command {
                             CallCommand::StopRecording { scope } => s
                                 .calls
-                                .record_model()
+                                .call_model()
                                 .action_allowed(RecordAction::Stop(*scope)),
                             _ => s.calls.can_manage() && !s.calls.lobby,
                         };
@@ -2408,7 +2413,20 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
             ));
         }
         // GPUI's "Record and transcribe" menu: blocked actions are greyed with the reason.
-        let record = call.record_model();
+        let record = call.call_model();
+        if !s.read_only
+            && let Some(hold) = record.hold_target()
+        {
+            let label = app_backend::ui_locale::tr(if hold {
+                "calls.organizer.hold"
+            } else {
+                "common.resume"
+            });
+            features = features.child(button::<A>(&label, "call-hold", move |s, _| {
+                s.calls.menu = None;
+                s.actions.call_command(CallCommand::Hold(hold));
+            }));
+        }
         if !s.read_only && !record.record_hidden() {
             if let Some(blocked) = record.record_menu_block() {
                 features = features.child(blocked_record("Record and transcribe", blocked));
@@ -3689,6 +3707,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_local_hold_can_be_resumed() {
+        let mut call = CallView::default();
+        call.start(CallIntro::of(&calling::CallSpec::People {
+            callees: vec![calling::Callee {
+                mri: "8:orgid:bea".into(),
+                display_name: "Bea".into(),
+            }],
+            thread_id: "19:chat".into(),
+        }));
+        call.apply(CallUpdate::State(CallState::Connected {
+            since: Instant::now(),
+        }));
+        assert_eq!(call.call_model().hold_target(), Some(true));
+        call.apply(CallUpdate::Hold(calling::HoldState::Local));
+        assert_eq!(call.call_model().hold_target(), Some(false));
+        call.apply(CallUpdate::Hold(calling::HoldState::Remote));
+        assert_eq!(call.call_model().hold_target(), None);
+    }
+
+    #[test]
     fn the_org_call_policy_blocks_recording_direct_calls_but_not_meetings() {
         let mut call = CallView::default();
         call.start(CallIntro::of(&calling::CallSpec::People {
@@ -3709,11 +3747,11 @@ mod tests {
             None,
         );
         assert_eq!(
-            call.record_model().record_block(),
+            call.call_model().record_block(),
             Some(RecordBlock::CallPolicy)
         );
         call.intro.as_mut().expect("intro").kind = CallKind::Meeting;
-        assert_eq!(call.record_model().record_block(), None);
+        assert_eq!(call.call_model().record_block(), None);
     }
 
     #[test]

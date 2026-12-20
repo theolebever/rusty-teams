@@ -65,30 +65,23 @@ pub struct ChatListState {
     pub manage: crate::chat_menu::Manage,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pill {
-    Unread,
-    Chats,
-    Meetings,
-    Mentions,
-    Muted,
+pub use state::chat_filter::ChatFilterPill as Pill;
+use state::chat_filter::{self, ChatFilter};
+
+fn pill_key(pill: Pill) -> &'static str {
+    match pill {
+        Pill::Unread => "unread",
+        Pill::Chats => "chats",
+        Pill::Meetings => "meetings",
+        Pill::Mentions => "mentions",
+        Pill::Muted => "muted",
+    }
 }
 
-impl Pill {
-    const ALL: [Pill; 3] = [Pill::Unread, Pill::Chats, Pill::Meetings];
-
-    fn key(self) -> &'static str {
-        match self {
-            Pill::Unread => "unread",
-            Pill::Chats => "chats",
-            Pill::Meetings => "meetings",
-            Pill::Mentions => "mentions",
-            Pill::Muted => "muted",
-        }
-    }
-
-    fn label(self) -> String {
-        tr(&format!("sidebar.pill.{}", self.key()))
+fn current_filter(state: &ChatListState) -> ChatFilter {
+    ChatFilter {
+        text: state.filter.text.clone(),
+        pills: state.filters.clone(),
     }
 }
 
@@ -119,16 +112,9 @@ pub fn visible_chats(state: &ChatListState, chats: &[ChatRow]) -> Vec<usize> {
 
 /// Turns a filter chip on or off; a chip whose opposite is on stays off.
 pub(crate) fn toggle_filter<A: Actions>(s: &mut UiState<A>, pill: Pill) {
-    let excludes = match pill {
-        Pill::Mentions => Some(Pill::Muted),
-        Pill::Muted => Some(Pill::Mentions),
-        Pill::Chats => Some(Pill::Meetings),
-        Pill::Meetings => Some(Pill::Chats),
-        _ => None,
-    };
-    if !excludes.is_some_and(|other| s.chatlist.filters.contains(&other)) {
-        flip(&mut s.chatlist.filters, &pill);
-    }
+    let mut filter = current_filter(&s.chatlist);
+    filter.toggle(pill);
+    s.chatlist.filters = filter.pills;
 }
 
 pub(crate) fn filtered_chats<A: Actions>(s: &UiState<A>) -> Vec<usize> {
@@ -375,24 +361,25 @@ fn status<A: Actions>(s: &UiState<A>) -> El {
 
 /// The overflow pills (Mentions, Muted) show only while active, as in GPUI; the shortcut can turn them on.
 fn filter_chips<A: Actions + 'static>(s: &UiState<A>) -> El {
-    let overflow: Vec<Pill> = [Pill::Mentions, Pill::Muted]
+    let overflow: Vec<Pill> = Pill::OVERFLOW
         .into_iter()
         .filter(|pill| s.chatlist.filters.contains(pill))
         .collect();
     col()
         .w_full()
-        .child(chips(s, &Pill::ALL))
+        .child(chips(s, &Pill::PRIMARY))
         .children((!overflow.is_empty()).then(|| chips(s, &overflow)))
 }
 
 fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
     let p = active_palette();
     let mut bar = row().w_full().flex_wrap().px(16.0).pb(8.0).gap(6.0);
+    let filter = current_filter(&s.chatlist);
     for &pill in pills {
         let on = s.chatlist.filters.contains(&pill);
         bar = bar.child(
             row()
-                .key(format!("filter-{}", pill.key()))
+                .key(format!("filter-{}", pill_key(pill)))
                 .h(CHIP_H)
                 .px(12.0)
                 .center_y()
@@ -405,6 +392,7 @@ fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
                 .border(1.0, tone(if on { p.accent } else { p.border_strong }))
                 .hover(tone(if on { p.accent } else { p.row_hover }))
                 .label(pill.label())
+                .disabled(filter.is_disabled(pill))
                 .on_press(move |s: &mut UiState<A>| toggle_filter(s, pill))
                 .child(text(pill.label()).font(ts(12.0, 400.0)).color(tone(if on {
                     p.on_accent
@@ -1064,6 +1052,7 @@ fn channel_row<A: Actions + 'static>(s: &UiState<A>, channel: &ChannelRow) -> El
 // Keep a single virtual stack even when Teams places a folder below Recent.
 #[derive(Hash)]
 enum SidebarRow {
+    NoMatches,
     Header(String, String, u32),
     Chat(usize, String, String, String, bool),
     Channel(String),
@@ -1076,10 +1065,7 @@ fn shared_rows<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     use state::sidebar_model::{SectionInput, SectionKind, build_sections};
     let app = &s.app.as_ref()?.state;
     // The bridge may publish new rows before the asynchronous sidebar reload finishes.
-    if !s.chatlist.filters.is_empty()
-        || !s.chatlist.filter.text.is_empty()
-        || app.sidebar.chats.len() != s.chats.len()
-    {
+    if app.sidebar.chats.len() != s.chats.len() {
         return None;
     }
     let indices: std::collections::HashMap<_, _> = s
@@ -1096,7 +1082,7 @@ fn shared_rows<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     {
         return None;
     }
-    let sections = build_sections(&SectionInput {
+    let input = SectionInput {
         chats: &app.sidebar.chats,
         teams: &app.sidebar.teams,
         directory: &app.directory,
@@ -1105,8 +1091,24 @@ fn shared_rows<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         typing: &app.typing,
         now: chrono::Utc::now(),
         offset: app_base::format::Zone::Local,
-    });
+    };
+    let filter = current_filter(&s.chatlist);
+    let selected = s.selected.as_deref().filter(|id| indices.contains_key(id));
+    let sections = if filter.is_active() {
+        let mentioned = if filter.has(Pill::Mentions) {
+            let feed = state::activity::server::feed_of(&s.screens.activity, 0);
+            chat_filter::mentioned_conversations(feed.unread_entries())
+        } else {
+            Default::default()
+        };
+        chat_filter::filtered_sections(&input, &filter, &mentioned, selected)
+    } else {
+        build_sections(&input)
+    };
     let mut rows = Vec::new();
+    if filter.is_active() && chat_filter::has_no_matches(&sections, selected) {
+        rows.push(NoMatches);
+    }
     for section in sections {
         let id = if section.kind == SectionKind::Others {
             CHATS.to_owned()
@@ -1170,6 +1172,7 @@ fn shared_rows<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 CHAT_ROW_H,
                 move |s: &UiState<A>, i| {
                     Cow::Owned(match &keys[i] {
+                        NoMatches => "filter-no-matches".to_owned(),
                         Header(id, ..) => format!("heading-{id}"),
                         Chat(index, ..) => format!("chat-{}", s.chats[*index].id),
                         Channel(id) => format!("folder-channel-{id}"),
@@ -1178,6 +1181,7 @@ fn shared_rows<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                     })
                 },
                 move |s: &UiState<A>, i| match &paint[i] {
+                    NoMatches => text(chat_filter::filter_no_matches()).px(12.0),
                     Header(id, label, n) => match s.chatlist.folders.iter().find(|f| {
                         f.id == *id
                             && matches!(

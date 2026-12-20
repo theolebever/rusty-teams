@@ -260,6 +260,7 @@ const REACTION_CHOICES: [&str; 8] = [
 
 #[derive(Default)]
 pub struct State {
+    pub locale: app_backend::ui_locale::LocalePreference,
     pub section: Section,
     pub search: TextEdit,
     pub prefs: Preferences,
@@ -830,6 +831,31 @@ fn appearance<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
+    use app_backend::ui_locale::{self, LocalePreference};
+    pane = pane.child(caption(&tr("settings.appearance.language.title")));
+    for pref in std::iter::once(LocalePreference::Auto).chain(
+        ui_locale::available_locales()
+            .iter()
+            .copied()
+            .map(LocalePreference::Fixed),
+    ) {
+        let label = match pref {
+            LocalePreference::Auto => tr("settings.appearance.language.follow_system"),
+            LocalePreference::Fixed(code) => ui_locale::native_name(code),
+        };
+        pane = pane.child(choice(
+            format!("settings-language-{}", pref.key()),
+            &label,
+            s.settings.locale == pref,
+            move |s: &mut UiState<A>| {
+                if let Some(store) = s.actions.store() {
+                    ui_locale::save(&store, pref);
+                }
+                ui_locale::apply_locale(ui_locale::effective_locale(pref));
+                s.settings.locale = pref;
+            },
+        ));
+    }
     pane
 }
 
@@ -1379,6 +1405,28 @@ mod tests {
         );
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn appearance_changes_the_interface_language() {
+        let _guard = app_backend::ui_locale::locale_test_lock();
+        let mut rt = Runtime::new(
+            UiState::new(Fake::default()),
+            |s, _| appearance(s),
+            (900.0, 4000.0),
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        click(&mut rt, "settings-language-fr");
+        assert_eq!(app_backend::ui_locale::active_language(), "fr");
+        click(&mut rt, "settings-language-auto");
+        assert_eq!(
+            rt.state.settings.locale,
+            app_backend::ui_locale::LocalePreference::Auto
+        );
     }
 
     #[test]

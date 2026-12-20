@@ -65,10 +65,43 @@ const TOOLBAR_H: f32 = 36.0;
 const BAR_ICON: f32 = 16.0;
 const COMPOSER_GAP: f32 = 16.0;
 
+fn local_day(message: &MessageRow) -> chrono::NaiveDate {
+    message
+        .created_at
+        .with_timezone(&chrono::Local)
+        .date_naive()
+}
+
+fn day_header(rows: &[MessageRow], i: usize) -> Option<El> {
+    let day = local_day(&rows[i]);
+    if i > 0 && day == local_day(&rows[i - 1]) {
+        return None;
+    }
+    let label = app_base::format::day_label(day, chrono::Local::now().date_naive());
+    Some(
+        row()
+            .key(format!("day-{}", rows[i].id))
+            .w_full()
+            .h(32.0)
+            .center()
+            .child(
+                text(label)
+                    .font(ts(12.0, 600.0))
+                    .color(rgb(active_palette().text_muted)),
+            ),
+    )
+}
+
 /// Whether row `i` continues the run of the same sender above it, and whether the next row does.
 pub(crate) fn series(rows: &[MessageRow], i: usize) -> (bool, bool) {
     let same = |a: &MessageRow, b: &MessageRow| {
-        !a.system && !b.system && a.sender == b.sender && a.mine == b.mine
+        !a.system
+            && !b.system
+            && a.mine == b.mine
+            && a.sender_id.as_deref().unwrap_or(&a.sender)
+                == b.sender_id.as_deref().unwrap_or(&b.sender)
+            && local_day(a) == local_day(b)
+            && state::rows::within_series_gap(a.created_at, b.created_at)
     };
     let has_prev = i > 0 && same(&rows[i - 1], &rows[i]);
     let has_next = rows.get(i + 1).is_some_and(|next| same(&rows[i], next));
@@ -216,6 +249,8 @@ pub(crate) fn message_list<A: Actions + 'static>(s: &UiState<A>, arriving: bool)
                         .color(rgb(active_palette().foreground)),
                 ),
         )
+        // The first row must keep its height when older messages from the same day arrive.
+        .children(displayed.first().and_then(|_| day_header(displayed, 0)))
         // Rune: a virtual/growth stack must be the last child of its scroll viewport.
         .child(rows);
     col()
@@ -298,26 +333,30 @@ pub(crate) fn message_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El 
     let rows = s.search_results.as_ref().unwrap_or(&s.messages);
     let m = &rows[i];
     if m.system {
-        return col().w_full().children(unread_divider(s, &m.id)).child(
-            row()
-                .key(format!("event-{}", m.id))
-                .w_full()
-                .py(12.0)
-                .gap(8.0)
-                .center()
-                .child(sym("videocam", 18.0).color(rgb(active_palette().text_muted)))
-                .child(
-                    text(m.text.clone())
-                        .font(ts(12.0, 400.0))
-                        .color(rgb(active_palette().text_muted))
-                        .wrap(),
-                )
-                .child(
-                    text(m.when.clone())
-                        .font(ts(META, 400.0))
-                        .color(rgb(active_palette().text_muted)),
-                ),
-        );
+        return col()
+            .w_full()
+            .children((i > 0).then(|| day_header(rows, i)).flatten())
+            .children(unread_divider(s, &m.id))
+            .child(
+                row()
+                    .key(format!("event-{}", m.id))
+                    .w_full()
+                    .py(12.0)
+                    .gap(8.0)
+                    .center()
+                    .child(sym("videocam", 18.0).color(rgb(active_palette().text_muted)))
+                    .child(
+                        text(m.text.clone())
+                            .font(ts(12.0, 400.0))
+                            .color(rgb(active_palette().text_muted))
+                            .wrap(),
+                    )
+                    .child(
+                        text(m.when.clone())
+                            .font(ts(META, 400.0))
+                            .color(rgb(active_palette().text_muted)),
+                    ),
+            );
     }
     if active_target(s).is_some_and(|target| target.channel) {
         return channel_post(s, m);
@@ -422,6 +461,7 @@ pub(crate) fn message_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El 
         .pt(gap)
         .pl(indent)
         .hover_group()
+        .children((i > 0).then(|| day_header(rows, i)).flatten())
         .children(unread_divider(s, &m.id))
         .child(content);
     if !s.read_only && !m.deleted {
@@ -844,6 +884,7 @@ mod tests {
         MessageRow {
             forwarded: false,
             importance: Default::default(),
+            created_at: Default::default(),
             sender_id: None,
             system: false,
             id: id.into(),
@@ -1176,6 +1217,17 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert!(rt.find("typing-indicator").is_none());
+    }
+
+    #[test]
+    fn series_breaks_after_five_minutes_and_at_midnight() {
+        let mut rows = vec![msg("1", "Ada", false, ""), msg("2", "Ada", false, "")];
+        rows[1].created_at = rows[0].created_at + chrono::Duration::minutes(5);
+        assert_eq!(series(&rows, 1), (false, false));
+        rows[1].created_at = rows[0].created_at + chrono::Duration::days(1);
+        assert!(day_header(&rows, 1).is_some());
+        rows[1].created_at = rows[0].created_at;
+        assert!(day_header(&rows, 1).is_none());
     }
 
     #[test]

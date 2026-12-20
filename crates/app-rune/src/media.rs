@@ -1214,6 +1214,7 @@ mod tests {
         crate::types::MessageRow {
             forwarded: false,
             importance: Default::default(),
+            created_at: Default::default(),
             sender_id: None,
             system: false,
             id: id.into(),

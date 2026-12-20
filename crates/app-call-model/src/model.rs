@@ -1178,6 +1178,14 @@ impl CallModel {
         self.is_one_to_one() && self.is_live() && self.hold != HoldState::Remote
     }
 
+    pub fn hold_target(&self) -> Option<bool> {
+        match self.hold {
+            HoldState::Local => Some(false),
+            HoldState::Active if self.can_hold() => Some(true),
+            _ => None,
+        }
+    }
+
     pub fn can_transfer(&self) -> bool {
         self.is_one_to_one() && self.is_live() && self.hold == HoldState::Active
     }

@@ -107,6 +107,9 @@ fn init() -> UiState<Bridge> {
         },
     );
     let mut state = UiState::new(bridge);
+    if let Some(store) = state.actions.store() {
+        state.settings.locale = app_backend::ui_locale::load(&store);
+    }
     app_host::attach(
         &mut state,
         std::sync::Arc::new(|| {

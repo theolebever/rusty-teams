@@ -1330,6 +1330,7 @@ mod tests {
             s.messages.push(crate::types::MessageRow {
                 id: "mine".into(),
                 sender: "Me".into(),
+                created_at: Default::default(),
                 sender_id: None,
                 text: "Previous message".into(),
                 when: "14:00".into(),

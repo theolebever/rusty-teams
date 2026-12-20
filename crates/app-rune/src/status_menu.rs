@@ -646,6 +646,7 @@ mod runtime_tests {
         let row = MessageRow {
             forwarded: false,
             importance: Default::default(),
+            created_at: Default::default(),
             sender_id: Some("u1".into()),
             system: false,
             id: "m".into(),

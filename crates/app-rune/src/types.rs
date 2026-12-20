@@ -45,6 +45,7 @@ pub struct ChannelDetails {
 /// One message of the open conversation, oldest first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageRow {
+    pub created_at: chrono::DateTime<chrono::Utc>,
     pub sender_id: Option<String>,
     pub system: bool,
     pub id: String,

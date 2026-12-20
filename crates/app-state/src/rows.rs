@@ -300,14 +300,17 @@ fn sender_key(row: &MessageRow) -> &str {
     row.sender_id.as_deref().unwrap_or(&row.author)
 }
 
+pub fn within_series_gap(previous: DateTime<Utc>, next: DateTime<Utc>) -> bool {
+    next >= previous && next - previous < Duration::minutes(SERIES_GAP_MINUTES)
+}
+
 fn continues_series(previous: &MessageRow, next: &MessageRow) -> bool {
     previous.call.is_none()
         && next.call.is_none()
         && next.day_header.is_none()
         && !next.new_marker
         && sender_key(previous) == sender_key(next)
-        && next.created_at - previous.created_at < Duration::minutes(SERIES_GAP_MINUTES)
-        && next.created_at >= previous.created_at
+        && within_series_gap(previous.created_at, next.created_at)
 }
 
 pub fn assign_series(rows: &mut [Row]) {
