@@ -111,13 +111,15 @@ mod gpui_host {
             }
             AppEvent::Agents(AgentNote::Caption {
                 meeting_chat_id,
+                call_id,
                 caption_id,
                 speaker,
                 text,
-            }) => agent_api::note_caption(meeting_chat_id, caption_id, speaker, text, cx),
-            AppEvent::Agents(AgentNote::ClearCaptions(meeting_chat_id)) => {
-                agent_api::clear_captions(meeting_chat_id, cx)
-            }
+            }) => agent_api::note_caption(meeting_chat_id, *call_id, caption_id, speaker, text, cx),
+            AppEvent::Agents(AgentNote::ClearCaptions {
+                meeting_chat_id,
+                call_id,
+            }) => agent_api::clear_captions(meeting_chat_id, *call_id, cx),
             AppEvent::UrlDialog(dialog) => {
                 let engine = state.read(cx).engine.clone();
                 #[cfg(windows)]

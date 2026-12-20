@@ -53,6 +53,8 @@ pub(crate) struct Shared {
     warmed: Mutex<std::collections::HashSet<String>>,
     pub(crate) read_only: bool,
     calls: Mutex<Option<Arc<app_backend::launcher::CallLauncher>>>,
+    /// The org session live-meeting lookups go through, as in GPUI's `live_session`.
+    live_session: Mutex<Option<Arc<session::Session>>>,
     call_control: crate::calls_backend::Calls,
     message_limit: Mutex<usize>,
     foreground: Mutex<(Option<String>, bool)>,
@@ -542,6 +544,7 @@ impl Bridge {
                     read_only,
                     agent_stop: Mutex::new(None),
                     calls: Mutex::new(None),
+                    live_session: Mutex::new(None),
                     call_control: crate::calls_backend::Calls::new(
                         read_only,
                         move |update| {
@@ -2174,12 +2177,21 @@ impl Actions for Bridge {
         });
     }
     fn load_live_meeting(&self, thread_id: &str) {
-        let Some(launcher) = self.shared.launcher() else {
+        let session = self
+            .shared
+            .live_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(session) = session else {
             return;
         };
         let (shared, thread_id) = (self.shared.clone(), thread_id.to_owned());
         app_backend::runtime::handle().spawn(async move {
-            let meeting = launcher.live_meeting(&thread_id).await;
+            let meeting = calling::meeting::fetch_live_meeting(&session, &thread_id)
+                .await
+                .ok()
+                .flatten();
             shared.publish(Update::LiveMeeting { thread_id, meeting });
         });
     }
@@ -3041,7 +3053,11 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                     state::presence_follow::load_followed(engine.store()),
                 ));
             }
-            BackendEvent::Calls(calls) => {
+            BackendEvent::Calls(calls, session) => {
+                *shared
+                    .live_session
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(session);
                 shared.call_control.set_launcher(calls.clone());
                 *shared.calls.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
                 shared.publish(Update::CalendarRefresh);

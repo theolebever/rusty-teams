@@ -50,6 +50,7 @@ pub mod start_flags;
 pub mod status_choice;
 pub mod stickers;
 pub mod syntax;
+pub mod system_font;
 pub mod task_dialog;
 #[cfg(feature = "gpui")]
 pub mod theme;

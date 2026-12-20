@@ -9,6 +9,7 @@ pub mod join;
 pub use app_backend::launcher;
 pub mod list;
 pub mod meeting_create;
+pub(crate) mod meeting_switch;
 pub mod outlook_reminders;
 pub mod overlay_layout;
 pub mod people_actions;

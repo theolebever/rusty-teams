@@ -165,7 +165,12 @@ impl AppState {
         let (Some(engine), Some(thread_id)) = (self.engine.clone(), thread_id) else {
             return;
         };
-        let receiver = runtime::spawn(async move { engine.meeting_join_url(&thread_id).await });
+        let receiver = runtime::spawn(async move {
+            engine
+                .meeting_join(&thread_id)
+                .await
+                .map(|meeting| meeting.and_then(|meeting| meeting.url))
+        });
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
             let url = receiver.await.ok().and_then(Result::ok).flatten();

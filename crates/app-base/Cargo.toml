@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 default = ["gpui"]
 # GPUI host glue: theme, zoom, assets, image loaders and input probes.
@@ -12,6 +15,9 @@ gpui = ["dep:gpui-kit"]
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+socket2 = "0.6"
 
 [dependencies]
 app-backend.workspace = true
@@ -50,11 +56,13 @@ core-foundation = "0.10"
 core-foundation-sys = "0.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Rune enables Fontconfig dlopen; font-kit must use the same mode in the workspace.
 zed-font-kit = { version = "0.14.1-zed", features = ["source-fontconfig-dlopen"] }
+fontconfig-parser = { version = "0.5", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wl-clipboard-rs = "0.9"

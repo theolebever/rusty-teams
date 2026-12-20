@@ -10,6 +10,7 @@ calling.workspace = true
 chatsvc.workspace = true
 chrono.workspace = true
 directories.workspace = true
+futures-channel = "0.3"
 futures-util.workspace = true
 graph.workspace = true
 keyring = { version = "3", features = [
@@ -21,6 +22,7 @@ keyring = { version = "3", features = [
 ] }
 resvg ={ version = "0.46", default-features = false, features = ["text"] }
 log = "0.4"
+notify = "8"
 serde.workspace = true
 serde_json.workspace = true
 session.workspace = true

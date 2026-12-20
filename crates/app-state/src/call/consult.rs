@@ -4,15 +4,15 @@ use super::demo::{DemoCall, start_demo_call};
 use super::features::TransferCandidate;
 use super::model::{ActiveCall, CallModel, ConsultCall, ConsultTransfer};
 use crate::Host;
-use crate::app_state::{AppEvent, AppState};
+use crate::app_state::{AgentNote, AppEvent, AppState};
 
 const CONSULT_REPORT_NOTE: &str = "consult call, the first call is on hold";
 
-pub(super) fn send_to(call: &ActiveCall, command: CallCommand) {
+pub(super) fn send_to(call: &ActiveCall, command: CallCommand) -> bool {
     if let Some(report) = &call.report {
         report.borrow_mut().command(&command);
     }
-    let _ = call.commands.send(command);
+    call.commands.send(command).is_ok()
 }
 
 impl AppState {
@@ -100,6 +100,8 @@ impl AppState {
         if call.consult.is_none() {
             return;
         }
+        // Mic settings changed during the consult call reached only that call.
+        send_to(held, CallCommand::SetMicSettings(self.call_mic));
         send_to(held, CallCommand::Hold(false));
         send_to(call, CallCommand::Hangup);
     }
@@ -125,6 +127,7 @@ impl AppState {
                 return;
             }
             CallUpdate::VideoReady
+            | CallUpdate::Caption(_)
             | CallUpdate::Levels { .. }
             | CallUpdate::Stats { .. }
             | CallUpdate::Sample(_)
@@ -151,6 +154,13 @@ impl AppState {
         let Some(mut ended) = self.held_call.take() else {
             return;
         };
+        self.stop_system_mic();
+        if let Some(thread) = ended.chat_thread() {
+            cx.emit(AppEvent::Agents(AgentNote::ClearCaptions {
+                meeting_chat_id: thread.to_owned(),
+                call_id: ended.id,
+            }));
+        }
         ended.pictures.clear();
         let consult = self.call.as_mut().and_then(|call| {
             let transferred = call
@@ -423,11 +433,41 @@ mod tests {
         });
         assert_eq!(
             held_control.try_recv_command(),
+            Some(CallCommand::SetMicSettings(calling::MicSettings::default()))
+        );
+        assert_eq!(
+            held_control.try_recv_command(),
             Some(CallCommand::Hold(false))
         );
         assert_eq!(
             consult_control.try_recv_command(),
             Some(CallCommand::Hangup)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn mic_settings_changed_during_the_consult_reach_the_held_call_when_it_is_back(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, mut held_control, mut consult_control) = consulting(cx);
+        let changed = calling::MicSettings {
+            auto_gain: false,
+            ..calling::MicSettings::default()
+        };
+        cx.update(|cx| app.update(cx, |state, cx| state.set_call_mic(changed, cx)));
+        assert_eq!(
+            consult_control.try_recv_command(),
+            Some(CallCommand::SetMicSettings(changed))
+        );
+        assert_eq!(held_control.try_recv_command(), None);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.apply_call_update(CONSULT_ID, ended(), cx)
+            })
+        });
+        assert_eq!(
+            held_control.try_recv_command(),
+            Some(CallCommand::SetMicSettings(changed))
         );
     }
 

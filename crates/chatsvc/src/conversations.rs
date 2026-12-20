@@ -267,7 +267,7 @@ fn picture_url(raw: &str) -> Option<String> {
     if !path.starts_with("v1/objects/") {
         return None;
     }
-    if host.ends_with(crate::links::LINK_PROXY_HOST_SUFFIX) {
+    if session::trusted_url::trusted_https_url(url, &crate::links::LINK_PROXY_HOSTS).is_some() {
         Some(url.to_owned())
     } else if host == "asm.skype.com" || host.ends_with(".asm.skype.com") {
         Some(format!("{AMS_PROXY}/{path}"))

@@ -64,6 +64,7 @@ pub struct ActiveCall {
     pub meeting_info: Option<MeetingInfoDialog>,
     pub meeting_target: Option<MeetingTarget>,
     pub pending_move: Option<PendingMove>,
+    pub pending_leave: bool,
     pub consult: Option<ConsultCall>,
     pub push_to_talk: PushToTalk,
     pub report: Option<SharedRecorder>,
@@ -155,6 +156,7 @@ impl ActiveCall {
             meeting_info: None,
             meeting_target: None,
             pending_move: None,
+            pending_leave: false,
             consult: None,
             push_to_talk: PushToTalk::default(),
             report: None,
@@ -203,6 +205,7 @@ pub struct Tile {
     pub user_id: Option<String>,
     pub name: String,
     pub muted: bool,
+    pub on_hold: bool,
     pub state: TileState,
     pub invited: bool,
     pub has_video: bool,
@@ -219,6 +222,7 @@ impl Tile {
             user_id: mri.strip_prefix(ORGID_PREFIX).map(str::to_owned),
             name: name.to_owned(),
             muted: false,
+            on_hold: false,
             state: TileState::Invited,
             invited: true,
             has_video: false,
@@ -327,6 +331,7 @@ pub struct CallModel {
     pub caption_language: Option<String>,
     language_pending: bool,
     pub background: BackgroundPick,
+    pub video_quality: calling::VideoQuality,
     pub recording: bool,
     pub recording_audio_only: bool,
     pub transcribing: bool,
@@ -400,6 +405,7 @@ impl CallModel {
             caption_language: None,
             language_pending: false,
             background: BackgroundPick::None,
+            video_quality: calling::VideoQuality::default(),
             recording: false,
             recording_audio_only: false,
             transcribing: false,
@@ -578,6 +584,7 @@ impl CallModel {
             CallUpdate::BreakoutRoom { main } => self.main_meeting = Some(main),
             CallUpdate::Sample(sample) => self.last_sample = Some(sample),
             CallUpdate::BlurTiming(_)
+            | CallUpdate::HeldForSwitch
             | CallUpdate::Diagnostics(_)
             | CallUpdate::Organizer { .. }
             | CallUpdate::MeetingOptions(_)
@@ -883,6 +890,7 @@ impl CallModel {
                 Some(tile) => {
                     tile.state = state;
                     tile.muted = entry.muted;
+                    tile.on_hold = entry.on_hold;
                     tile.has_video = entry.has_video;
                     tile.hand = entry.hand.as_ref().map(|hand| hand.rank);
                     tile.spotlight = entry.spotlight.as_ref().map(|spotlight| spotlight.rank);
@@ -898,6 +906,7 @@ impl CallModel {
                     user_id: entry.mri.strip_prefix(ORGID_PREFIX).map(str::to_owned),
                     name: entry.display_name.clone(),
                     muted: entry.muted,
+                    on_hold: entry.on_hold,
                     state,
                     invited: false,
                     has_video: entry.has_video,
@@ -1178,6 +1187,9 @@ impl CallModel {
     }
 
     pub fn tile_speaking(&self, tile: &Tile) -> bool {
+        if tile.on_hold {
+            return false;
+        }
         if self.speaking_mris.contains(&tile.mri) {
             return true;
         }
@@ -1193,6 +1205,7 @@ impl CallModel {
                 _ => tr_static("calls.model.calling"),
             }),
             TileState::Left => Some(tr_static("calls.model.left")),
+            TileState::Present if tile.on_hold => Some(tr_static("calls.chrome.on_hold")),
             TileState::Present | TileState::InLobby => None,
         }
     }
@@ -1439,6 +1452,7 @@ mod tests {
             mri: mri.into(),
             display_name: name.into(),
             muted,
+            on_hold: false,
             in_lobby,
             has_video: false,
             sharing: false,

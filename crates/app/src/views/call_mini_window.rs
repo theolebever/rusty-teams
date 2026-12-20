@@ -98,7 +98,7 @@ fn speaker_video(
     now: Instant,
 ) -> Option<std::sync::Arc<RenderImage>> {
     let call = state.call.as_ref()?;
-    (tile.has_video || model.is_one_to_one())
+    (!tile.on_hold && (tile.has_video || model.is_one_to_one()))
         .then(|| {
             crate::views::video_texture::call_texture(
                 &call.pictures,
@@ -155,6 +155,11 @@ pub(super) fn speaker_layer(state: &AppState, model: &CallModel, now: Instant) -
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tile.name.clone()),
+            )
+            .children(
+                model
+                    .tile_caption(tile)
+                    .map(|text| div().text_xs().child(text)),
             )
             .into_any_element(),
     }

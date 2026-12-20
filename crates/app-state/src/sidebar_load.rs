@@ -115,6 +115,7 @@ impl AppState {
         if removed {
             self.leave_removed_selection(next, cx);
         }
+        self.open_pending_link(cx);
     }
 }
 

@@ -123,9 +123,12 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
                         return;
                     }
                     crate::view_composer::persist_draft(s);
-                    let result = std::env::current_exe()
-                        .map_err(|e| e.to_string())
-                        .and_then(|exe| app_base::updater::install_and_relaunch(&paths(&exe)));
+                    let result =
+                        std::env::current_exe()
+                            .map_err(|e| e.to_string())
+                            .and_then(|exe| {
+                                app_base::updater::install_and_relaunch(&paths(&exe), None)
+                            });
                     match result {
                         Ok(()) => tx.quit(),
                         Err(error) => s.updates.note = Some(error),

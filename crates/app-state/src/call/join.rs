@@ -1,10 +1,10 @@
 use calling::MeetingTarget;
 use teams_core::{
-    MeetingCode, MeetingLink, ThreadMeeting, find_meeting_link, meeting_code_from_id,
+    ChatMeeting, MeetingCode, MeetingLink, ThreadMeeting, find_meeting_link, meeting_code_from_id,
     parse_meeting_link,
 };
 
-use super::launcher::not_ready;
+use super::launcher::{not_ready, sign_in_needed};
 use super::prejoin::{DemoMeeting, MeetingJoin};
 use crate::Host;
 use crate::app_state::{AppState, selection_for, selection_title};
@@ -31,7 +31,7 @@ pub(crate) enum JoinMode {
 
 impl AppState {
     fn join_resolved_meeting(&mut self, target: MeetingTarget, mode: JoinMode, cx: &mut dyn Host) {
-        if self.call.is_some() {
+        if mode == JoinMode::Direct && self.call.is_some() {
             self.show_call(true, cx);
             return;
         }
@@ -58,13 +58,18 @@ impl AppState {
             JoinMode::Prejoin => self.stage_meeting_join(join, cx),
             JoinMode::Direct => {
                 let options = self.join_options.clone();
-                self.start_meeting(join, Some(&options), cx)
+                let camera = if options.camera_on {
+                    calling::camera::CameraStart::Saved
+                } else {
+                    calling::camera::CameraStart::Off
+                };
+                self.connect_meeting(join, &options, None, camera, cx)
             }
         }
     }
 
     fn join_meeting_code(&mut self, code: MeetingCode, mode: JoinMode, cx: &mut dyn Host) {
-        if self.call.is_some() {
+        if mode == JoinMode::Direct && self.call.is_some() {
             self.show_call(true, cx);
             return;
         }
@@ -94,6 +99,7 @@ impl AppState {
             let resolved = receiver.await.ok().unwrap_or_else(|| Err(String::new()));
             this.update(move |state, cx| match resolved {
                 Ok(target) => state.join_resolved_meeting(target, mode, cx),
+                Err(message) if message == sign_in_needed() => state.raise_sign_in_notice(cx),
                 Err(message) if message == not_ready() => state.raise_notice(message, None, cx),
                 Err(_) => {
                     state.raise_notice(app_base::ui_locale::tr("calls.notice.not_found"), None, cx)
@@ -105,7 +111,7 @@ impl AppState {
 
     /// Teams offers Join in every meeting chat; without a running call the meeting starts from its join link.
     pub fn join_chat_meeting(&mut self, chat_id: &str, cx: &mut dyn Host) {
-        if self.call.is_some() || self.running_meeting(chat_id).is_some() || self.mode.demo {
+        if self.running_meeting(chat_id).is_some() || self.mode.demo {
             self.join_meeting_call(chat_id, cx);
             return;
         }
@@ -118,13 +124,19 @@ impl AppState {
             return;
         };
         let chat_id = chat_id.to_owned();
-        let receiver = runtime::spawn(async move { engine.meeting_join_url(&chat_id).await });
+        let receiver = runtime::spawn(async move { engine.meeting_join(&chat_id).await });
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
-            let url = receiver.await.ok().and_then(Result::ok).flatten();
-            this.update(move |state, cx| match url {
-                Some(url) => state.join_link(&url, JoinMode::Prejoin, cx),
-                None => state.raise_notice(
+            let join = receiver.await.ok().and_then(Result::ok).flatten();
+            this.update(move |state, cx| match join {
+                Some(ChatMeeting { url: Some(url), .. }) => {
+                    state.join_link(&url, JoinMode::Prejoin, cx)
+                }
+                Some(ChatMeeting {
+                    target: Some(target),
+                    ..
+                }) => state.join_resolved_meeting(meeting_target(&target), JoinMode::Prejoin, cx),
+                _ => state.raise_notice(
                     app_base::ui_locale::tr("calls.notice.meeting_unavailable"),
                     None,
                     cx,
@@ -153,7 +165,7 @@ impl AppState {
     }
 
     pub fn start_meet_now(&mut self, cx: &mut dyn Host) {
-        if self.call.is_some() {
+        if self.call.is_some() && !self.can_join_another_meeting() {
             self.show_call(true, cx);
             return;
         }
@@ -186,12 +198,13 @@ impl AppState {
             runtime::spawn(async move { launcher.create_meet_now(&meet_now_subject).await });
         let this = cx.handle();
         cx.spawn(Box::pin(async move {
-            let created = receiver.await.ok().and_then(Result::ok);
+            let created = receiver.await.unwrap_or_else(|_| Err(String::new()));
             this.update(move |state, cx| {
                 state.meet_now_pending = false;
                 match created {
-                    Some(url) => state.join_link(&url, JoinMode::Prejoin, cx),
-                    None => state.raise_notice(
+                    Ok(url) => state.join_link(&url, JoinMode::Prejoin, cx),
+                    Err(message) if message == sign_in_needed() => state.raise_sign_in_notice(cx),
+                    Err(_) => state.raise_notice(
                         app_base::ui_locale::tr("calls.notice.meet_now_failed"),
                         None,
                         cx,

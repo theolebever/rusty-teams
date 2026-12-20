@@ -34,15 +34,12 @@ pub fn prefetch(file_names: &[&'static str]) {
     }
 }
 
+/// Plays a Teams sound from the cache, downloading it first. Stays silent when the
+/// sound cannot be loaded.
 pub fn play(file_name: &'static str) {
-    play_or(file_name, || {});
-}
-
-pub fn play_or(file_name: &'static str, fallback: fn()) {
     drop(runtime::spawn(async move {
-        match load(file_name).await {
-            Some(bytes) => platform::play_mp3(bytes),
-            None => fallback(),
+        if let Some(bytes) = load(file_name).await {
+            platform::play_mp3(bytes);
         }
     }));
 }

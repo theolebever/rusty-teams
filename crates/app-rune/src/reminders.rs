@@ -26,7 +26,10 @@ pub fn poll<A: Actions>(s: &mut UiState<A>, now: DateTime<Utc>) -> bool {
         s.actions.load_reminders(start, end);
     }
     let agenda: Vec<_> = s.screens.agenda.iter().collect();
-    for thread_id in s.reminders.live_candidates(&agenda, now) {
+    for thread_id in s
+        .reminders
+        .live_candidates(&agenda, now, std::iter::empty())
+    {
         s.actions.load_live_meeting(&thread_id);
     }
     let live: HashSet<String> = s
@@ -347,6 +350,9 @@ mod tests {
         );
         assert_eq!(*rt.state.actions.2.borrow(), ["19:standup"]);
         let meeting = calling::meeting::LiveMeeting {
+            subject: None,
+            started_at: None,
+            attendance: Default::default(),
             thread_id: "19:standup".into(),
             message_id: None,
             conversation_url: None,
