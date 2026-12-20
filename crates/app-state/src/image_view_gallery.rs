@@ -1,11 +1,16 @@
 use std::path::PathBuf;
+#[cfg(feature = "gpui")]
 use std::rc::Rc;
 
+#[cfg(feature = "gpui")]
 use app_base::channel_files::DownloadSource;
 use app_base::format::Zone;
 use chrono::{DateTime, NaiveDate, Utc};
+#[cfg(feature = "gpui")]
 use gpui_kit::{App, Window};
-use teams_core::{FileCard, ImageRef};
+#[cfg(feature = "gpui")]
+use teams_core::FileCard;
+use teams_core::ImageRef;
 
 use crate::format;
 use crate::rows::{MessageRow, Row};
@@ -27,10 +32,12 @@ pub struct ViewerRequest {
     pub items: Vec<GalleryItem>,
     pub index: usize,
     /// Set when the only item is a picture file; the viewer downloads it itself.
+    #[cfg(feature = "gpui")]
     pub file: Option<PictureFile>,
 }
 
 /// A picture stored in OneDrive or SharePoint. Its gallery item holds the thumbnail.
+#[cfg(feature = "gpui")]
 #[derive(Clone)]
 pub struct PictureFile {
     pub card: FileCard,
