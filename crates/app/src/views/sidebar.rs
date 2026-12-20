@@ -41,8 +41,8 @@ use crate::notice::truncated;
 use crate::sidebar_model::{
     AvatarSpec, ChannelOrderInput, ChatItem, MentionBadge, NameStyle, NameWeight, Preview, Section,
     SectionInput, SectionKind, Step, build_sections, channel_badge, channel_name_style,
-    channel_shown, channel_shows_unread, chat_name_style, deleted_chat_preview, empty_folder_hint,
-    older_chats_trigger_resets, step_id, team_badge, team_channel_rows, team_hoisted,
+    channel_shown, channel_shows_unread, chat_name_style, empty_folder_hint,
+    older_chats_trigger_resets, preview_text, step_id, team_badge, team_channel_rows, team_hoisted,
     team_name_style, visible_channel_ids, wants_older_chats,
 };
 use crate::theme;
@@ -410,20 +410,6 @@ pub struct SidebarView {
     _subscription: Subscription,
     _agent_observation: Option<Subscription>,
     _runs_observation: Option<Subscription>,
-}
-
-fn preview_text(preview: &Preview) -> Option<(String, bool)> {
-    match preview {
-        Preview::Empty => None,
-        Preview::Deleted => Some((deleted_chat_preview(), true)),
-        Preview::Event(text) => Some((text.clone(), true)),
-        Preview::Typing(text) => Some((text.clone(), true)),
-        Preview::Text {
-            prefix: Some(prefix),
-            text,
-        } => Some((format!("{prefix}: {text}"), false)),
-        Preview::Text { prefix: None, text } => Some((text.clone(), false)),
-    }
 }
 
 fn local_preview_row(preview: &LocalPreview, color: Hsla) -> Div {

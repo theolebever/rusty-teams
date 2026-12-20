@@ -81,7 +81,7 @@ use std::sync::OnceLock;
 use arguments::Arguments;
 use bridge::Bridge;
 use rune::*;
-use types::{Actions, ChannelRow, ChatRow, MessageRow, SendTarget, TeamRow, Update};
+use types::{Actions, SendTarget, Update};
 use ui::UiState;
 
 const TITLE: &str = "Rusty Teams";
@@ -446,17 +446,39 @@ fn main() {
 }
 
 /// Demo only: fake actions and sample data, so the view can be looked at without a backend.
-struct DemoActions;
+struct DemoActions(std::cell::Cell<bool>);
 
 impl Actions for DemoActions {
-    fn open(&self, _conversation_id: &str) {}
+    fn open(&self, _conversation_id: &str) {
+        self.0.set(true);
+    }
     fn send(&self, _target: SendTarget, _text: String, _files: Vec<teams_core::FileReference>) {}
 }
 
 fn demo_init() -> UiState<DemoActions> {
     use app_backend::ui_locale::{LocalePreference, apply_locale, effective_locale};
     apply_locale(effective_locale(LocalePreference::Auto));
-    let mut s = UiState::new(DemoActions);
+    let store = std::sync::Arc::new(store::Store::open_in_memory().expect("demo store"));
+    state::demo::seed(&store);
+    let mut app = app_host::Hosted::new(
+        store,
+        state::app_state::Mode {
+            demo: true,
+            ..Default::default()
+        },
+        std::sync::Arc::new(|| {}),
+    );
+    state::demo::seed_directory(&mut app.state);
+    let mut s = UiState::new(DemoActions(Default::default()));
+    s.apply(Update::Chats(bridge::chat_rows(
+        app.state.sidebar.chats.clone(),
+        chrono::Local::now(),
+    )));
+    s.apply(Update::Teams(bridge::team_rows(
+        app.state.sidebar.teams.clone(),
+    )));
+    let initial = state::demo::first_selection().conversation_id().to_owned();
+    s.app = Some(app);
     s.apply(Update::Status("Online".into()));
     s.status = app_backend::ui_locale::tr("rune.demo_online");
     s.apply(Update::Calendar {
@@ -472,71 +494,13 @@ fn demo_init() -> UiState<DemoActions> {
             ical_uid: None,
             dial_in: None,
             join_url: None,
-            thread_id: Some("c0".into()),
+            thread_id: Some(initial.clone()),
             response: chatsvc::ResponseType::NotResponded,
         }],
     });
-    s.apply(Update::Activity(teams_core::ActivitySnapshot {
-        items: vec![teams_core::ActivityItem {
-            message_id: "demo-mention".into(),
-            source_thread_id: "c0".into(),
-            source_user_name: "Ada Example".into(),
-            preview: "Mentioned you in Project review".into(),
-            activity_type: "mentionInChat".into(),
-            version_ms: chrono::Utc::now().timestamp_millis(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    }));
-    let chats = (0..40)
-        .map(|i| ChatRow {
-            id: format!("c{i}"),
-            title: format!("Chat {i} with a fairly long display name"),
-            preview: "Ada: the preview is one line and gets truncated when it is too long".into(),
-            unread: i % 5 == 0,
-            when: format!("{:02}:{:02}", 9 + i % 12, i * 7 % 60),
-        })
-        .collect();
-    s.apply(Update::Chats(chats));
-    s.apply(Update::Teams(vec![TeamRow {
-        id: "demo-team".into(),
-        name: "Example team".into(),
-        channels: vec![ChannelRow {
-            hidden: false,
-            id: "demo-channel".into(),
-            name: "General".into(),
-            unread: false,
-        }],
-    }]));
-    s.selected = Some("c0".into());
-    s.member_counts.insert("c0".into(), 5);
-    s.pinned = vec![types::PinnedRow {
-        message_id: "0".into(),
-        conversation_id: "c0".into(),
-        sender: "Ada Example".into(),
-        text: "Rollout for Friday:".into(),
-    }];
-    let rows = (0..60)
-        .map(|i| MessageRow {
-            forwarded: false, importance: Default::default(),
-            sender_id: None,
-            system: false,
-            id: format!("m{i}"),
-            reply_to_id: None,
-            sender: if i % 3 == 0 { "Me".into() } else { "Ada Example".into() },
-            when: format!("09:{:02}", i % 60),
-            text: format!("Message {i}. Lorem ipsum dolor sit amet, consectetur adipiscing elit.\nSecond line."),
-            mine: i % 3 == 0,
-            media: Default::default(),
-            reactions: vec![],
-            deleted: false,
-            can_delete: false,
-        })
-        .collect();
-    s.apply(Update::Messages {
-        conversation_id: "c0".into(),
-        rows,
-    });
+    s.apply(Update::Activity(state::demo::activity_snapshot()));
+    ui::open_chat(&mut s, &initial, &mut Tx::default());
+    demo_messages(&mut s);
     if let Some(arguments) = ARGUMENTS.get() {
         s.launch_command = arguments.command.clone();
         s.demo_ready_at = arguments
@@ -548,8 +512,39 @@ fn demo_init() -> UiState<DemoActions> {
     s
 }
 
+fn demo_messages(s: &mut UiState<DemoActions>) {
+    s.actions.0.set(false);
+    if let (Some(app), Some(id)) = (&s.app, &s.selected)
+        && let Ok(records) = app.state.store.messages(id, None, 50)
+    {
+        s.apply(Update::Messages {
+            conversation_id: id.clone(),
+            rows: bridge::message_rows(&records, state::demo::DEMO_USER_ID, chrono::Local::now()),
+        });
+    }
+}
+
+#[test]
+fn shared_demo_switches_between_seeded_chats() {
+    let _locale = app_backend::ui_locale::locale_test_lock();
+    let mut s = demo_init();
+    assert!(!s.messages.is_empty());
+    let other = "demo-chat-atlas".to_owned();
+    let mut tx = Tx::default();
+    ui::open_chat(&mut s, &other, &mut tx);
+    demo_poll(&mut s, 0.0, &mut tx);
+    assert_eq!(s.selected.as_ref(), Some(&other));
+    assert!(!s.messages.is_empty());
+    assert!(!s.actions.0.get());
+}
+
 fn demo_poll(s: &mut UiState<DemoActions>, _: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = app_host::frame(s, tx);
+    if s.actions.0.get() {
+        demo_messages(s);
+        changed |= !s.messages.is_empty();
+        find::restore_position(s, tx);
+    }
     if let Some(at) = s.demo_ready_at {
         if let Some(remaining) = at.checked_duration_since(std::time::Instant::now()) {
             tx.wake_after(remaining);

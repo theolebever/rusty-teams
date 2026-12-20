@@ -218,27 +218,33 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
     if searching {
         list = list.child(crate::search::results_list(s));
     } else {
-        let unread = s.chats.iter().filter(|chat| chat.unread).count() as u32;
-        // Rune: a virtual/growth stack must be the last child of its scroll viewport.
-        list = list
-            .child(quick_views(s))
-            .child(folder_rows(s))
-            .children(
-                (s.chatlist.combined
-                    && !s
-                        .chatlist
-                        .filters
-                        .iter()
-                        .any(|pill| matches!(pill, Pill::Chats | Pill::Meetings)))
-                .then(|| teams(s)),
-            )
-            .child(col().w_full().px(6.0).child(section_header(
-                s,
-                CHATS,
-                &Pill::Chats.label(),
-                unread,
-            )))
-            .child(chat_rows(s));
+        let shared = shared_rows(s);
+        list = list.child(quick_views(s));
+        if shared.is_none() {
+            list = list.child(folder_rows(s));
+        }
+        if s.chatlist.combined
+            && !s
+                .chatlist
+                .filters
+                .iter()
+                .any(|pill| matches!(pill, Pill::Chats | Pill::Meetings))
+        {
+            list = list.child(teams(s));
+        }
+        if let Some(rows) = shared {
+            list = list.child(rows);
+        } else {
+            let unread = s.chats.iter().filter(|chat| chat.unread).count() as u32;
+            list = list
+                .child(col().w_full().px(6.0).child(section_header(
+                    s,
+                    CHATS,
+                    &Pill::Chats.label(),
+                    unread,
+                )))
+                .child(chat_rows(s));
+        }
     }
     col()
         .key("chats")
@@ -728,6 +734,68 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
     Some(menu)
 }
 
+fn folder_header<A: Actions + 'static>(s: &UiState<A>, folder: &teams_core::ChatFolder) -> El {
+    let id = folder.id.clone();
+    let expanded = folder.expanded;
+    let label = if folder.kind == teams_core::FolderKind::Favorites {
+        tr("sidebar.favorites")
+    } else {
+        folder.name.clone()
+    };
+    col().key(format!("folder-{}", folder.id)).w_full().child(
+        row()
+            .w_full()
+            .center_y()
+            .child(
+                row()
+                    .key(format!("section-folder-{}", folder.id))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(SECTION_H)
+                    .px(10.0)
+                    .gap(6.0)
+                    .center_y()
+                    .label(label.to_owned())
+                    .hover(tone(active_palette().row_hover))
+                    .on_press(move |s: &mut UiState<A>| {
+                        s.actions.set_folder_expanded(&id, !expanded)
+                    })
+                    .child(
+                        sym(
+                            if expanded {
+                                "keyboard_arrow_down"
+                            } else {
+                                "keyboard_arrow_right"
+                            },
+                            12.0,
+                        )
+                        .color(tone(active_palette().text_muted)),
+                    )
+                    .child(
+                        text(label)
+                            .font(ts(12.0, 600.0))
+                            .color(tone(active_palette().text_soft)),
+                    ),
+            )
+            .children(
+                (folder.kind == teams_core::FolderKind::UserCreated && !s.read_only).then(|| {
+                    let (id, name) = (folder.id.clone(), folder.name.clone());
+                    row()
+                        .key(format!("folder-more-{}", folder.id))
+                        .size(24.0, 24.0)
+                        .center()
+                        .label(tr("sidebar.more_options"))
+                        .on_press(move |s: &mut UiState<A>| {
+                            s.chatlist.folder_edit = Some(id.clone());
+                            s.chatlist.folder_name = TextEdit::new(&name);
+                            s.chatlist.folder_delete_confirm = false;
+                        })
+                        .child(sym("more_horiz", 14.0))
+                }),
+            ),
+    )
+}
+
 fn folder_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
     let mut list = col().key("chat-sections").w_full().px(6.0);
     let visible = filtered_chats(s);
@@ -742,67 +810,8 @@ fn folder_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
             .iter()
             .filter_map(|id| visible.iter().copied().find(|&i| s.chats[i].id == *id))
             .collect();
-        let id = folder.id.clone();
         let expanded = folder.expanded;
-        let label = if folder.kind == teams_core::FolderKind::Favorites {
-            tr("sidebar.favorites")
-        } else {
-            folder.name.clone()
-        };
-        let mut section = col().key(format!("folder-{}", folder.id)).w_full().child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    row()
-                        .key(format!("section-folder-{}", folder.id))
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h(SECTION_H)
-                        .px(10.0)
-                        .gap(6.0)
-                        .center_y()
-                        .label(label.to_owned())
-                        .hover(tone(active_palette().row_hover))
-                        .on_press(move |s: &mut UiState<A>| {
-                            s.actions.set_folder_expanded(&id, !expanded)
-                        })
-                        .child(
-                            sym(
-                                if expanded {
-                                    "keyboard_arrow_down"
-                                } else {
-                                    "keyboard_arrow_right"
-                                },
-                                12.0,
-                            )
-                            .color(tone(active_palette().text_muted)),
-                        )
-                        .child(
-                            text(label)
-                                .font(ts(12.0, 600.0))
-                                .color(tone(active_palette().text_soft)),
-                        ),
-                )
-                .children(
-                    (folder.kind == teams_core::FolderKind::UserCreated && !s.read_only).then(
-                        || {
-                            let (id, name) = (folder.id.clone(), folder.name.clone());
-                            row()
-                                .key(format!("folder-more-{}", folder.id))
-                                .size(24.0, 24.0)
-                                .center()
-                                .label(tr("sidebar.more_options"))
-                                .on_press(move |s: &mut UiState<A>| {
-                                    s.chatlist.folder_edit = Some(id.clone());
-                                    s.chatlist.folder_name = TextEdit::new(&name);
-                                    s.chatlist.folder_delete_confirm = false;
-                                })
-                                .child(sym("more_horiz", 14.0))
-                        },
-                    ),
-                ),
-        );
+        let mut section = folder_header(s, folder);
         if expanded {
             for i in indices {
                 section = section.child(
@@ -1052,6 +1061,164 @@ fn channel_row<A: Actions + 'static>(s: &UiState<A>, channel: &ChannelRow) -> El
     r
 }
 
+// Keep a single virtual stack even when Teams places a folder below Recent.
+#[derive(Hash)]
+enum SidebarRow {
+    Header(String, String, u32),
+    Chat(usize, String, String, String, bool),
+    Channel(String),
+    More(String, usize),
+    Hint(String),
+}
+
+fn shared_rows<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
+    use SidebarRow::*;
+    use state::sidebar_model::{SectionInput, SectionKind, build_sections};
+    let app = &s.app.as_ref()?.state;
+    // The bridge may publish new rows before the asynchronous sidebar reload finishes.
+    if !s.chatlist.filters.is_empty()
+        || !s.chatlist.filter.text.is_empty()
+        || app.sidebar.chats.len() != s.chats.len()
+    {
+        return None;
+    }
+    let indices: std::collections::HashMap<_, _> = s
+        .chats
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.as_str(), i))
+        .collect();
+    if app
+        .sidebar
+        .chats
+        .iter()
+        .any(|c| !indices.contains_key(c.id.as_str()))
+    {
+        return None;
+    }
+    let sections = build_sections(&SectionInput {
+        chats: &app.sidebar.chats,
+        teams: &app.sidebar.teams,
+        directory: &app.directory,
+        collapsed: &app.collapsed,
+        expanded_lists: &app.expanded_lists,
+        typing: &app.typing,
+        now: chrono::Utc::now(),
+        offset: app_base::format::Zone::Local,
+    });
+    let mut rows = Vec::new();
+    for section in sections {
+        let id = if section.kind == SectionKind::Others {
+            CHATS.to_owned()
+        } else {
+            section.id
+        };
+        let open = s
+            .chatlist
+            .folders
+            .iter()
+            .find(|f| {
+                f.id == id && matches!(section.kind, SectionKind::Favorites | SectionKind::Folder)
+            })
+            .map_or_else(|| !collapsed(s, &id), |f| f.expanded);
+        rows.push(Header(id.clone(), section.name, section.unread_chats));
+        if !open {
+            continue;
+        }
+        if section.show_empty_hint {
+            rows.push(Hint(id.clone()));
+        }
+        for item in section.items {
+            if item.team_id.is_some() {
+                if s.channel(&item.id).is_some() {
+                    rows.push(Channel(item.id));
+                }
+            } else {
+                let preview = state::sidebar_model::preview_text(&item.preview)
+                    .map(|(text, _)| text)
+                    .unwrap_or_default();
+                rows.push(Chat(
+                    *indices.get(item.id.as_str())?,
+                    item.title,
+                    item.time_label,
+                    preview,
+                    item.muted,
+                ));
+            }
+        }
+        if section.hidden_count > 0 || section.list_expanded {
+            rows.push(More(id, section.hidden_count));
+        }
+    }
+    let fingerprint: Vec<_> = s
+        .chats
+        .iter()
+        .enumerate()
+        .map(|(i, _)| row_state(s, i))
+        .collect();
+    let rows = Rc::new(rows);
+    let keys = rows.clone();
+    let paint = rows.clone();
+    Some(
+        col()
+            .key("chat-rows")
+            .w_full()
+            .px(6.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                rows.len(),
+                CHAT_ROW_H,
+                move |s: &UiState<A>, i| {
+                    Cow::Owned(match &keys[i] {
+                        Header(id, ..) => format!("heading-{id}"),
+                        Chat(index, ..) => format!("chat-{}", s.chats[*index].id),
+                        Channel(id) => format!("folder-channel-{id}"),
+                        Hint(id) => format!("empty-{id}"),
+                        More(id, _) => format!("more-{id}"),
+                    })
+                },
+                move |s: &UiState<A>, i| match &paint[i] {
+                    Header(id, label, n) => match s.chatlist.folders.iter().find(|f| {
+                        f.id == *id
+                            && matches!(
+                                f.kind,
+                                teams_core::FolderKind::Favorites
+                                    | teams_core::FolderKind::UserCreated
+                            )
+                    }) {
+                        Some(folder) => folder_header(s, folder),
+                        None => section_header(s, id, label, *n),
+                    },
+                    Chat(index, title, time, preview, muted) => {
+                        render_chat(s, *index, title, time, preview, *muted)
+                    }
+                    Channel(id) => s.channel(id).map(|c| channel_row(s, c)).unwrap_or_else(el),
+                    Hint(_) => text(state::sidebar_model::empty_folder_hint()).px(12.0),
+                    More(id, count) => {
+                        let id = id.clone();
+                        let label = if *count == 0 {
+                            tr("sidebar.see_less")
+                        } else {
+                            tr_with("sidebar.see_more", &[("count", &count.to_string())])
+                        };
+                        row()
+                            .w_full()
+                            .h(SECTION_H)
+                            .center_y()
+                            .px(12.0)
+                            .child(text(label))
+                            .on_press(move |s: &mut UiState<A>| {
+                                if let Some(app) = &mut s.app {
+                                    app.update(|state, cx| state.toggle_list_expanded(&id, cx));
+                                }
+                            })
+                    }
+                },
+            )
+            .virtual_rows_version((rows, fingerprint, crate::theme::version())),
+    )
+}
+
 fn chat_rows<A: Actions + 'static>(s: &UiState<A>) -> El {
     let visible = Rc::new(
         filtered_chats(s)
@@ -1122,6 +1289,25 @@ fn preview_text<A: Actions>(s: &UiState<A>, id: &str, fallback: &str) -> String 
 
 /// One chat: avatar, title and time, the preview, and an unread dot. Keyed by the caller.
 pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
+    let chat = &s.chats[i];
+    render_chat(
+        s,
+        i,
+        &chat.title,
+        &chat.when,
+        &chat.preview,
+        s.details.get(&chat.id).is_some_and(|d| d.muted),
+    )
+}
+
+fn render_chat<A: Actions + 'static>(
+    s: &UiState<A>,
+    i: usize,
+    title: &str,
+    time: &str,
+    fallback: &str,
+    muted: bool,
+) -> El {
     let p = active_palette();
     let ch = &s.chats[i];
     let selected = s.selected.as_deref() == Some(ch.id.as_str());
@@ -1142,7 +1328,7 @@ pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
         .gap(8.0)
         .center_y()
         .child(
-            text(ch.title.clone())
+            text(title.to_owned())
                 .font(ts(14.0, title_weight))
                 .color(tone(p.foreground))
                 .truncate()
@@ -1150,19 +1336,19 @@ pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
                 .min_w(0.0),
         )
         .child(
-            text(ch.when.clone())
+            text(time.to_owned())
                 .font(ts(11.0, 400.0))
                 .color(tone(time_color)),
         );
     let mut preview = row().w_full().h(18.0).gap(8.0).center_y().child(
-        text(preview_text(s, &ch.id, &ch.preview))
+        text(preview_text(s, &ch.id, fallback))
             .font(ts(12.0, 400.0))
             .color(tone(preview_color))
             .truncate()
             .grow(1.0)
             .min_w(0.0),
     );
-    if ch.unread {
+    if ch.unread && !muted {
         preview = preview.child(el().size(8.0, 8.0).radius(4.0).fill(tone(p.accent)));
     }
     if let Some(details) = s
@@ -1196,7 +1382,7 @@ pub(crate) fn chat_row<A: Actions + 'static>(s: &UiState<A>, i: usize) -> El {
             let id = ch.id.clone();
             move |s: &mut UiState<A>, at, _| crate::chat_menu::open_menu(s, &id, at.x, at.y)
         })
-        .child(crate::avatar::chat(s, &ch.title, &ch.id, AVATAR))
+        .child(crate::avatar::chat(s, title, &ch.id, AVATAR))
         .children(
             s.details
                 .get(&ch.id)

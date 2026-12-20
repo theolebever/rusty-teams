@@ -71,7 +71,6 @@ impl Hosted {
     }
 
     /// Runs `f` with the state and a host, for calls into `AppState` methods.
-    #[cfg(test)] // ponytail: the first screen that calls an `AppState` action drops this.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut AppState, &mut dyn Host) -> R) -> R {
         let mut host = RuneHost(&self.inner);
         f(&mut self.state, &mut host)

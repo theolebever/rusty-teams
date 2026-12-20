@@ -3276,7 +3276,7 @@ pub fn chat_rows(mut chats: Vec<ChatRecord>, now: DateTime<Local>) -> Vec<ChatRo
         .collect()
 }
 
-fn team_rows(teams: Vec<SidebarTeam>) -> Vec<TeamRow> {
+pub(crate) fn team_rows(teams: Vec<SidebarTeam>) -> Vec<TeamRow> {
     teams
         .into_iter()
         .map(|team| TeamRow {

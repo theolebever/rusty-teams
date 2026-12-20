@@ -142,6 +142,20 @@ fn localized_preview(text: &str) -> String {
     tr(key)
 }
 
+pub fn preview_text(preview: &Preview) -> Option<(String, bool)> {
+    match preview {
+        Preview::Empty => None,
+        Preview::Deleted => Some((deleted_chat_preview(), true)),
+        Preview::Event(text) => Some((text.clone(), true)),
+        Preview::Typing(text) => Some((text.clone(), true)),
+        Preview::Text {
+            prefix: Some(prefix),
+            text,
+        } => Some((format!("{prefix}: {text}"), false)),
+        Preview::Text { prefix: None, text } => Some((text.clone(), false)),
+    }
+}
+
 pub fn preview_for(chat: &ChatRecord, me: Option<&Person>) -> Preview {
     if chat.last_message_deleted {
         return Preview::Deleted;
