@@ -2772,19 +2772,12 @@ rune:
   customize_view: Görünümü özelleştir
   combined: Birleşik
   separate: Ayrı
-  teams_channels: Ekipler ve kanallar
   activity_search: Etkinlikte bul
   calls_meetings: Aramalar ve toplantılar
   meeting_chats: Toplantı sohbetleri
   status_notifications: Durum bildirimleri
   reactions: Varsayılan tepkiler
   skin_tone: Ten rengi
-  load_older_chats: Eski sohbetleri yükle
-  enter_section_name: Bir bölüm adı girin
-  move_section: "%{name} konumuna taşı"
-  pinned_channels: Sabitlenmiş kanallar
-  hide_hidden_teams: Gizli ekipleri gizle
-  see_hidden_teams: Gizli ekipleri gör
   private_channel: Özel kanal
   activity_select: Bir bildirim seçin
   activity_context: Konuşmayı ve bağlamını burada görün.

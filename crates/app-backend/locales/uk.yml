@@ -2772,19 +2772,12 @@ rune:
   customize_view: Налаштувати вигляд
   combined: Разом
   separate: Окремо
-  teams_channels: Команди й канали
   activity_search: Пошук у діях
   calls_meetings: Виклики й наради
   meeting_chats: Чати нарад
   status_notifications: Сповіщення про стан
   reactions: Типові реакції
   skin_tone: Відтінок шкіри
-  load_older_chats: Завантажити старіші чати
-  enter_section_name: Введіть назву розділу
-  move_section: "Перемістити на місце %{name}"
-  pinned_channels: Закріплені канали
-  hide_hidden_teams: Сховати приховані команди
-  see_hidden_teams: Показати приховані команди
   private_channel: Приватний канал
   activity_select: Виберіть сповіщення
   activity_context: Тут буде розмова та її контекст.

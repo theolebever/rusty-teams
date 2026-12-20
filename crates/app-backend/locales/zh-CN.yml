@@ -2771,19 +2771,12 @@ rune:
   customize_view: 自定义视图
   combined: 合并
   separate: 分开
-  teams_channels: 团队和频道
   activity_search: 在活动中查找
   calls_meetings: 通话和会议
   meeting_chats: 会议聊天
   status_notifications: 状态通知
   reactions: 默认回应
   skin_tone: 肤色
-  load_older_chats: 加载更早的聊天
-  enter_section_name: 输入分区名称
-  move_section: "移动到 %{name} 的位置"
-  pinned_channels: 已固定的频道
-  hide_hidden_teams: 隐藏已隐藏的团队
-  see_hidden_teams: 查看已隐藏的团队
   private_channel: 专用频道
   activity_select: 选择一条通知
   activity_context: 在此查看对话及其上下文。

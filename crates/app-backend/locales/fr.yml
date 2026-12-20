@@ -2772,19 +2772,12 @@ rune:
   customize_view: Personnaliser la vue
   combined: Combinée
   separate: Séparée
-  teams_channels: Équipes et canaux
   activity_search: Rechercher dans l’activité
   calls_meetings: Appels et réunions
   meeting_chats: Conversations de réunion
   status_notifications: Notifications de statut
   reactions: Réactions par défaut
   skin_tone: Couleur de peau
-  load_older_chats: Charger les conversations précédentes
-  enter_section_name: Saisissez un nom de section
-  move_section: Déplacer à la position de %{name}
-  pinned_channels: Canaux épinglés
-  hide_hidden_teams: Masquer les équipes cachées
-  see_hidden_teams: Afficher les équipes cachées
   private_channel: Canal privé
   activity_select: Sélectionnez une notification
   activity_context: La conversation et son contexte s’afficheront ici.

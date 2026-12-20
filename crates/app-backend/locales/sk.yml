@@ -2771,19 +2771,12 @@ rune:
   customize_view: Prispôsobiť zobrazenie
   combined: Spolu
   separate: Oddelene
-  teams_channels: Tímy a kanály
   activity_search: Hľadať v aktivite
   calls_meetings: Hovory a schôdze
   meeting_chats: Chaty zo schôdzí
   status_notifications: Upozornenia na stav
   reactions: Predvolené reakcie
   skin_tone: Odtieň pleti
-  load_older_chats: Načítať staršie chaty
-  enter_section_name: Zadajte názov sekcie
-  move_section: "Presunúť na pozíciu sekcie %{name}"
-  pinned_channels: Pripnuté kanály
-  hide_hidden_teams: Skryť skryté tímy
-  see_hidden_teams: Zobraziť skryté tímy
   private_channel: Súkromný kanál
   activity_select: Vyberte upozornenie
   activity_context: Tu uvidíte konverzáciu a jej kontext.
