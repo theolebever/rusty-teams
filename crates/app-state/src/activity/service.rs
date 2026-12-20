@@ -9,6 +9,23 @@ use crate::demo;
 
 const SEEN_KEY: &str = "activity_seen_ms";
 
+/// When the user last opened the feed here; newer items ring the bell.
+pub fn seen_locally_ms(store: &store::Store) -> i64 {
+    store
+        .meta(SEEN_KEY)
+        .ok()
+        .flatten()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Teams resets the bell when the feed is opened: stores now as the seen time and returns it.
+pub fn store_seen_now(store: &store::Store) -> i64 {
+    let now = Utc::now().timestamp_millis();
+    let _ = store.set_meta(SEEN_KEY, &now.to_string());
+    now
+}
+
 /// The activity feed and what the user has read and seen of it.
 /// The UI wraps it, feeds it state events and redraws after each call.
 pub struct ActivityModel {
@@ -24,13 +41,7 @@ impl ActivityModel {
         } else {
             stored_activity_feed(&state.store).unwrap_or_default()
         };
-        let seen_locally_ms = state
-            .store
-            .meta(SEEN_KEY)
-            .ok()
-            .flatten()
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(0);
+        let seen_locally_ms = seen_locally_ms(&state.store);
         let feed = feed_of(&snapshot, seen_locally_ms);
         let center = ActivityModel {
             snapshot,
@@ -72,10 +83,7 @@ impl ActivityModel {
         if self.feed.bell_count() == 0 {
             return;
         }
-        self.seen_locally_ms = Utc::now().timestamp_millis();
-        let _ = state
-            .store
-            .set_meta(SEEN_KEY, &self.seen_locally_ms.to_string());
+        self.seen_locally_ms = store_seen_now(&state.store);
         self.rebuild();
     }
 

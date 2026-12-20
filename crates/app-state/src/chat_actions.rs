@@ -541,17 +541,24 @@ impl AppState {
     }
 
     pub fn adjacent_chat_selection(&self, step: Step) -> Option<Selection> {
-        step_id(
-            &visible_chat_ids(&self.chat_sections()),
-            self.list_position(),
-            step,
-        )
-        .map(|id| self.list_selection(id))
+        self.adjacent_chat_id(self.list_position(), step)
+            .map(|id| self.list_selection(id))
     }
 
     pub fn adjacent_unread_chat_selection(&self, step: Step) -> Option<Selection> {
-        step_unread_id(&self.chat_sections(), self.list_position(), step)
+        self.adjacent_unread_chat_id(self.list_position(), step)
             .map(|id| self.list_selection(id))
+    }
+
+    /// The chat or folder channel before or after `current` in the chat list's order, stopping
+    /// at the ends. From outside the list it starts at the first (or last) row.
+    pub fn adjacent_chat_id(&self, current: Option<&str>, step: Step) -> Option<String> {
+        step_id(&visible_chat_ids(&self.chat_sections()), current, step)
+    }
+
+    /// [`Self::adjacent_chat_id`] over unread rows only.
+    pub fn adjacent_unread_chat_id(&self, current: Option<&str>, step: Step) -> Option<String> {
+        step_unread_id(&self.chat_sections(), current, step)
     }
 
     fn chat_sections(&self) -> Vec<Section> {

@@ -19,7 +19,8 @@ const LAYOUT_META: u32 = 0x4c00_0000;
 pub struct LayoutBinding {
     pub keys: &'static str,
     pub context: Option<&'static str>,
-    pub action: fn() -> Box<dyn Action>,
+    pub command: crate::shortcut_table::Command,
+    pub action: fn(crate::shortcut_table::Command) -> Box<dyn Action>,
 }
 
 #[derive(Default)]
@@ -105,7 +106,7 @@ fn translate(
         });
         KeyBinding::load(
             source.keys,
-            (source.action)(),
+            (source.action)(source.command),
             context,
             use_key_equivalents,
             None,
@@ -222,8 +223,9 @@ mod tests {
         assert_eq!(action(cx, "ctrl-+").as_deref(), Some("teams::OpenActivity"));
         assert_eq!(action(cx, "ctrl-ě").as_deref(), Some("teams::OpenChatsTab"));
         assert_eq!(action(cx, "ctrl-é").as_deref(), Some("teams::ZoomReset"));
+        assert_eq!(action(cx, "ctrl-č").as_deref(), Some("teams::OpenCalendar"));
         // Ctrl+Shift+4 is the 4 key with Shift, which types 4 on a Czech keyboard.
-        assert_eq!(action(cx, "ctrl-4").as_deref(), Some("teams::OpenCalendar"));
+        assert_eq!(action(cx, "ctrl-4").as_deref(), Some("teams::OpenSaved"));
         // Ctrl+= and Ctrl+Shift+= keep zooming in.
         assert_eq!(action(cx, "ctrl-=").as_deref(), Some("teams::ZoomIn"));
         assert_eq!(action(cx, "ctrl-%").as_deref(), Some("teams::ZoomIn"));

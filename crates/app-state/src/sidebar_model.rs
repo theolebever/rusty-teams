@@ -11,8 +11,8 @@ use teams_core::{ChatSection, chat_picture_key, is_event_preview};
 
 use crate::app_state::chat_title;
 use crate::data::{
-    Directory, FolderKind, Person, face_members, is_one_on_one, one_on_one_bot, others,
-    unread_count, unread_importance_of,
+    Directory, FolderKind, Person, face_members, is_one_on_one, is_pending_folder, one_on_one_bot,
+    others, unread_count, unread_importance_of,
 };
 use crate::format;
 use crate::typing::{TypingState, preview_label};
@@ -450,6 +450,28 @@ pub fn team_badge(team: &SidebarTeam, expanded: bool) -> Option<MentionBadge> {
     }
 }
 
+/// Teams shows a lock after a private channel's name.
+pub fn is_private_channel(channel: &ChannelRecord) -> bool {
+    channel
+        .membership_type
+        .as_deref()
+        .is_some_and(|membership| membership.eq_ignore_ascii_case("private"))
+}
+
+/// The last-activity time a channel row shows, empty before the first message.
+pub fn channel_time(channel: &ChannelRecord) -> String {
+    channel
+        .last_message_at
+        .map(|time| {
+            app_backend::format::channel_time_label(
+                time,
+                chrono::Local::now().date_naive(),
+                app_base::format::Zone::Local,
+            )
+        })
+        .unwrap_or_default()
+}
+
 pub fn channel_shows_unread(team: &SidebarTeam, channel: &ChannelRecord) -> bool {
     channel.unread
         && (team.channel_notifications(&channel.id).level != ChannelNotificationLevel::Off
@@ -825,6 +847,65 @@ fn section(
         kind,
         items,
     }
+}
+
+/// What a section header's menu offers: Rename and Delete on the user's own sections, Move up and
+/// down past the neighbours Teams stores (pending sections stay put), New section on all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionMenuTarget {
+    pub id: String,
+    pub name: String,
+    pub user_created: bool,
+    pub previous_id: Option<String>,
+    pub next_id: Option<String>,
+    pub movable: bool,
+    pub read_only: bool,
+}
+
+pub fn section_menu_targets(
+    sections: &[Section],
+    directory: &Directory,
+    read_only: bool,
+) -> Vec<SectionMenuTarget> {
+    let movable_ids: HashSet<&str> = directory
+        .folders
+        .iter()
+        .map(|folder| folder.id.as_str())
+        .filter(|folder_id| !is_pending_folder(folder_id))
+        .collect();
+    let movable = |section: &Section| movable_ids.contains(section.id.as_str());
+    sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| SectionMenuTarget {
+            id: section.id.clone(),
+            name: section.name.clone(),
+            user_created: section.kind == SectionKind::Folder && movable(section),
+            previous_id: sections[..index]
+                .iter()
+                .rev()
+                .find(|other| movable(other))
+                .map(|other| other.id.clone()),
+            next_id: sections[index + 1..]
+                .iter()
+                .find(|other| movable(other))
+                .map(|other| other.id.clone()),
+            movable: movable(section),
+            read_only,
+        })
+        .collect()
+}
+
+/// Where a chat dropped on a section header goes: `Some(Some(folder))` into a chat folder,
+/// `Some(None)` out of every folder, `None` nowhere (a section still being created).
+pub fn drop_target(section: &Section) -> Option<Option<String>> {
+    if is_pending_folder(&section.id) {
+        return None;
+    }
+    Some(
+        matches!(section.kind, SectionKind::Favorites | SectionKind::Folder)
+            .then(|| section.id.clone()),
+    )
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use super::shortcuts::{Group, english_display_keys, label_text, shortcuts_in};
+use super::shortcuts::{Group, label_text, shortcuts_in};
 use super::widgets::symbol;
 use crate::i18n::tr;
 use crate::theme::{self, ElevatedSurface as _};
@@ -113,27 +113,14 @@ fn key_chip(keys: String) -> Div {
         .child(keys)
 }
 
-fn normalize_keys(keys: &str) -> String {
-    keys.replace('⌘', "Cmd+")
-        .replace('⇧', &format!("{}+", tr("shortcuts.key.shift")))
-        .replace('⌥', "Alt+")
-        .split_whitespace()
-        .collect::<String>()
-        .to_lowercase()
-}
-
-fn group_block(group: Group, query: &str, keys: &str) -> Option<Div> {
+fn group_block(group: Group, query: &str) -> Option<Div> {
     let rows: Vec<_> = shortcuts_in(group)
         .filter_map(|shortcut| {
-            let label = label_text(shortcut.label);
-            let display = shortcut.display_keys();
-            if !label.to_lowercase().contains(query)
-                && !normalize_keys(&display).contains(keys)
-                && !normalize_keys(&english_display_keys(shortcut.keys_for_platform()))
-                    .contains(keys)
-            {
+            if !shortcut.matches_query(query) {
                 return None;
             }
+            let label = label_text(shortcut.label);
+            let display = shortcut.display_keys();
             Some(
                 h_flex()
                     .w_full()
@@ -170,10 +157,9 @@ impl Render for ShortcutsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let value = self.input.read(cx).value();
         let query = value.trim().to_lowercase();
-        let keys = normalize_keys(&query);
         let groups: Vec<_> = Group::ALL
             .into_iter()
-            .filter_map(|group| group_block(group, &query, &keys))
+            .filter_map(|group| group_block(group, &query))
             .collect();
         let empty = groups.is_empty();
         div()
@@ -235,16 +221,9 @@ impl Render for ShortcutsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD_TAG, Group, ShortcutsDialog, group_block, normalize_keys};
+    use super::{CARD_TAG, Group, ShortcutsDialog, group_block};
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
-
-    #[test]
-    fn keys_ignore_spacing_and_keep_punctuation() {
-        assert_eq!(normalize_keys("Ctrl + Shift + K"), "ctrl+shift+k");
-        assert_eq!(normalize_keys("⌘⇧K"), normalize_keys("Cmd+Shift+K"));
-        assert_ne!(normalize_keys("Ctrl+."), normalize_keys("Ctrl+,"));
-    }
 
     #[gpui_kit::test]
     fn search_matches_localized_and_english_key_names(cx: &mut TestAppContext) {
@@ -253,7 +232,7 @@ mod tests {
         cx.update(gpui_kit::init);
         cx.update(|_| {
             for query in ["page préc.", "page up"] {
-                assert!(group_block(Group::Navigation, query, &normalize_keys(query)).is_some());
+                assert!(group_block(Group::Navigation, query).is_some());
             }
         });
     }
@@ -304,15 +283,11 @@ mod tests {
         cx.update(|window, cx| {
             let input = dialog.read(cx).input.clone();
             assert_eq!(input.read(cx).value(), "raise");
-            assert!(group_block(Group::Calls, "raise", "raise").is_some());
-            assert!(group_block(Group::Navigation, "raise", "raise").is_none());
-            assert!(group_block(Group::Calls, "no match", "nomatch").is_none());
+            assert!(group_block(Group::Calls, "raise").is_some());
+            assert!(group_block(Group::Navigation, "raise").is_none());
+            assert!(group_block(Group::Calls, "no match").is_none());
             input.update(cx, |field, cx| field.set_value("", window, cx));
-            assert!(
-                Group::ALL
-                    .into_iter()
-                    .all(|g| group_block(g, "", "").is_some())
-            );
+            assert!(Group::ALL.into_iter().all(|g| group_block(g, "").is_some()));
         });
     }
 

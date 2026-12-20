@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Local, Utc};
+use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -12,7 +12,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use store::{
     ChannelNotificationLevel, ChannelNotifications, ChannelRecord, MessageImportance, SidebarTeam,
-    Store,
 };
 use teams_core::{ChatSection, team_avatar_key};
 
@@ -34,16 +33,16 @@ use crate::channel_menu::{
 use crate::chat_actions::TITLE_LIMIT;
 use crate::chat_filter::{ChatFilter, filtered_sections, has_no_matches};
 use crate::data::{AvatarState, Directory, is_pending_folder};
-use crate::format;
 use crate::i18n::{tr, tr_args};
 use crate::local_previews::LocalPreview;
 use crate::notice::truncated;
 use crate::sidebar_model::{
     AvatarSpec, ChannelOrderInput, ChatItem, MentionBadge, NameStyle, NameWeight, Preview, Section,
-    SectionInput, SectionKind, Step, build_sections, channel_badge, channel_name_style,
-    channel_shown, channel_shows_unread, chat_name_style, empty_folder_hint,
-    older_chats_trigger_resets, preview_text, step_id, team_badge, team_channel_rows, team_hoisted,
-    team_name_style, visible_channel_ids, wants_older_chats,
+    SectionInput, SectionKind, SectionMenuTarget, Step, build_sections, channel_badge,
+    channel_name_style, channel_shown, channel_shows_unread, channel_time as channel_activity,
+    chat_name_style, drop_target, empty_folder_hint, is_private_channel,
+    older_chats_trigger_resets, preview_text, section_menu_targets, step_id, team_badge,
+    team_channel_rows, team_hoisted, team_name_style, visible_channel_ids, wants_older_chats,
 };
 use crate::theme;
 use app_ui_kit::render::elements::{emoji_label, emoji_text};
@@ -53,7 +52,6 @@ pub(crate) mod channel_filter_bar;
 pub(crate) mod chat_filter_bar;
 
 pub const SIDEBAR_SCROLL_DIVIDER: &str = "shell/islands/sidebar/divider-scroll";
-const COLLAPSED_TEAMS_META_KEY: &str = "sidebar_collapsed_teams";
 const ROW_HEIGHT: f32 = 54.;
 const ROW_MORE_TOP: f32 = 6.;
 const ROW_MORE_RIGHT: f32 = 6.;
@@ -90,7 +88,6 @@ const TEAM_ICON_RADIUS: f32 = 4.;
 const CHANNEL_INDENT: f32 = 60.;
 pub const CHANNEL_ROW_TAG: &str = "sidebar/channel-row";
 pub const SEE_ALL_CHANNELS_TAG: &str = "sidebar/see-all-channels";
-const PRIVATE_MEMBERSHIP: &str = "private";
 const REVEAL_ROW_HEIGHT: f32 = 32.;
 const NEW_CHAT_BUTTON_SIZE: f32 = 32.;
 const NOTIFICATION_ICON_SIZE: f32 = 13.;
@@ -187,61 +184,6 @@ impl Render for DragGhost {
             .text_color(theme::text())
             .child(self.title.clone())
     }
-}
-
-#[derive(Clone)]
-struct SectionMenuTarget {
-    id: String,
-    name: String,
-    user_created: bool,
-    previous_id: Option<String>,
-    next_id: Option<String>,
-    movable: bool,
-    read_only: bool,
-}
-
-fn section_menu_targets(
-    sections: &[Section],
-    directory: &Directory,
-    read_only: bool,
-) -> Vec<SectionMenuTarget> {
-    let movable_ids: HashSet<&str> = directory
-        .folders
-        .iter()
-        .map(|folder| folder.id.as_str())
-        .filter(|folder_id| !is_pending_folder(folder_id))
-        .collect();
-    let movable = |section: &Section| movable_ids.contains(section.id.as_str());
-    sections
-        .iter()
-        .enumerate()
-        .map(|(index, section)| SectionMenuTarget {
-            id: section.id.clone(),
-            name: section.name.clone(),
-            user_created: section.kind == SectionKind::Folder && movable(section),
-            previous_id: sections[..index]
-                .iter()
-                .rev()
-                .find(|other| movable(other))
-                .map(|other| other.id.clone()),
-            next_id: sections[index + 1..]
-                .iter()
-                .find(|other| movable(other))
-                .map(|other| other.id.clone()),
-            movable: movable(section),
-            read_only,
-        })
-        .collect()
-}
-
-fn drop_target(section: &Section) -> Option<Option<String>> {
-    if is_pending_folder(&section.id) {
-        return None;
-    }
-    Some(
-        matches!(section.kind, SectionKind::Favorites | SectionKind::Folder)
-            .then(|| section.id.clone()),
-    )
 }
 
 fn new_section_item(state: &Entity<AppState>, read_only: bool) -> PopupMenuItem {
@@ -389,7 +331,6 @@ pub struct SidebarView {
     tab: SidebarTab,
     activity_panel: Entity<ActivityPanel>,
     agents_panel: Option<Entity<AgentsPanel>>,
-    collapsed_teams: HashSet<String>,
     revealed_channel_teams: HashSet<String>,
     hidden_teams_open: bool,
     chats_scroll: ScrollHandle,
@@ -489,7 +430,6 @@ impl SidebarView {
         } else {
             SidebarTab::Chats
         };
-        let collapsed_teams = load_collapsed_teams(&state.read(cx).store);
         let activity = activity_panel.read(cx).activity();
         let activity_observation = cx.observe(&activity, |view, _, cx| {
             if view
@@ -504,7 +444,6 @@ impl SidebarView {
             tab,
             activity_panel,
             agents_panel,
-            collapsed_teams,
             revealed_channel_teams: HashSet::new(),
             hidden_teams_open: false,
             chats_scroll: ScrollHandle::new(),
@@ -679,7 +618,7 @@ impl SidebarView {
         ChannelOrderInput {
             teams: &state.sidebar.teams,
             pinned_ids: &state.directory.pinned_channels,
-            collapsed_teams: &self.collapsed_teams,
+            collapsed_teams: &state.collapsed_teams,
             revealed_channel_teams: &self.revealed_channel_teams,
             hidden_teams_open: self.hidden_teams_open,
             selected_channel,
@@ -687,26 +626,11 @@ impl SidebarView {
     }
 
     fn expand_team_of_selection(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let Some(Selection::Channel(channel_id)) = state.selection.clone() else {
+        let Some(Selection::Channel(channel_id)) = self.state.read(cx).selection.clone() else {
             return;
         };
-        let team_id = state
-            .sidebar
-            .teams
-            .iter()
-            .find(|entry| {
-                entry
-                    .channels
-                    .iter()
-                    .any(|channel| channel.id == channel_id)
-            })
-            .map(|entry| entry.team.id.clone());
-        if let Some(team_id) = team_id
-            && self.collapsed_teams.remove(&team_id)
-        {
-            save_collapsed_teams(&self.state.read(cx).store, &self.collapsed_teams);
-        }
+        self.state
+            .update(cx, |state, cx| state.expand_team_of(&channel_id, cx));
     }
 
     fn new_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1669,7 +1593,7 @@ impl SidebarView {
     ) {
         let team_id = entry.team.id.clone();
         let expanded =
-            self.channel_filter.is_active() || team_expanded(&team_id, &self.collapsed_teams);
+            self.channel_filter.is_active() || self.state.read(cx).team_expanded(&team_id);
         let name_style = team_name_style(entry, expanded);
         let badge = team_badge(entry, expanded);
         let live = !expanded
@@ -1729,11 +1653,8 @@ impl SidebarView {
                 .children(badge.map(mention_badge))
                 .when(live, |row| row.child(live_camera()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.collapsed_teams.remove(&toggle_id) {
-                        this.collapsed_teams.insert(toggle_id.clone());
-                    }
-                    save_collapsed_teams(&this.state.read(cx).store, &this.collapsed_teams);
-                    cx.notify();
+                    this.state
+                        .update(cx, |state, cx| state.toggle_team_collapsed(&toggle_id, cx));
                 }))
                 .context_menu(move |popup, _, _| {
                     team_menu(
@@ -1949,9 +1870,8 @@ impl SidebarView {
     }
 
     fn collapse_all_teams(&mut self, team_ids: Vec<String>, cx: &mut Context<Self>) {
-        self.collapsed_teams.extend(team_ids);
-        save_collapsed_teams(&self.state.read(cx).store, &self.collapsed_teams);
-        cx.notify();
+        self.state
+            .update(cx, |state, cx| state.collapse_teams(team_ids, cx));
     }
 
     fn channels_body(&self, window_height: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -2363,61 +2283,11 @@ fn notifications_submenu(
     )
 }
 
-fn team_expanded(team_id: &str, collapsed_teams: &HashSet<String>) -> bool {
-    !collapsed_teams.contains(team_id)
-}
-
-fn load_collapsed_teams(store: &Store) -> HashSet<String> {
-    store
-        .meta(COLLAPSED_TEAMS_META_KEY)
-        .ok()
-        .flatten()
-        .map(|value| parse_collapsed_teams(&value))
-        .unwrap_or_default()
-}
-
-fn save_collapsed_teams(store: &Store, collapsed_teams: &HashSet<String>) {
-    let _ = store.set_meta(
-        COLLAPSED_TEAMS_META_KEY,
-        &serialize_collapsed_teams(collapsed_teams),
-    );
-}
-
-fn serialize_collapsed_teams(collapsed_teams: &HashSet<String>) -> String {
-    let mut team_ids: Vec<&String> = collapsed_teams.iter().collect();
-    team_ids.sort_unstable();
-    serde_json::to_string(&team_ids).unwrap_or_default()
-}
-
-fn parse_collapsed_teams(value: &str) -> HashSet<String> {
-    serde_json::from_str(value).unwrap_or_default()
-}
-
 fn team_holds(entry: &SidebarTeam, selected: Option<&Selection>) -> bool {
     entry
         .channels
         .iter()
         .any(|channel| selected == Some(&Selection::Channel(channel.id.clone())))
-}
-
-fn is_private_channel(channel: &ChannelRecord) -> bool {
-    channel
-        .membership_type
-        .as_deref()
-        .is_some_and(|membership| membership.eq_ignore_ascii_case(PRIVATE_MEMBERSHIP))
-}
-
-fn channel_activity(channel: &ChannelRecord) -> String {
-    channel
-        .last_message_at
-        .map(|time| {
-            format::channel_time_label(
-                time,
-                Local::now().date_naive(),
-                app_base::format::Zone::Local,
-            )
-        })
-        .unwrap_or_default()
 }
 
 fn collect_faces(spec: &AvatarSpec, faces: &mut Vec<String>) {
@@ -2516,12 +2386,7 @@ impl Render for SidebarView {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use super::{
-        QUICK_VIEWS, QuickView, drop_target, parse_collapsed_teams, quick_view_button_id,
-        quick_view_selector, serialize_collapsed_teams, team_expanded,
-    };
+    use super::{QUICK_VIEWS, QuickView, drop_target, quick_view_button_id, quick_view_selector};
     use crate::data::PENDING_FOLDER_PREFIX;
     use crate::sidebar_model::{Section, SectionKind};
 
@@ -2552,27 +2417,6 @@ mod tests {
             drop_target(&section("recent", SectionKind::Others)),
             Some(None)
         );
-    }
-
-    #[test]
-    fn teams_start_expanded() {
-        assert!(team_expanded("t1", &HashSet::new()));
-    }
-
-    #[test]
-    fn collapsed_team_stays_closed() {
-        let collapsed = HashSet::from(["t1".to_owned()]);
-        assert!(!team_expanded("t1", &collapsed));
-        assert!(team_expanded("t2", &collapsed));
-    }
-
-    #[test]
-    fn collapsed_teams_round_trip_as_json() {
-        let collapsed = HashSet::from(["b".to_owned(), "a".to_owned()]);
-        let json = serialize_collapsed_teams(&collapsed);
-        assert_eq!(json, r#"["a","b"]"#);
-        assert_eq!(parse_collapsed_teams(&json), collapsed);
-        assert!(parse_collapsed_teams("garbage").is_empty());
     }
 
     #[test]

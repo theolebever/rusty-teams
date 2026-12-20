@@ -1,8 +1,6 @@
 use gpui_kit::component::input::Enter;
 use gpui_kit::*;
 
-use crate::i18n::tr;
-
 use crate::keyboard_layout::{self, LayoutBinding};
 
 use super::actions::{
@@ -17,17 +15,6 @@ const TEXT_FIELD_CONTEXT: &str = "Input";
 const COMPOSER_TEXT_FIELD_CONTEXT: &str = "Composer > Input";
 const OUTSIDE_COMPOSER_CONTEXT: &str = "!Composer";
 const OUTSIDE_TEXT_FIELD_CONTEXT: &str = "!Input && !Composer";
-const ALTERNATE_KEYS: &[(&str, &str)] = &[
-    ("Previous chat or channel", "ctrl-shift-tab"),
-    ("Next chat or channel", "ctrl-tab"),
-    ("Zoom in on shared content", "alt-shift-+"),
-    ("Insert column or row", "ctrl-alt-+"),
-    ("Zoom in", "ctrl-+"),
-    ("Zoom in", "ctrl-shift-="),
-    ("Zoom in", "ctrl-shift-+"),
-    ("Zoom out", "ctrl-_"),
-    ("Zoom out", "ctrl-shift--"),
-];
 
 actions!(
     teams,
@@ -89,258 +76,127 @@ actions!(
     ]
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Group {
-    General,
-    Navigation,
-    Composer,
-    Calls,
-}
+pub use crate::shortcut_table::{
+    Command, Group, SHORTCUTS, Scope, Shortcut, display_keys, keys_for_label, label_text,
+    shortcuts_in,
+};
 
-impl Group {
-    pub const ALL: [Group; 4] = [
-        Group::General,
-        Group::Navigation,
-        Group::Composer,
-        Group::Calls,
-    ];
-
-    pub fn title(self) -> String {
-        match self {
-            Group::General => tr("shortcuts.group.general"),
-            Group::Navigation => tr("shortcuts.group.navigation"),
-            Group::Composer => tr("shortcuts.group.composer"),
-            Group::Calls => tr("shortcuts.group.calls"),
-        }
+/// The GPUI action a shortcut runs.
+fn action(command: Command) -> Box<dyn Action> {
+    match command {
+        Command::SendExpanded => Box::new(Enter {
+            secondary: true,
+            shift: false,
+        }),
+        Command::OpenSwitcher => Box::new(OpenSwitcher),
+        Command::NewChat => Box::new(NewChat),
+        Command::PopOutSelectedChat => Box::new(PopOutSelectedChat),
+        Command::ShowShortcuts => Box::new(ShowShortcuts),
+        Command::OpenSettings => Box::new(OpenSettings),
+        Command::ZoomIn => Box::new(ZoomIn),
+        Command::ZoomOut => Box::new(ZoomOut),
+        Command::ZoomReset => Box::new(ZoomReset),
+        Command::SetPresenceAvailable => Box::new(SetPresenceAvailable),
+        Command::SetPresenceBusy => Box::new(SetPresenceBusy),
+        Command::SetPresenceDoNotDisturb => Box::new(SetPresenceDoNotDisturb),
+        Command::SetPresenceBeRightBack => Box::new(SetPresenceBeRightBack),
+        Command::SetPresenceAway => Box::new(SetPresenceAway),
+        Command::OpenActivity => Box::new(OpenActivity),
+        Command::OpenChatsTab => Box::new(OpenChatsTab),
+        Command::OpenChannelsTab => Box::new(OpenChannelsTab),
+        Command::OpenCalendar => Box::new(OpenCalendar),
+        Command::OpenSaved => Box::new(OpenSaved),
+        Command::OpenCallsTab => Box::new(OpenCallsTab),
+        Command::OpenAgents => Box::new(OpenAgents),
+        Command::PreviousConversation => Box::new(PreviousConversation),
+        Command::NextConversation => Box::new(NextConversation),
+        Command::PreviousUnreadConversation => Box::new(PreviousUnreadConversation),
+        Command::NextUnreadConversation => Box::new(NextUnreadConversation),
+        Command::GoToComposeBox => Box::new(GoToComposeBox),
+        Command::OpenChatFilter => Box::new(OpenChatFilter),
+        Command::ScrollMessagesPageUp => Box::new(ScrollMessagesPageUp),
+        Command::ScrollMessagesPageDown => Box::new(ScrollMessagesPageDown),
+        Command::ScrollMessagesToTop => Box::new(ScrollMessagesToTop),
+        Command::ScrollMessagesToBottom => Box::new(ScrollMessagesToBottom),
+        Command::FilterUnreadChats => Box::new(FilterUnreadChats),
+        Command::FilterNonMeetingChats => Box::new(FilterNonMeetingChats),
+        Command::FilterMeetingChats => Box::new(FilterMeetingChats),
+        Command::FilterMutedChats => Box::new(FilterMutedChats),
+        Command::ClearChatFilters => Box::new(ClearChatFilters),
+        Command::FindInChat => Box::new(FindInChat),
+        Command::ReplyToHovered => Box::new(ReplyToHovered),
+        Command::ReplyToLastMessage => Box::new(ReplyToLastMessage),
+        Command::EditLastMessage => Box::new(EditLastMessage),
+        Command::JumpToLastReadOrNewest => Box::new(JumpToLastReadOrNewest),
+        Command::ToggleBold => Box::new(ToggleBold),
+        Command::ToggleItalic => Box::new(ToggleItalic),
+        Command::ToggleUnderline => Box::new(ToggleUnderline),
+        Command::ToggleFormatBar => Box::new(ToggleFormatBar),
+        Command::ToggleStrike => Box::new(ToggleStrike),
+        Command::ToggleSuperscript => Box::new(ToggleSuperscript),
+        Command::ToggleSubscript => Box::new(ToggleSubscript),
+        Command::ToggleCode => Box::new(ToggleCode),
+        Command::EditLink => Box::new(EditLink),
+        Command::PastePlainText => Box::new(PastePlainText),
+        Command::ScheduleSend => Box::new(ScheduleSend),
+        Command::InsertTableLine => Box::new(InsertTableLine),
+        Command::RemoveTableLine => Box::new(RemoveTableLine),
+        Command::ToggleCodeBlock => Box::new(ToggleCodeBlock),
+        Command::ToggleQuote => Box::new(ToggleQuote),
+        Command::SetHeading1 => Box::new(SetHeading1),
+        Command::SetHeading2 => Box::new(SetHeading2),
+        Command::SetHeading3 => Box::new(SetHeading3),
+        Command::SetParagraph => Box::new(SetParagraph),
+        Command::AcceptCall => Box::new(AcceptCall),
+        Command::AcceptAudioCall => Box::new(AcceptAudioCall),
+        Command::DeclineCall => Box::new(DeclineCall),
+        Command::JoinMeetingFromToast => Box::new(JoinMeetingFromToast),
+        Command::HangUpCall => Box::new(HangUpCall),
+        Command::ToggleCallMute => Box::new(ToggleCallMute),
+        Command::ToggleCallCamera => Box::new(ToggleCallCamera),
+        Command::ToggleCallShare => Box::new(ToggleCallShare),
+        Command::ToggleCallHand => Box::new(ToggleCallHand),
+        Command::ToggleBackgroundBlur => Box::new(ToggleBackgroundBlur),
+        Command::ToggleLiveCaptions => Box::new(ToggleLiveCaptions),
+        Command::OpenLobbyList => Box::new(OpenLobbyList),
+        Command::StartAudioCall => Box::new(StartAudioCall),
+        Command::StartVideoCall => Box::new(StartVideoCall),
+        Command::ToggleCallFullscreen => Box::new(ToggleCallFullscreen),
+        Command::ZoomShareIn => Box::new(ZoomShareIn),
+        Command::ZoomShareOut => Box::new(ZoomShareOut),
+        Command::ZoomShareReset => Box::new(ZoomShareReset),
+        Command::PushToTalk => Box::new(PushToTalk),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    Global,
-    OutsideComposer,
-    GlobalOverTextFields,
-    OutsideTextFields,
-    Composer,
-}
-
-pub struct Shortcut {
-    pub group: Group,
-    pub label: &'static str,
-    pub keys: &'static str,
-    pub mac_keys: Option<&'static str>,
-    pub scope: Scope,
-    action: fn() -> Box<dyn Action>,
-}
-
-macro_rules! shortcut {
-    ($group:ident, $scope:ident, $label:expr, $keys:expr, $mac_keys:expr, $action:expr) => {
-        Shortcut {
-            group: Group::$group,
-            label: $label,
-            keys: $keys,
-            mac_keys: $mac_keys,
-            scope: Scope::$scope,
-            action: || Box::new($action),
-        }
+/// Every key and context this shortcut is bound to, in binding order.
+fn sources(shortcut: &Shortcut) -> Vec<LayoutBinding> {
+    let contexts: &[Option<&'static str>] = match shortcut.scope {
+        Scope::Global => &[None],
+        Scope::OutsideComposer => &[Some(OUTSIDE_COMPOSER_CONTEXT)],
+        Scope::GlobalOverTextFields => &[None, Some(TEXT_FIELD_CONTEXT)],
+        Scope::OutsideTextFields => &[Some(OUTSIDE_TEXT_FIELD_CONTEXT)],
+        Scope::Composer => &[Some(COMPOSER_CONTEXT)],
     };
-}
-
-#[rustfmt::skip]
-pub const SHORTCUTS: &[Shortcut] = &[
-    shortcut!(General, OutsideComposer, "Search and switch chats", "ctrl-k", Some("cmd-k"), OpenSwitcher),
-    shortcut!(General, Global, "New chat", "ctrl-n", Some("cmd-n"), NewChat),
-    shortcut!(General, OutsideTextFields, "Pop out selected chat", "ctrl-enter", Some("cmd-enter"), PopOutSelectedChat),
-    shortcut!(General, GlobalOverTextFields, "Keyboard shortcuts", "ctrl-.", Some("cmd-."), ShowShortcuts),
-    shortcut!(General, GlobalOverTextFields, "Settings", "ctrl-,", Some("cmd-,"), OpenSettings),
-    shortcut!(General, OutsideComposer, "Zoom in", "ctrl-=", Some("cmd-="), ZoomIn),
-    shortcut!(General, GlobalOverTextFields, "Zoom out", "ctrl--", Some("cmd--"), ZoomOut),
-    shortcut!(General, GlobalOverTextFields, "Reset zoom level", "ctrl-0", Some("cmd-0"), ZoomReset),
-    shortcut!(General, Global, "Set presence status to Available", "alt-shift-q", None, SetPresenceAvailable),
-    shortcut!(General, Global, "Set presence status to Busy", "alt-shift-y", None, SetPresenceBusy),
-    shortcut!(General, Global, "Set presence status to Do Not Disturb", "alt-shift-u", None, SetPresenceDoNotDisturb),
-    shortcut!(General, Global, "Set presence status to Be Right Back", "alt-shift-k", None, SetPresenceBeRightBack),
-    shortcut!(General, Global, "Set presence status to Away", "alt-shift-w", None, SetPresenceAway),
-    shortcut!(Navigation, GlobalOverTextFields, "Open Activity", "ctrl-1", Some("cmd-1"), OpenActivity),
-    shortcut!(Navigation, GlobalOverTextFields, "Show Chats", "ctrl-2", Some("cmd-2"), OpenChatsTab),
-    shortcut!(Navigation, GlobalOverTextFields, "Show Channels", "ctrl-3", Some("cmd-3"), OpenChannelsTab),
-    shortcut!(Navigation, GlobalOverTextFields, "Open Saved", "ctrl-4", Some("cmd-4"), OpenSaved),
-    shortcut!(Navigation, GlobalOverTextFields, "Open Calendar", "ctrl-shift-4", Some("cmd-shift-4"), OpenCalendar),
-    shortcut!(Navigation, GlobalOverTextFields, "Show Calls", "ctrl-5", Some("cmd-5"), OpenCallsTab),
-    shortcut!(Navigation, GlobalOverTextFields, "Open Agents", "ctrl-6", Some("cmd-6"), OpenAgents),
-    shortcut!(Navigation, GlobalOverTextFields, "Previous chat or channel", "alt-up", None, PreviousConversation),
-    shortcut!(Navigation, GlobalOverTextFields, "Next chat or channel", "alt-down", None, NextConversation),
-    shortcut!(Navigation, GlobalOverTextFields, "Go to previous unread conversation", "ctrl-alt-up", None, PreviousUnreadConversation),
-    shortcut!(Navigation, GlobalOverTextFields, "Go to next unread conversation", "ctrl-alt-down", None, NextUnreadConversation),
-    shortcut!(Navigation, GlobalOverTextFields, "Go to a specific chat or channel", "ctrl-g", Some("cmd-g"), OpenSwitcher),
-    shortcut!(Navigation, Global, "Go to compose box", "ctrl-r", Some("cmd-r"), GoToComposeBox),
-    shortcut!(Navigation, GlobalOverTextFields, "Open filter", "ctrl-shift-f", Some("cmd-shift-f"), OpenChatFilter),
-    shortcut!(Navigation, OutsideTextFields, "Scroll messages up one page", "pageup", None, ScrollMessagesPageUp),
-    shortcut!(Navigation, OutsideTextFields, "Scroll messages down one page", "pagedown", None, ScrollMessagesPageDown),
-    shortcut!(Navigation, OutsideTextFields, "Scroll messages to the top", "home", None, ScrollMessagesToTop),
-    shortcut!(Navigation, OutsideTextFields, "Scroll messages to the bottom", "end", None, ScrollMessagesToBottom),
-    shortcut!(Navigation, OutsideTextFields, "Filter chat list by unread chats only", "ctrl-alt-u", None, FilterUnreadChats),
-    shortcut!(Navigation, OutsideTextFields, "Filter chat list by chats only", "ctrl-alt-c", None, FilterNonMeetingChats),
-    shortcut!(Navigation, OutsideTextFields, "Filter chat list by meeting chats only", "ctrl-alt-b", None, FilterMeetingChats),
-    shortcut!(Navigation, OutsideTextFields, "Filter chat list by muted chats only", "ctrl-alt-q", None, FilterMutedChats),
-    shortcut!(Navigation, OutsideTextFields, "Remove all filters in the chat list", "ctrl-alt-z", None, ClearChatFilters),
-    shortcut!(Composer, GlobalOverTextFields, "Find in chat", "ctrl-f", Some("cmd-f"), FindInChat),
-    shortcut!(Composer, Global, "Reply to the message under the pointer", "alt-r", None, ReplyToHovered),
-    shortcut!(Composer, Global, "Reply to the last message", "alt-shift-r", None, ReplyToLastMessage),
-    shortcut!(Composer, Composer, "Edit last message", "ctrl-up", Some("cmd-up"), EditLastMessage),
-    shortcut!(Composer, Global, "Jump to last read or newest message", "ctrl-j", Some("cmd-j"), JumpToLastReadOrNewest),
-    shortcut!(Composer, Composer, "Bold", "ctrl-b", Some("cmd-b"), ToggleBold),
-    shortcut!(Composer, Composer, "Italic", "ctrl-i", Some("cmd-i"), ToggleItalic),
-    shortcut!(Composer, Composer, "Underline", "ctrl-u", Some("cmd-u"), ToggleUnderline),
-    shortcut!(Composer, Composer, "Expand compose box", "ctrl-shift-x", Some("cmd-shift-x"), ToggleFormatBar),
-    shortcut!(Composer, Composer, "Send (expanded compose box)", "ctrl-enter", Some("cmd-enter"), Enter { secondary: true, shift: false }),
-    shortcut!(Composer, Composer, "Strikethrough", "ctrl-alt-x", None, ToggleStrike),
-    shortcut!(Composer, Composer, "Superscript", "ctrl-shift-=", None, ToggleSuperscript),
-    shortcut!(Composer, Composer, "Subscript", "ctrl-=", None, ToggleSubscript),
-    shortcut!(Composer, Composer, "Code", "ctrl-shift-c", None, ToggleCode),
-    shortcut!(Composer, Composer, "Insert link", "ctrl-k", Some("cmd-k"), EditLink),
-    shortcut!(Composer, Composer, "Paste as plain text", "ctrl-shift-v", Some("cmd-shift-v"), PastePlainText),
-    shortcut!(Composer, Composer, "Schedule send", "ctrl-shift-enter", None, ScheduleSend),
-    shortcut!(Composer, Composer, "Insert column or row", "ctrl-alt-=", None, InsertTableLine),
-    shortcut!(Composer, Composer, "Delete column, row, or table", "ctrl-alt--", None, RemoveTableLine),
-    shortcut!(Composer, Composer, "Code block", "ctrl-shift-b", None, ToggleCodeBlock),
-    shortcut!(Composer, Composer, "Quote", "ctrl-alt-4", None, ToggleQuote),
-    shortcut!(Composer, Composer, "Heading 1", "ctrl-alt-1", None, SetHeading1),
-    shortcut!(Composer, Composer, "Heading 2", "ctrl-alt-2", None, SetHeading2),
-    shortcut!(Composer, Composer, "Heading 3", "ctrl-alt-3", None, SetHeading3),
-    shortcut!(Composer, Composer, "Paragraph", "ctrl-alt-p", None, SetParagraph),
-    shortcut!(Calls, GlobalOverTextFields, "Accept video call", "ctrl-shift-a", Some("cmd-shift-a"), AcceptCall),
-    shortcut!(Calls, GlobalOverTextFields, "Accept audio call", "ctrl-shift-s", Some("cmd-shift-s"), AcceptAudioCall),
-    shortcut!(Calls, GlobalOverTextFields, "Decline call", "ctrl-shift-d", Some("cmd-shift-d"), DeclineCall),
-    shortcut!(Calls, GlobalOverTextFields, "Join the meeting from its reminder", "ctrl-shift-j", Some("cmd-shift-j"), JoinMeetingFromToast),
-    shortcut!(Calls, GlobalOverTextFields, "Hang up or leave", "ctrl-shift-h", Some("cmd-shift-h"), HangUpCall),
-    shortcut!(Calls, GlobalOverTextFields, "Mute or unmute", "ctrl-shift-m", None, ToggleCallMute),
-    shortcut!(Calls, GlobalOverTextFields, "Turn camera on or off", "ctrl-shift-o", Some("cmd-shift-o"), ToggleCallCamera),
-    shortcut!(Calls, GlobalOverTextFields, "Open the share menu or stop sharing", "ctrl-shift-e", Some("cmd-shift-e"), ToggleCallShare),
-    shortcut!(Calls, GlobalOverTextFields, "Raise or lower hand", "ctrl-shift-k", Some("cmd-shift-k"), ToggleCallHand),
-    shortcut!(Calls, GlobalOverTextFields, "Toggle background blur", "ctrl-shift-p", Some("cmd-shift-p"), ToggleBackgroundBlur),
-    shortcut!(Calls, GlobalOverTextFields, "Toggle live captions", "alt-shift-c", None, ToggleLiveCaptions),
-    shortcut!(Calls, GlobalOverTextFields, "Open the lobby list", "ctrl-shift-y", Some("cmd-shift-y"), OpenLobbyList),
-    shortcut!(Calls, GlobalOverTextFields, "Start an audio call in this chat", "alt-shift-a", None, StartAudioCall),
-    shortcut!(Calls, GlobalOverTextFields, "Start a video call in this chat", "alt-shift-v", None, StartVideoCall),
-    shortcut!(Calls, GlobalOverTextFields, "Full screen", "f11", None, ToggleCallFullscreen),
-    shortcut!(Calls, GlobalOverTextFields, "Zoom in on shared content", "alt-shift-=", None, ZoomShareIn),
-    shortcut!(Calls, GlobalOverTextFields, "Zoom out on shared content", "alt-shift--", None, ZoomShareOut),
-    shortcut!(Calls, GlobalOverTextFields, "Reset zoom on shared content", "alt-shift-0", None, ZoomShareReset),
-    shortcut!(Calls, OutsideTextFields, "Hold to talk while muted", "ctrl-space", None, PushToTalk),
-];
-
-impl Shortcut {
-    pub fn keys_for_platform(&self) -> &'static str {
-        match self.mac_keys {
-            Some(mac_keys) if cfg!(target_os = "macos") => mac_keys,
-            _ => self.keys,
-        }
-    }
-
-    pub fn display_keys(&self) -> String {
-        display_keys(self.keys_for_platform())
-    }
-
-    /// Every key and context this shortcut is bound to, in binding order.
-    fn sources(&self) -> Vec<LayoutBinding> {
-        let contexts: &[Option<&'static str>] = match self.scope {
-            Scope::Global => &[None],
-            Scope::OutsideComposer => &[Some(OUTSIDE_COMPOSER_CONTEXT)],
-            Scope::GlobalOverTextFields => &[None, Some(TEXT_FIELD_CONTEXT)],
-            Scope::OutsideTextFields => &[Some(OUTSIDE_TEXT_FIELD_CONTEXT)],
-            Scope::Composer => &[Some(COMPOSER_CONTEXT)],
-        };
-        let mut keys = vec![self.keys];
-        keys.extend(
-            ALTERNATE_KEYS
-                .iter()
-                .filter(|(label, _)| *label == self.label)
-                .map(|(_, alternate)| *alternate),
-        );
-        keys.extend(self.mac_keys.filter(|_| cfg!(target_os = "macos")));
-        keys.iter()
-            .flat_map(|keys| {
-                contexts.iter().map(|context| LayoutBinding {
-                    keys,
-                    context: *context,
-                    action: self.action,
-                })
+    shortcut
+        .all_keys()
+        .into_iter()
+        .flat_map(|keys| {
+            contexts.iter().map(move |context| LayoutBinding {
+                keys,
+                context: *context,
+                command: shortcut.command,
+                action,
             })
-            .collect()
-    }
-}
-
-/// Display text for a shortcut label. The English label stays the lookup identifier.
-pub fn label_text(label: &str) -> String {
-    let slug = label
-        .to_lowercase()
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("_");
-    tr(&format!("shortcuts.label.{slug}"))
-}
-
-pub fn keys_for_label(label: &str) -> Option<String> {
-    SHORTCUTS
-        .iter()
-        .find(|shortcut| shortcut.label == label)
-        .map(Shortcut::display_keys)
-}
-
-pub fn display_keys(keys: &str) -> String {
-    format_keys(keys, true)
-}
-
-/// Keep English key names searchable when a different UI language is selected.
-pub(super) fn english_display_keys(keys: &str) -> String {
-    format_keys(keys, false)
-}
-
-fn format_keys(keys: &str, localized: bool) -> String {
-    let (modifiers, key) = match keys.strip_suffix("--") {
-        Some(modifiers) => (modifiers, "-"),
-        None => keys.rsplit_once('-').unwrap_or(("", keys)),
-    };
-    modifiers
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .chain([key])
-        .map(|part| {
-            let (catalog_key, english) = match part {
-                "ctrl" => return "Ctrl".to_owned(),
-                "cmd" => return "Cmd".to_owned(),
-                "alt" => return "Alt".to_owned(),
-                "shift" => ("shortcuts.key.shift", "Shift"),
-                "up" => ("shortcuts.key.up", "Up"),
-                "down" => ("shortcuts.key.down", "Down"),
-                "enter" => ("shortcuts.key.enter", "Enter"),
-                "space" => ("shortcuts.key.space", "Space"),
-                "pageup" => ("shortcuts.key.page_up", "Page Up"),
-                "pagedown" => ("shortcuts.key.page_down", "Page Down"),
-                "home" => ("shortcuts.key.home", "Home"),
-                "end" => ("shortcuts.key.end", "End"),
-                "=" => ("shortcuts.key.plus", "Plus"),
-                "-" => ("shortcuts.key.minus", "Minus"),
-                "escape" => ("shortcuts.key.escape", "Esc"),
-                other => return other.to_uppercase(),
-            };
-            if localized {
-                tr(catalog_key)
-            } else {
-                english.to_owned()
-            }
         })
-        .collect::<Vec<_>>()
-        .join("+")
+        .collect()
 }
 
 pub fn bind_scopes(cx: &mut App, scopes: &[Scope]) {
     let sources = SHORTCUTS
         .iter()
         .filter(|shortcut| scopes.contains(&shortcut.scope))
-        .flat_map(Shortcut::sources)
+        .flat_map(sources)
         .collect();
     keyboard_layout::bind(cx, sources);
 }
@@ -355,12 +211,6 @@ pub fn bind_composer_paging_keys(cx: &mut App) {
         KeyBinding::new("home", ScrollMessagesToTop, context),
         KeyBinding::new("end", ScrollMessagesToBottom, context),
     ]);
-}
-
-pub fn shortcuts_in(group: Group) -> impl Iterator<Item = &'static Shortcut> {
-    SHORTCUTS
-        .iter()
-        .filter(move |shortcut| shortcut.group == group)
 }
 
 #[cfg(test)]
@@ -393,7 +243,7 @@ mod tests {
     }
 
     fn action_name(shortcut: &Shortcut) -> String {
-        (shortcut.action)().name().to_owned()
+        super::action(shortcut.command).name().to_owned()
     }
 
     #[test]

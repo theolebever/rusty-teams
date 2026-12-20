@@ -413,7 +413,6 @@ mod tests {
         };
         for locale in ["en", "fr"] {
             apply_locale(locale);
-            let shift = tr("shortcuts.key.shift");
             let items = rail_items(0, 0, false, true, true, true, Some(0));
             let tooltips: Vec<_> = items
                 .iter()
@@ -425,7 +424,7 @@ mod tests {
                     format!("{} ({modifier}+1)", tr("rail.activity")),
                     format!("{} ({modifier}+2)", tr("rail.chat")),
                     format!("{} ({modifier}+3)", tr("rail.teams")),
-                    format!("{} ({modifier}+{shift}+4)", tr("rail.calendar")),
+                    format!("{} ({modifier}+4)", tr("rail.calendar")),
                     format!("{} ({modifier}+5)", tr("rail.calls")),
                     format!("{} ({modifier}+6)", tr("rail.agents")),
                 ]

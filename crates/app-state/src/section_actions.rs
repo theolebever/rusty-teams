@@ -10,6 +10,12 @@ pub fn read_only_sections() -> String {
     app_base::ui_locale::tr("state.read_only.sections")
 }
 
+/// The name a section dialog submits: trimmed, and nothing for a blank field.
+pub fn clean_section_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedFolderChange {
     pub change: FolderChange,

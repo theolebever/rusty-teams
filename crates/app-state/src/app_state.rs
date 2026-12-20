@@ -211,6 +211,8 @@ pub struct AppState {
     pub mode: Mode,
     pub directory: Directory,
     pub collapsed: HashSet<String>,
+    /// Teams folded shut in the Teams list (`team_collapse`).
+    pub collapsed_teams: HashSet<String>,
     pub expanded_lists: HashSet<String>,
     pub start_on_channels: bool,
     pub chat_list_width: crate::chat_list_width::ChatListWidth,
@@ -526,6 +528,7 @@ impl AppState {
             mode,
             directory: Directory::default(),
             collapsed: HashSet::new(),
+            collapsed_teams: HashSet::new(),
             expanded_lists: HashSet::new(),
             start_on_channels: false,
             chat_list_width,
@@ -667,6 +670,7 @@ impl AppState {
         state.downloads_history_loaded = downloads_history_loaded;
         state.followed_presence = crate::presence_follow::load_followed(&state.store);
         state.collapsed = state.load_collapsed();
+        state.collapsed_teams = crate::team_collapse::load_collapsed_teams(&state.store);
         state.call_share_sound = crate::call::load_share_sound(&state.store);
         state.call_share_motion =
             crate::call::load_flag(&state.store, crate::call::SHARE_MOTION_META_KEY);

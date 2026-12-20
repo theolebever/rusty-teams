@@ -31,10 +31,7 @@ impl SectionNameTarget {
     }
 }
 
-pub fn clean_section_name(raw: &str) -> Option<String> {
-    let name = raw.trim();
-    (!name.is_empty()).then(|| name.to_owned())
-}
+pub use crate::section_actions::clean_section_name;
 
 struct SectionNameForm {
     state: Entity<AppState>,
