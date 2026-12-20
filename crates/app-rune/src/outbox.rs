@@ -15,14 +15,15 @@ pub struct Row {
 }
 
 pub fn publish(shared: &Shared) {
-    let result = shared
-        .store
-        .all_outbox()
-        .map(|records| records.into_iter().map(row).collect());
-    match result {
+    match rows(&shared.store) {
         Ok(rows) => shared.publish(Update::Outbox(rows)),
         Err(error) => shared.publish(Update::Status(format!("Could not read outbox: {error}"))),
     }
+}
+
+/// Every outbox row, oldest first.
+pub fn rows(store: &store::Store) -> store::Result<Vec<Row>> {
+    Ok(store.all_outbox()?.into_iter().map(row).collect())
 }
 
 fn row(record: store::OutboxRecord) -> Row {
@@ -41,15 +42,19 @@ fn row(record: store::OutboxRecord) -> Row {
     }
 }
 
-pub fn resume(shared: Arc<Shared>) {
-    if shared.read_only {
-        return;
-    }
+/// Claims `id` for Rune before its row is saved, so the hosted `AppState`'s resend skips it.
+fn claim(shared: &Shared, id: &str) {
+    shared
+        .claimed_outbox
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id.to_owned());
+}
+
+/// Delivers the rows Rune claimed, oldest first. Rows from an earlier run are `AppState`'s.
+fn deliver_claimed(shared: Arc<Shared>, engine: Arc<app_backend::backend::Engine>) {
     app_backend::runtime::handle().spawn(async move {
         let _guard = shared.outbox_lock.lock().await;
-        let Some(engine) = shared.engine() else {
-            return;
-        };
         let records = match shared.store.sending_outbox() {
             Ok(records) => records,
             Err(error) => {
@@ -57,7 +62,15 @@ pub fn resume(shared: Arc<Shared>) {
                 return;
             }
         };
-        for record in records {
+        let claimed = shared
+            .claimed_outbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for record in records
+            .into_iter()
+            .filter(|record| claimed.contains(&record.id))
+        {
             let fresh = shared
                 .fresh_outbox
                 .lock()
@@ -82,9 +95,10 @@ pub fn resume(shared: Arc<Shared>) {
 }
 
 pub fn retry(shared: Arc<Shared>, id: &str) {
-    if shared.read_only {
+    let Some(engine) = shared.engine().filter(|_| !shared.read_only) else {
         return;
-    }
+    };
+    claim(&shared, id);
     let result = shared.store.all_outbox().and_then(|records| {
         for mut record in records {
             if record.id == id && record.state == store::OutboxState::Failed {
@@ -100,7 +114,7 @@ pub fn retry(shared: Arc<Shared>, id: &str) {
         return;
     }
     publish(&shared);
-    resume(shared);
+    deliver_claimed(shared, engine);
 }
 
 pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
@@ -153,45 +167,51 @@ pub fn enqueue(
     } else {
         store::OutboxTarget::Flat
     };
+    let refused = |error: &str| {
+        shared.publish(Update::ComposeFailed {
+            target: target.clone(),
+            composed: composed.clone(),
+            files: files.clone(),
+            error: error.to_owned(),
+        })
+    };
+    if shared.read_only {
+        return refused("Read-only mode");
+    }
+    // As in GPUI: a row saved offline would wait for the next start and go out unexpectedly.
+    let Some(engine) = shared.engine() else {
+        return refused("Not connected. Nothing was sent.");
+    };
     let mut fresh = shared
         .fresh_outbox
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     fresh.insert(outbox_id.clone());
-    let result = if shared.read_only {
-        Err("Read-only mode".to_owned())
-    } else {
-        state::outbox::outbox_record(
-            &outbox_id,
-            &target.conversation_id,
-            kind,
-            target.thread_root_id.as_deref(),
-            &outgoing,
-            chrono::Utc::now(),
-        )
-        .ok_or_else(|| "Could not encode outgoing message".to_owned())
-        .and_then(|record| {
-            shared
-                .store
-                .put_outbox(&record)
-                .map_err(|error| error.to_string())
-        })
-    };
+    claim(&shared, &outbox_id);
+    let result = state::outbox::outbox_record(
+        &outbox_id,
+        &target.conversation_id,
+        kind,
+        target.thread_root_id.as_deref(),
+        &outgoing,
+        chrono::Utc::now(),
+    )
+    .ok_or_else(|| "Could not encode outgoing message".to_owned())
+    .and_then(|record| {
+        shared
+            .store
+            .put_outbox(&record)
+            .map_err(|error| error.to_string())
+    });
     if result.is_err() {
         fresh.remove(&outbox_id);
     }
     drop(fresh);
     if let Err(error) = result {
-        shared.publish(Update::ComposeFailed {
-            target,
-            composed,
-            files,
-            error,
-        });
-        return;
+        return refused(&error);
     }
     crate::outbox::publish(&shared);
-    crate::outbox::resume(shared.clone());
+    deliver_claimed(shared, engine);
 }
 
 #[cfg(test)]

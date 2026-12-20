@@ -47,6 +47,8 @@ pub struct Bridge {
 pub(crate) struct Shared {
     pub(crate) outbox_lock: tokio::sync::Mutex<()>,
     pub(crate) fresh_outbox: Mutex<std::collections::HashSet<String>>,
+    /// Rows Rune delivers itself, shared with the hosted `AppState` so its resend skips them.
+    pub(crate) claimed_outbox: Arc<Mutex<std::collections::HashSet<String>>>,
     switcher_query: Mutex<(String, String)>,
     open_threads: Mutex<std::collections::HashSet<String>>,
     /// Ids whose photo was looked up and fetched this session. `AvatarsChanged` publishes later ones.
@@ -541,6 +543,7 @@ impl Bridge {
                 Shared {
                     outbox_lock: tokio::sync::Mutex::new(()),
                     fresh_outbox: Mutex::default(),
+                    claimed_outbox: Arc::default(),
                     switcher_query: Mutex::default(),
                     open_threads: Mutex::new(std::collections::HashSet::new()),
                     avatars_requested: Arc::default(),
@@ -740,6 +743,9 @@ impl Actions for Bridge {
     }
     fn store(&self) -> Option<Arc<Store>> {
         Some(self.shared.store.clone())
+    }
+    fn claimed_outbox(&self) -> Option<Arc<Mutex<std::collections::HashSet<String>>>> {
+        Some(self.shared.claimed_outbox.clone())
     }
     fn accounts(&self) -> Vec<accounts::Account> {
         accounts::Accounts::load(&accounts::default_root()).list
@@ -3034,8 +3040,8 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                 BackendEvent::Engine(engine) => {
                     *shared.engine.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some(engine.clone());
+                    // The hosted `AppState` resends the stored outbox (`resend_outbox`).
                     crate::outbox::publish(&shared);
-                    crate::outbox::resume(shared.clone());
                     // The engine exists only after a session, and its cached chats are shown now.
                     // The backend's own Online comes after its first sidebar refresh (and folders),
                     // so set it here; later Connection events, sent after this one, still override it.

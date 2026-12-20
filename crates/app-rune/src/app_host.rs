@@ -114,19 +114,22 @@ impl Hosted {
     }
 }
 
-/// Hosts `AppState` for the real backend, which Rune drives through `bridge.rs` for now:
-/// `read_only` keeps it from writing (resending the outbox, read receipts) while Rune still
-/// does that itself.
+/// Hosts `AppState` for the real backend, with Rune's `--read-only`. It owns the writes it makes
+/// by itself, such as resending the stored outbox at engine start; it skips the rows Rune
+/// claimed for its own sends (`claimed_outbox`).
 pub fn attach<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, wake: WakeFn) {
     let Some(store) = s.actions.store() else {
         return;
     };
     let mode = Mode {
-        read_only: true,
+        read_only: s.read_only,
         ..Mode::default()
     };
     let mut hosted = Hosted::new(store, mode, wake);
     hosted.state.account = store::account::process().clone();
+    if let Some(claimed) = s.actions.claimed_outbox() {
+        hosted.state.outbox_claimed = claimed;
+    }
     s.app = Some(hosted);
 }
 
@@ -144,8 +147,11 @@ pub fn frame<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, tx: &mut r
         app_backend::diagnostics::record_if_slow(&kind, started.elapsed());
     }
     let changed = app.pump();
-    // ponytail: no view reads the state's events yet; each migrated screen takes its own.
-    app.take_events();
+    // ponytail: only the outbox list reads the state's events yet; each migrated screen takes its own.
+    let outbox_changed = app
+        .take_events()
+        .iter()
+        .any(|event| matches!(event, AppEvent::Outbox(_)));
     for effect in app.take_effects() {
         match effect {
             Effect::OpenUrl(url) => {
@@ -157,7 +163,14 @@ pub fn frame<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, tx: &mut r
             Effect::Quit => tx.quit(),
         }
     }
-    changed
+    // The state's resend settled rows Rune lists; Rune's own sends republish themselves.
+    if outbox_changed
+        && let Some(store) = s.actions.store()
+        && let Ok(rows) = crate::outbox::rows(&store)
+    {
+        s.outbox = rows;
+    }
+    changed || outbox_changed
 }
 
 struct RuneHost<'a>(&'a Rc<Inner>);
@@ -327,6 +340,46 @@ mod tests {
             state::sidebar_model::unread_chat_count(&hosted.state.sidebar.chats),
             2
         );
+    }
+
+    #[derive(Default)]
+    struct Attached {
+        store: Option<Arc<Store>>,
+        claimed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+        read_only: bool,
+    }
+
+    impl crate::types::Actions for Attached {
+        fn open(&self, _: &str) {}
+        fn send(&self, _: crate::types::SendTarget, _: String, _: Vec<teams_core::FileReference>) {}
+        fn store(&self) -> Option<Arc<Store>> {
+            self.store.clone()
+        }
+        fn claimed_outbox(
+            &self,
+        ) -> Option<Arc<std::sync::Mutex<std::collections::HashSet<String>>>> {
+            Some(self.claimed.clone())
+        }
+        fn read_only(&self) -> bool {
+            self.read_only
+        }
+    }
+
+    #[test]
+    fn attach_writes_unless_read_only_and_shares_the_outbox_rune_claims() {
+        for read_only in [false, true] {
+            let actions = Attached {
+                store: Some(Arc::new(Store::open_in_memory().expect("in-memory store"))),
+                read_only,
+                ..Attached::default()
+            };
+            let claimed = actions.claimed.clone();
+            let mut s = crate::ui::UiState::new(actions);
+            attach(&mut s, Arc::new(|| {}));
+            let app = s.app.as_ref().expect("a store is hosted");
+            assert_eq!(app.state.mode.read_only, read_only);
+            assert!(Arc::ptr_eq(&app.state.outbox_claimed, &claimed));
+        }
     }
 
     #[test]

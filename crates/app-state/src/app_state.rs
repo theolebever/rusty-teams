@@ -200,6 +200,9 @@ pub struct AppState {
     pub(crate) pictures_in_flight: HashSet<String>,
     /// A resend of the outbox runs: a second Engine or PersonalSession event would send its rows again.
     pub(crate) outbox_resending: bool,
+    /// Outbox rows another sender delivers itself (Rune's own sends): the resend skips them. An
+    /// id goes in before its row is saved and stays for the session.
+    pub outbox_claimed: Arc<Mutex<HashSet<String>>>,
     pub connection: ConnectionState,
     pub browser_sign_in: BrowserSignInState,
     pub sign_in_host: Option<String>,
@@ -510,6 +513,7 @@ impl AppState {
             new_chat_people: Vec::new(),
             pictures_in_flight: HashSet::new(),
             outbox_resending: false,
+            outbox_claimed: Arc::default(),
             connection: if mode.demo {
                 ConnectionState::Online
             } else {
@@ -2709,6 +2713,26 @@ mod tests {
         assert!(!state.custom_emoji_loading());
         assert!(state.custom_emoji_engine(refresh + minute / 4).is_none());
         assert!(state.custom_emoji_engine(refresh + minute / 2).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn the_engine_start_resends_the_outbox_except_in_read_only(cx: &mut TestAppContext) {
+        // The resend reads the store on the Tokio runtime.
+        cx.executor().allow_parking();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let engine = offline_engine(store.clone());
+        let read_only = Mode {
+            read_only: true,
+            ..Mode::default()
+        };
+        for (mode, resends) in [(read_only, false), (Mode::default(), true)] {
+            let app = cx.new(|_| AppState::new(store.clone(), mode));
+            app.update(cx, |state, cx| {
+                state.engine = Some(engine.clone());
+                state.resend_outbox(cx);
+                assert_eq!(state.outbox_resending, resends, "{mode:?}");
+            });
+        }
     }
 
     #[gpui_kit::test]

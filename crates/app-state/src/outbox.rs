@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chatsvc::ams::AmsImage;
@@ -578,16 +578,19 @@ fn resend_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
     now.trunc_subsecs(3)
 }
 
-/// The rows saved before `cutoff`, by conversation in first-seen order.
+/// The rows saved before `cutoff` that no other sender claimed, by conversation in first-seen
+/// order.
 fn saved_before(
     records: Vec<OutboxRecord>,
     cutoff: DateTime<Utc>,
+    claimed: &Mutex<HashSet<String>>,
 ) -> Vec<(String, Vec<OutboxRecord>)> {
+    let claimed = claimed.lock().unwrap_or_else(PoisonError::into_inner);
     let mut by_conversation: Vec<(String, Vec<OutboxRecord>)> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for record in records
         .into_iter()
-        .filter(|record| record.created_at < cutoff)
+        .filter(|record| record.created_at < cutoff && !claimed.contains(&record.id))
     {
         let position = *positions
             .entry(record.conversation_id.clone())
@@ -614,18 +617,18 @@ impl AppState {
         }
     }
 
-    /// Read off the UI thread, as sync holds the store at startup. A row saved after the cutoff
-    /// belongs to a send that delivers it itself.
+    /// Read off the UI thread, as sync holds the store at startup. A row saved after the cutoff,
+    /// or claimed in `outbox_claimed`, belongs to a send that delivers it itself.
     fn resend_outbox_via_engine(&mut self, engine: Arc<Engine>, cx: &mut dyn Host) {
         self.outbox_resending = true;
-        let store = self.store.clone();
+        let (store, claimed) = (self.store.clone(), self.outbox_claimed.clone());
         let cutoff = resend_cutoff(Utc::now());
         let (finished, finished_conversations) = tokio::sync::mpsc::unbounded_channel();
         runtime::handle().spawn(async move {
             let Ok(records) = store.sending_outbox() else {
                 return;
             };
-            for (conversation_id, records) in saved_before(records, cutoff) {
+            for (conversation_id, records) in saved_before(records, cutoff, &claimed) {
                 let (engine, finished) = (engine.clone(), finished.clone());
                 runtime::handle().spawn(async move {
                     for record in records {
@@ -642,7 +645,7 @@ impl AppState {
     /// off the UI thread with the same cutoff as the engine path.
     fn resend_outbox_via_personal(&mut self, session: session::Session, cx: &mut dyn Host) {
         self.outbox_resending = true;
-        let store = self.store.clone();
+        let (store, claimed) = (self.store.clone(), self.outbox_claimed.clone());
         let cutoff = resend_cutoff(Utc::now());
         let display_name = {
             let name = my_display_name(&store);
@@ -658,7 +661,7 @@ impl AppState {
             let Ok(records) = store.sending_outbox() else {
                 return;
             };
-            for (conversation_id, records) in saved_before(records, cutoff) {
+            for (conversation_id, records) in saved_before(records, cutoff, &claimed) {
                 let (session, store, display_name, finished) = (
                     session.clone(),
                     store.clone(),
@@ -825,9 +828,9 @@ mod tests {
         let saved = now + chrono::Duration::nanoseconds(100);
         let mut row = sending("a1", "a", 0);
         row.created_at = DateTime::from_timestamp_millis(saved.timestamp_millis()).unwrap();
-        assert!(saved_before(vec![row.clone()], cutoff).is_empty());
+        assert!(saved_before(vec![row.clone()], cutoff, &Mutex::default()).is_empty());
         row.created_at = sent_at(20);
-        assert_eq!(saved_before(vec![row], cutoff).len(), 1);
+        assert_eq!(saved_before(vec![row], cutoff, &Mutex::default()).len(), 1);
     }
 
     #[test]
@@ -849,13 +852,27 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(saved_before(records, sent_at(20))),
+            ids(saved_before(records, sent_at(20), &Mutex::default())),
             vec![
                 ("a".to_owned(), vec!["a1".to_owned(), "a2".to_owned()]),
                 ("b".to_owned(), vec!["b1".to_owned()]),
             ]
         );
-        assert!(saved_before(vec![sending("c1", "c", 5)], sent_at(5)).is_empty());
+        assert!(
+            saved_before(vec![sending("c1", "c", 5)], sent_at(5), &Mutex::default()).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_resend_takes_each_stored_row_once_and_leaves_claimed_rows_to_their_sender() {
+        let claimed = Mutex::new(HashSet::from(["fresh".to_owned()]));
+        let records = vec![sending("stored", "a", 10), sending("fresh", "a", 11)];
+        let groups = saved_before(records, sent_at(20), &claimed);
+        let ids: Vec<&str> = groups
+            .iter()
+            .flat_map(|(_, records)| records.iter().map(|record| record.id.as_str()))
+            .collect();
+        assert_eq!(ids, ["stored"]);
     }
 
     #[test]

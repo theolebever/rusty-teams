@@ -420,6 +420,12 @@ pub trait Actions {
     fn store(&self) -> Option<std::sync::Arc<store::Store>> {
         None
     }
+    /// Outbox rows Rune sends itself, which the hosted `AppState` leaves alone.
+    fn claimed_outbox(
+        &self,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>> {
+        None
+    }
     /// The registered accounts (`accounts.rs`), for the account picker.
     fn accounts(&self) -> Vec<crate::accounts::Account> {
         Vec::new()
