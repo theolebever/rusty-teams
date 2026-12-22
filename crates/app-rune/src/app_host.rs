@@ -127,6 +127,8 @@ pub fn attach<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, wake: Wak
     };
     let mut hosted = Hosted::new(store, mode, wake);
     hosted.state.account = store::account::process().clone();
+    hosted.state.apply_regional_format();
+    s.screens.week = crate::screens::calendar_week_start(s.screens.calendar_date);
     if let Some(claimed) = s.actions.claimed_outbox() {
         hosted.state.outbox_claimed = claimed;
     }

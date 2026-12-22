@@ -856,7 +856,85 @@ fn appearance<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
+    if let Some(app) = &s.app {
+        pane = pane.children(regional_options::<A>(app));
+    }
     pane
+}
+
+fn regional_options<A: Actions + 'static>(app: &crate::app_host::Hosted) -> Vec<El> {
+    use app_base::regional::{ClockPreference, Region, RegionalPrefs, SystemFormat};
+
+    let state = &app.state;
+    let prefs = state.regional_prefs;
+    let system = SystemFormat::read();
+    let automatic = state.regional_style(&prefs.automatic(), &system);
+    let system_label = tr("settings.appearance.language.follow_system");
+    let option = |key: String, label: String, next: RegionalPrefs| {
+        choice(key, &label, next == prefs, move |s: &mut UiState<A>| {
+            if let Some(app) = &mut s.app {
+                app.update(|state, cx| state.set_regional_prefs(next, cx));
+                let date = s.screens.calendar_date;
+                crate::screens::select_date(s, date);
+            }
+        })
+    };
+    let mut rows = vec![caption(&tr("settings.appearance.region.title"))];
+    let mut regions = Region::ALL.to_vec();
+    regions.sort_by_cached_key(|region| store::name_sort_key(&region.label()));
+    for region in std::iter::once(None).chain(regions.into_iter().map(Some)) {
+        rows.push(option(
+            format!("settings-region-{}", region.map_or("auto", Region::code)),
+            region.map_or_else(|| system_label.clone(), Region::label),
+            RegionalPrefs { region, ..prefs },
+        ));
+    }
+    rows.push(caption(&tr("settings.appearance.clock.title")));
+    let time = chrono::NaiveTime::from_hms_opt(14, 30, 0).unwrap_or_default();
+    for clock in ClockPreference::ALL {
+        let (key, style) = match clock {
+            ClockPreference::Auto => ("auto", automatic),
+            ClockPreference::Hours24 => ("hours_24", automatic.with_twelve_hour(false)),
+            ClockPreference::Hours12 => ("hours_12", automatic.with_twelve_hour(true)),
+        };
+        let example = app_base::format::clock_label_in(Some(style), &time);
+        rows.push(option(
+            format!("settings-clock-{key}"),
+            app_base::ui_locale::tr_with(
+                &format!("settings.appearance.clock.{key}"),
+                &[("example", &example)],
+            ),
+            RegionalPrefs { clock, ..prefs },
+        ));
+    }
+    rows.push(caption(&tr("settings.appearance.first_day.title")));
+    for day in [
+        None,
+        Some(chrono::Weekday::Mon),
+        Some(chrono::Weekday::Sun),
+        Some(chrono::Weekday::Sat),
+    ] {
+        let name = app_base::format::weekday_name(
+            day.unwrap_or_else(|| automatic.first_day()),
+            app_base::format::WeekdayWidth::Full,
+        );
+        rows.push(option(
+            format!("settings-first-day-{day:?}"),
+            if day.is_none() {
+                app_base::ui_locale::tr_with(
+                    "settings.appearance.first_day.auto",
+                    &[("day", &name)],
+                )
+            } else {
+                name
+            },
+            RegionalPrefs {
+                first_day: day,
+                ..prefs
+            },
+        ));
+    }
+    rows
 }
 
 fn chats<A: Actions + 'static>(s: &UiState<A>) -> El {
@@ -1405,6 +1483,33 @@ mod tests {
         );
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn regional_options_save_the_clock_preference_in_the_shared_store() {
+        use app_base::regional::{self, ClockPreference};
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        let mut state = UiState::new(Fake::default());
+        state.app = Some(crate::app_host::Hosted::new(
+            store.clone(),
+            state::app_state::Mode::default(),
+            std::sync::Arc::new(|| {}),
+        ));
+        let mut rt = Runtime::new(
+            state,
+            |s, _| col().children(regional_options::<Fake>(s.app.as_ref().unwrap())),
+            (900.0, 4000.0),
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        click(&mut rt, "settings-clock-hours_24");
+        assert_eq!(
+            regional::load(&store).unwrap().clock,
+            ClockPreference::Hours24
+        );
     }
 
     #[test]

@@ -297,7 +297,7 @@ pub fn date_picker<A: Actions + 'static>(s: &UiState<A>) -> El {
 pub fn month_grid<A: Actions + 'static>(s: &UiState<A>, prefix: &str) -> El {
     let month = s.screens.picker_month;
     let first = month.with_day(1).unwrap_or(month);
-    let start = first - Duration::days(i64::from(first.weekday().num_days_from_monday()));
+    let start = crate::screens::calendar_week_start(first);
     let mut picker = col().w_full().gap(4.0).child(
         row()
             .w_full()

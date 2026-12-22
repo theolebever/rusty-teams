@@ -81,8 +81,9 @@ impl CalendarView {
     fn start(self, date: NaiveDate) -> NaiveDate {
         match self {
             Self::Day => date,
-            Self::Month => monday(date.with_day(1).unwrap_or(date)),
-            _ => monday(date),
+            Self::Month => calendar_week_start(date.with_day(1).unwrap_or(date)),
+            Self::Week => calendar_week_start(date),
+            Self::WorkWeek => monday(date),
         }
     }
 }
@@ -141,7 +142,7 @@ impl Default for ScreenState {
             activity_seen_ms: 0,
             calendar: Vec::new(),
             agenda: Vec::new(),
-            week: monday(Local::now().date_naive()),
+            week: calendar_week_start(Local::now().date_naive()),
             filter: ActivityFilter::All,
             selected_event: None,
             event_menu: None,
@@ -162,6 +163,10 @@ impl ScreenState {
     pub fn can_go_forward(&self) -> bool {
         !self.forward.is_empty()
     }
+}
+
+pub(crate) fn calendar_week_start(date: NaiveDate) -> NaiveDate {
+    app_call_model::week_grid::week_start(date, app_base::format::regional_first_day())
 }
 
 fn monday(date: NaiveDate) -> NaiveDate {
