@@ -383,7 +383,7 @@ mod tests {
         for file in ["cache.sqlite3", "diagnostics.log", "sign-out-pending"] {
             std::fs::write(data.join(file), b"").unwrap();
         }
-        let profiles = WEBVIEW_FOLDERS.map(|name| data.join(name));
+        let profiles = super::WEBVIEW_FOLDERS.map(|name| data.join(name));
         for profile in &profiles {
             std::fs::create_dir(profile).unwrap();
         }
