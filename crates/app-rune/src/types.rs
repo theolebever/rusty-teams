@@ -436,6 +436,10 @@ pub trait Actions {
     fn switch_account(&self, _folder: &std::path::Path) -> Result<(), String> {
         Err("Not available in this mode".into())
     }
+    /// Restarts into a sign-out of this account (`state::sign_out`); the caller quits on `Ok`.
+    fn sign_out(&self) -> Result<(), String> {
+        Err("Not available in this mode".into())
+    }
     /// Adds an account in a new folder and restarts on it; the caller quits on `Ok`.
     fn add_account(&self) -> Result<(), String> {
         Err("Not available in this mode".into())

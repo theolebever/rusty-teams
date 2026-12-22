@@ -22,7 +22,7 @@ pub static PRESENCE: std::sync::LazyLock<app_backend::presence_link::Unregister>
 use crate::types::{Actions, ChannelRow, ChatRow, MessageRow, SendTarget, TeamRow, Update};
 
 pub(crate) const DATABASE_FILE: &str = "cache.sqlite3";
-const WEBVIEW_FOLDER: &str = "WebView2";
+const WEBVIEW_FOLDER: &str = state::sign_out::WEBVIEW_FOLDERS[0];
 const WINDOW_TITLE: &str = "Rusty Teams - Sign in";
 const STORE_OPEN_ATTEMPTS: u32 = 20;
 const STORE_OPEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
@@ -763,6 +763,13 @@ impl Actions for Bridge {
     }
     fn switch_account(&self, folder: &Path) -> Result<(), String> {
         switch_to(folder)
+    }
+    fn sign_out(&self) -> Result<(), String> {
+        if self.shared.read_only {
+            return Err(app_backend::ui_locale::tr("title_bar.read_only"));
+        }
+        state::sign_out::relaunch(&self.shared.folder, std::env::args_os().skip(1).collect())
+            .map_err(|error| error.to_string())
     }
     fn add_account(&self) -> Result<(), String> {
         let folder =

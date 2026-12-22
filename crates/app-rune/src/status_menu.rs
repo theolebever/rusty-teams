@@ -48,6 +48,8 @@ pub struct State {
     pub note: TextEdit,
     pub note_span: NoteDuration,
     pub show_when_messaged: bool,
+    /// The sign-out confirmation is open.
+    pub sign_out: bool,
 }
 
 impl Default for State {
@@ -61,6 +63,7 @@ impl Default for State {
             note: TextEdit::default(),
             note_span: NoteDuration::DEFAULT,
             show_when_messaged: false,
+            sign_out: false,
         }
     }
 }
@@ -168,6 +171,9 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Vec<El> {
     if s.own.dialog {
         layers.push(dialog(s));
     }
+    if s.own.sign_out {
+        layers.push(sign_out_dialog(s));
+    }
     layers
 }
 
@@ -203,10 +209,28 @@ fn menu<A: Actions + 'static>(s: &UiState<A>) -> El {
     });
     header = header
         .child(
-            text(name.to_owned())
-                .font(ts(14.0, 600.0))
-                .color(rgb(palette.foreground))
-                .truncate(),
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(name.to_owned())
+                        .font(ts(14.0, 600.0))
+                        .color(rgb(palette.foreground))
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                // Top right of the account card, where Teams puts it.
+                .children((!s.read_only).then(|| {
+                    crate::controls::button::<A>(
+                        "status-menu-sign-out",
+                        &tr("status_menu.sign_out"),
+                        crate::controls::Variant::Menu,
+                        crate::controls::Size::Sm,
+                        |s: &mut UiState<A>, _| ask_sign_out(s),
+                    )
+                })),
         )
         .child(
             text(email.to_owned())
@@ -511,6 +535,76 @@ fn submenu<A: Actions + 'static>(s: &UiState<A>, page: Page) -> El {
     menu
 }
 
+/// The demo and a `--database` run cannot sign out and say so; otherwise asks first.
+fn ask_sign_out<A: Actions>(s: &mut UiState<A>) {
+    close(s);
+    let demo = crate::view_chatlist::app(s).is_some_and(|app| app.mode.demo);
+    match state::sign_out::unavailable(demo, std::env::args()) {
+        Some(key) => s.toast.show(tr(key)),
+        None => s.own.sign_out = true,
+    }
+}
+
+fn sign_out_dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
+    let palette = active_palette();
+    let in_call = s
+        .calls
+        .state
+        .as_ref()
+        .is_some_and(calling::CallState::is_active);
+    let sheet = col()
+        .key("sign-out-dialog")
+        .w(420.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(8.0)
+        .fill(rgb(palette.popup))
+        .role("dialog")
+        .label(tr("sign_out.title"))
+        .modal(true, |s: &mut UiState<A>| s.own.sign_out = false)
+        .child(
+            text(tr("sign_out.title"))
+                .font(ts(16.0, 600.0))
+                .color(rgb(palette.foreground)),
+        )
+        .child(
+            text(state::sign_out::confirm_body(in_call))
+                .font(ts(13.0, 400.0))
+                .color(rgb(palette.text_soft))
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(crate::screens::button(
+                    &tr("common.cancel"),
+                    "sign-out-cancel",
+                    |s: &mut UiState<A>, _| s.own.sign_out = false,
+                ))
+                .child(crate::screens::button(
+                    &tr("status_menu.sign_out"),
+                    "sign-out-confirm",
+                    |s: &mut UiState<A>, tx| {
+                        s.own.sign_out = false;
+                        // Quitting hangs up a running call (`main`'s `on_quit`).
+                        match s.actions.sign_out() {
+                            Ok(()) => tx.quit(),
+                            Err(error) => s
+                                .toast
+                                .show(tr("notice.generic_detail").replace("%{detail}", &error)),
+                        }
+                    },
+                )),
+        );
+    el().key("sign-out-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.35))
+        .center()
+        .child(sheet)
+}
+
 fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
     let palette = active_palette();
     let mut spans = row().gap(6.0);
@@ -705,6 +799,10 @@ mod runtime_tests {
         }
         fn call_person(&self, id: &str, name: &str) {
             self.calls.borrow_mut().push(format!("call {id} {name}"));
+        }
+        fn sign_out(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("sign out".into());
+            Err("locked".into())
         }
     }
 
@@ -929,6 +1027,31 @@ mod runtime_tests {
             rt.find("status-back").is_none(),
             "Back returns to the top-level menu"
         );
+    }
+
+    #[test]
+    fn sign_out_asks_first_and_reports_a_failed_restart() {
+        let mut rt = rt();
+        click(&mut rt, "title-account");
+        click(&mut rt, "status-menu-sign-out");
+        assert!(rt.find("status-menu").is_none() && rt.find("sign-out-dialog").is_some());
+        click(&mut rt, "sign-out-cancel");
+        assert!(rt.find("sign-out-dialog").is_none());
+        assert!(calls(&rt).is_empty(), "cancel signs nothing out");
+        click(&mut rt, "title-account");
+        click(&mut rt, "status-menu-sign-out");
+        click(&mut rt, "sign-out-confirm");
+        assert_eq!(calls(&rt), ["sign out"]);
+        assert!(rt.find("toast").is_some(), "a failed restart says why");
+    }
+
+    #[test]
+    fn the_demo_cannot_sign_out() {
+        let mut rt = crate::view_chatlist::tests::demo();
+        crate::view_chatlist::tests::click(&mut rt, "title-account");
+        crate::view_chatlist::tests::click(&mut rt, "status-menu-sign-out");
+        assert!(rt.find("sign-out-dialog").is_none());
+        assert!(rt.find("toast").is_some());
     }
 
     #[test]

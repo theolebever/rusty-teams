@@ -36,7 +36,7 @@ const DRAWN_MAX_SIDE: u32 = if cfg!(target_os = "linux") {
 };
 /// GPUI draws four bytes per pixel, whatever the file has. A tiny gray PNG can have 16384 x 16384.
 const DRAWN_MAX_BYTES: u64 = 256 * 1024 * 1024;
-pub const PICTURE_FOLDER: &str = "opened-pictures";
+pub use state::sign_out::PICTURE_FOLDER;
 const ABANDONED_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// In the account's data folder, so a sign-out removes it. A run with `--database` can go on during a

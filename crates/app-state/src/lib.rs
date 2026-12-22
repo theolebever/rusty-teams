@@ -76,6 +76,7 @@ pub mod share_outlook;
 pub mod shortcut_table;
 mod sidebar_load;
 pub mod sidebar_model;
+pub mod sign_out;
 pub mod sound_actions;
 pub mod spellcheck;
 mod spellcheck_actions;

@@ -91,6 +91,8 @@ const SIZE: (f32, f32) = (1100.0, 700.0);
 /// `init` takes no arguments and runs before `setup` hands out the waker, so both go through statics.
 static WAKER: OnceLock<Waker> = OnceLock::new();
 static ARGUMENTS: OnceLock<Arguments> = OnceLock::new();
+/// What a sign-out left undone at this start (`state::sign_out::finish_pending`), as a text key.
+static SIGN_OUT_NOTICE: OnceLock<&'static str> = OnceLock::new();
 
 fn init() -> UiState<Bridge> {
     let arguments = ARGUMENTS
@@ -125,6 +127,9 @@ fn init() -> UiState<Bridge> {
     // The stored preferences are queued already; startup reads them (tray, close to tray).
     for update in state.actions.poll() {
         state.apply(update);
+    }
+    if let Some(key) = SIGN_OUT_NOTICE.get() {
+        state.toast.show(app_backend::ui_locale::tr(key));
     }
     state.apply(Update::Connection(
         app_backend::backend::ConnectionState::Connecting,
@@ -318,6 +323,14 @@ fn main() {
         app_backend::diagnostics::install(
             directory.join(app_backend::diagnostics::DIAGNOSTICS_FILE),
         );
+        // After a sign-out, before the store opens: the account's files and its WebView2 go.
+        if let Some(key) = state::sign_out::finish_pending(&directory, || {
+            Ok(state::sign_out::WEBVIEW_FOLDERS
+                .map(|name| directory.join(name))
+                .to_vec())
+        }) {
+            let _ = SIGN_OUT_NOTICE.set(key);
+        }
         if let Err(error) = rune_notify::register(
             &rune_notify::Identity::new("rusty-teams-rune", TITLE)
                 .activation(notifications::ACTIVATION_SCHEME),

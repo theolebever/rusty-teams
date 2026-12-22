@@ -35,7 +35,7 @@ pub mod notify;
 mod quit;
 mod reopen_view;
 mod settings;
-mod sign_out;
+pub mod sign_out;
 mod video_player;
 mod views;
 mod window_corners;
