@@ -1,3 +1,5 @@
+//! The activity feed of one org, and which entries and agent proposals the user has seen.
+
 use chrono::Utc;
 use teams_core::{ActivitySnapshot, stored_activity_feed};
 

@@ -1,5 +1,3 @@
-pub mod agent_api;
-pub mod agents;
 pub mod app_quit;
 #[cfg(feature = "gpui")]
 pub mod assets;

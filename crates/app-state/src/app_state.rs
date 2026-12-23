@@ -80,10 +80,18 @@ pub struct MessageJump {
     pub root_message_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptionLine {
+    /// The chat of the meeting.
+    pub thread: String,
+    pub call_id: u64,
+    pub caption_id: String,
+    pub speaker: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarRequest {
-    /// The session is there: run a load that waited for it and read the mailbox settings.
-    Session,
     /// The connection came back.
     CameOnline,
     /// The agenda was polled, whether or not it changed.
@@ -136,6 +144,14 @@ pub enum AppEvent {
         video: bool,
     },
     StatusMessage,
+    /// The session is there and `engine` is set.
+    EngineReady,
+    /// A caption line of the running call was said or changed.
+    Caption(CaptionLine),
+    CaptionsEnded {
+        thread: String,
+        call_id: u64,
+    },
     /// For the calendar of this org, which lives above this crate.
     Calendar(CalendarRequest),
     Settings(crate::settings_section::SettingsSection),
@@ -151,7 +167,6 @@ pub enum AppEvent {
     CallTone(chatsvc::sounds::CallTone),
     SoundSettings,
     ChatSettings,
-    Agents(AgentNote),
     FollowedStatus {
         user_id: String,
         text: String,
@@ -395,30 +410,6 @@ pub struct AppState {
     pub translation: TranslationState,
     pub spellcheck: crate::spellcheck::SpellcheckState,
     pub section_changes: crate::section_actions::SectionChanges,
-}
-
-/// Work for the agent API, which lives on the GPUI side (`agent_api`).
-#[derive(Clone)]
-pub enum AgentNote {
-    EngineReady(Arc<Engine>),
-    Caption {
-        meeting_chat_id: String,
-        call_id: u64,
-        caption_id: String,
-        speaker: String,
-        text: String,
-    },
-    ClearCaptions {
-        meeting_chat_id: String,
-        call_id: u64,
-    },
-}
-
-/// The engine has no `Debug`, and [`AppEvent`] needs it here.
-impl std::fmt::Debug for AgentNote {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AgentNote")
-    }
 }
 
 #[cfg(feature = "gpui")]
@@ -2467,12 +2458,11 @@ impl AppState {
             }
             BackendEvent::IncomingImages(images) => self.prefetch_images(images.into_iter(), cx),
             BackendEvent::Engine(engine) => {
-                cx.emit(AppEvent::Agents(AgentNote::EngineReady(engine.clone())));
                 self.engine = Some(engine);
                 if self.custom_emoji_deferred {
                     self.load_custom_emoji(cx);
                 }
-                cx.emit(AppEvent::Calendar(CalendarRequest::Session));
+                cx.emit(AppEvent::EngineReady);
                 self.resend_outbox(cx);
                 self.refresh_scheduled(cx);
                 self.refresh_translation_settings(cx);

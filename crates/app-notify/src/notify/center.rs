@@ -633,7 +633,11 @@ impl NotificationCenter {
         // draft and image events are frequent and never do.
         if !matches!(
             event,
-            AppEvent::Directory | AppEvent::Typing | AppEvent::LocalPreviews | AppEvent::Images(_)
+            AppEvent::Directory
+                | AppEvent::Typing
+                | AppEvent::LocalPreviews
+                | AppEvent::Images(_)
+                | AppEvent::Caption(_)
         ) {
             self.waker.wake();
         }

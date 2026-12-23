@@ -14,7 +14,7 @@ use std::time::Duration;
 use app_backend::backend::BackendEvent;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use state::app_state::{AppEvent, AppState, CalendarRequest, Mode};
+use state::app_state::{AppEvent, AppState, Mode};
 use state::host::{Host, Job, LocalTask, StateHandle, TaskHost};
 use store::Store;
 
@@ -161,7 +161,7 @@ pub fn frame<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, tx: &mut r
     for event in app.take_events() {
         match event {
             AppEvent::Outbox(_) => outbox_changed = true,
-            AppEvent::Calendar(CalendarRequest::Session) => {
+            AppEvent::EngineReady => {
                 app.update(|state, cx| state.load_mailbox_locale(cx));
             }
             _ => {}

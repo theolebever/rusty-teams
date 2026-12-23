@@ -1,9 +1,5 @@
 pub mod absence_notice;
 pub mod activity;
-#[cfg(feature = "gpui")]
-pub mod agent_api;
-#[cfg(feature = "gpui")]
-pub mod agents;
 pub mod app_state;
 pub use app_backend::backend;
 pub mod banner_image;

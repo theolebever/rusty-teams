@@ -4,7 +4,7 @@ use super::demo::{DemoCall, start_demo_call};
 use super::features::TransferCandidate;
 use super::model::{ActiveCall, CallModel, ConsultCall, ConsultTransfer};
 use crate::Host;
-use crate::app_state::{AgentNote, AppEvent, AppState};
+use crate::app_state::{AppEvent, AppState};
 
 const CONSULT_REPORT_NOTE: &str = "consult call, the first call is on hold";
 
@@ -157,10 +157,10 @@ impl AppState {
         };
         self.stop_system_mic();
         if let Some(thread) = ended.chat_thread() {
-            cx.emit(AppEvent::Agents(AgentNote::ClearCaptions {
-                meeting_chat_id: thread.to_owned(),
+            cx.emit(AppEvent::CaptionsEnded {
+                thread: thread.to_owned(),
                 call_id: ended.id,
-            }));
+            });
         }
         self.sync_call_presence();
         ended.pictures.clear();

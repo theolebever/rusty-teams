@@ -26,6 +26,7 @@ mod views;
 mod window_placement;
 
 pub use app_agents::agents;
+use app_agents_state::{activity_center, agent_api};
 use app_base::{
     appearance, autostart, crash_log, diagnostics, frame_log, single_instance, theme, updater,
     user_activity, zoom,
@@ -42,15 +43,13 @@ use app_settings::{quit_confirm, reopen_view, settings};
 use app_ui_kit::render;
 use app_viewers::{mermaid, video_player};
 use app_widgets::{
-    active_appearance, active_locale, activity_center, i18n, keyboard_layout, main_window,
-    window_corners,
+    active_appearance, active_locale, i18n, keyboard_layout, main_window, window_corners,
 };
 #[cfg(windows)]
 use state::webview_sign_in;
 use state::{
-    agent_api, app_state, backend, browser_control, browser_sign_in, chat_list_width,
-    connection_banner, data, demo, external_browser, manage_team, notice, org_actions,
-    settings_section, sidebar_model,
+    app_state, backend, browser_control, browser_sign_in, chat_list_width, connection_banner, data,
+    demo, external_browser, manage_team, notice, org_actions, settings_section, sidebar_model,
 };
 #[cfg(test)]
 use state::{chat_settings_actions, demo_profiles};

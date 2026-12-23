@@ -97,11 +97,10 @@ mod gpui_host {
     use gpui_kit::{App, AsyncApp, BackgroundExecutor, ClipboardItem, Context, Entity, WeakEntity};
 
     use super::{Host, Job, LocalTask, StateHandle, TaskHost};
-    use crate::app_state::{AgentNote, AppEvent, AppState};
-    use crate::{agent_api, task_dialog};
+    use crate::app_state::{AppEvent, AppState};
+    use crate::task_dialog;
 
-    /// Carries out the events that need GPUI-only parts: the agent API and hosted
-    /// task dialogs.
+    /// Opens the hosted task dialogs, which need GPUI.
     pub fn follow_state(state: &Entity<AppState>, cx: &mut App) {
         cx.subscribe(state, |state, event: &AppEvent, cx| {
             forward(state, event, cx)
@@ -111,20 +110,6 @@ mod gpui_host {
 
     fn forward(state: Entity<AppState>, event: &AppEvent, cx: &mut App) {
         match event {
-            AppEvent::Agents(AgentNote::EngineReady(engine)) => {
-                agent_api::engine_ready(engine.clone(), cx)
-            }
-            AppEvent::Agents(AgentNote::Caption {
-                meeting_chat_id,
-                call_id,
-                caption_id,
-                speaker,
-                text,
-            }) => agent_api::note_caption(meeting_chat_id, *call_id, caption_id, speaker, text, cx),
-            AppEvent::Agents(AgentNote::ClearCaptions {
-                meeting_chat_id,
-                call_id,
-            }) => agent_api::clear_captions(meeting_chat_id, *call_id, cx),
             AppEvent::UrlDialog(dialog) => {
                 let engine = state.read(cx).engine.clone();
                 #[cfg(windows)]
