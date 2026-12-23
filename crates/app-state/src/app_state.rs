@@ -98,6 +98,7 @@ pub enum CalendarRequest {
     DropPeekTarget,
 }
 
+#[derive(Debug, Clone)]
 pub enum AppEvent {
     Sidebar,
     Activity,
@@ -397,6 +398,7 @@ pub struct AppState {
 }
 
 /// Work for the agent API, which lives on the GPUI side (`agent_api`).
+#[derive(Clone)]
 pub enum AgentNote {
     EngineReady(Arc<Engine>),
     Caption {
@@ -410,6 +412,13 @@ pub enum AgentNote {
         meeting_chat_id: String,
         call_id: u64,
     },
+}
+
+/// The engine has no `Debug`, and [`AppEvent`] needs it here.
+impl std::fmt::Debug for AgentNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentNote")
+    }
 }
 
 #[cfg(feature = "gpui")]

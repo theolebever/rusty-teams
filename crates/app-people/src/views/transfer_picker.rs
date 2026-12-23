@@ -191,7 +191,7 @@ impl TransferPicker {
         id: &'static str,
         label: String,
         primary: bool,
-        run: fn(&mut AppState, TransferCandidate, &mut dyn crate::Host),
+        run: fn(&mut AppState, TransferCandidate, &mut dyn state::Host),
     ) -> AnyElement {
         let button = Button::new(id).label(label);
         let button = if primary { button } else { button.ghost() };

@@ -3,5 +3,12 @@
 pub mod views;
 
 pub use app_agents::agents;
+use app_base::{appearance, downloads, emoticons, format, theme, updater};
 use app_widgets::{active_appearance, activity_center, i18n, window_corners};
-pub use state::*;
+#[cfg(test)]
+use state::demo;
+use state::{
+    activity, agent_api, app_state, channel_filter, channel_menu, chat_actions, chat_filter, data,
+    local_previews, notice, notify, own_status, people, reaction_model, rows, settings_section,
+    sidebar_model,
+};

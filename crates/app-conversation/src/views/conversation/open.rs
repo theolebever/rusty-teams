@@ -666,7 +666,7 @@ impl ConversationView {
         if let Some(root_id) = self.open_thread_root() {
             self.refresh_thread(root_id, cx);
         }
-        self.rebuild(false, cx);
+        self.rebuild_in_background(cx);
     }
     pub(super) fn channel_read_until(
         &self,
@@ -809,6 +809,13 @@ impl ConversationView {
         match self.current.as_mut() {
             Some(current) if current.opening => current.changed_while_opening = true,
             _ => self.rebuild(false, cx),
+        }
+    }
+    /// [`Self::rebuild_unless_opening`] off the UI thread.
+    pub(super) fn refresh_rows(&mut self, cx: &mut Context<Self>) {
+        match self.current.as_mut() {
+            Some(current) if current.opening => current.changed_while_opening = true,
+            _ => self.rebuild_in_background(cx),
         }
     }
     pub(super) fn rebuild_in_background(&mut self, cx: &mut Context<Self>) {
@@ -1282,7 +1289,7 @@ impl ConversationView {
             Ok(Err(error)) => self.fail_sync(generation, short_error(&error), cx),
             Err(error) => self.fail_sync(generation, short_error(&error), cx),
         }
-        self.rebuild(false, cx);
+        self.rebuild_in_background(cx);
         self.settle_progress(generation, cx);
     }
 
@@ -1554,7 +1561,7 @@ impl ConversationView {
                     return;
                 };
                 sync.receipts = false;
-                this.rebuild(false, cx);
+                this.rebuild_in_background(cx);
                 this.settle_progress(generation, cx);
             })
             .ok();
@@ -1615,8 +1622,8 @@ impl ConversationView {
         {
             if current.opening {
                 current.divider_read = true;
-            } else if current.first_unread.take().is_some() {
-                self.rebuild(false, cx);
+            } else if current.first_unread.is_some() {
+                self.drop_divider(cx);
             }
         }
     }

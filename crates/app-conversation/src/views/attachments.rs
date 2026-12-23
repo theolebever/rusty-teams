@@ -637,8 +637,8 @@ mod tests {
         IMAGE_FALLBACK, Placement, file_subtitle, fit_image, fit_image_within, local_image_index,
         placement, placements, sent_preview,
     };
-    use crate::inline_image::{ImageData, ImageFormat};
     use crate::rows::LocalImage;
+    use app_base::inline_image::{ImageData, ImageFormat};
     use app_ui_kit::render::{Block, TableCell};
     use teams_core::{FileCard, FileKind, ImageRef};
 

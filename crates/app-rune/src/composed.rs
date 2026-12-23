@@ -141,8 +141,8 @@ pub fn outgoing(
     composed: &crate::types::Composed,
     files: &[teams_core::FileReference],
 ) -> state::outgoing::Outgoing {
+    use app_base::remote_image::{RemoteImage, RemoteKind};
     use state::outgoing::{Outgoing, OutgoingFile, OutgoingImage, ReplyPreview};
-    use state::remote_image::{RemoteImage, RemoteKind};
     let mut positions: Vec<_> = composed
         .inline
         .iter()

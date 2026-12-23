@@ -12,9 +12,9 @@ use teams_core::{GroupPicture, MAX_GROUP_PICTURE_BYTES};
 use super::avatar::{photo_avatar, spec_avatar};
 use crate::app_state::AppState;
 use crate::i18n::tr;
-use crate::inline_image::{ImageData, ImageFormat};
 use crate::sidebar_model::avatar_for;
 use crate::theme;
+use app_base::inline_image::{ImageData, ImageFormat};
 
 pub const GROUP_PICTURE_BUTTON: &str = "shell/islands/main/group-picture-button";
 pub const GROUP_PICTURE_DIALOG: &str = "shell/islands/main/group-picture-dialog";

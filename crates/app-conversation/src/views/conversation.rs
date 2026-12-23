@@ -1194,10 +1194,7 @@ impl ConversationView {
                     if self.shared_active() || self.recap_active() || self.channel_details_open {
                         self.refresh_shared_items(cx);
                     }
-                    match self.current.as_mut() {
-                        Some(current) if current.opening => current.changed_while_opening = true,
-                        _ => self.rebuild_in_background(cx),
-                    }
+                    self.refresh_rows(cx);
                     self.mark_read(ReadTrigger::Incoming, cx);
                     self.on_pins_changed(conversation_id, cx);
                 }
@@ -1248,7 +1245,7 @@ impl ConversationView {
             AppEvent::Refresh | AppEvent::LiveMeeting => cx.notify(),
             AppEvent::Saved => cx.notify(),
             AppEvent::Downloads => cx.notify(),
-            AppEvent::Translation => self.rebuild_unless_opening(cx),
+            AppEvent::Translation => self.refresh_rows(cx),
             AppEvent::ChatSettings => {
                 let order = self.channel_post_order(cx);
                 let order_changed = order != self.last_channel_post_order;
@@ -1256,7 +1253,11 @@ impl ConversationView {
                 if order_changed {
                     self.feed_stash = None;
                 }
-                self.rebuild(order_changed && self.in_feed(), cx);
+                if order_changed && self.in_feed() {
+                    self.rebuild(true, cx);
+                } else {
+                    self.rebuild_in_background(cx);
+                }
                 let density = self.app.read(cx).account_chat_settings().message_density;
                 if density != self.last_message_density {
                     self.last_message_density = density;
@@ -1269,7 +1270,7 @@ impl ConversationView {
             AppEvent::Typing => cx.notify(),
             // The opening build reads the scheduled messages when it lands.
             AppEvent::Scheduled if self.is_opening() => {}
-            AppEvent::Scheduled => self.rebuild(false, cx),
+            AppEvent::Scheduled => self.rebuild_in_background(cx),
             AppEvent::Outbox(conversation_id) => {
                 let is_current = self
                     .current
@@ -2854,6 +2855,62 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn a_finished_fetch_shows_its_messages_without_building_on_the_ui_thread(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, chat_id, _) = long_cached_chat(cx);
+        cx.run_until_parked();
+        let shows = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let rows = view.read(cx).rows.borrow();
+                rows.iter().any(|row| row.key() == "fetched")
+            })
+        };
+        view.update(cx, |view, cx| {
+            let store = view.app.read(cx).store.clone();
+            let mut fetched = store.messages(&chat_id, None, 1).unwrap().remove(0);
+            fetched.message_id = "fetched".into();
+            fetched.created_at += chrono::Duration::minutes(1);
+            store.upsert_messages(&[fetched]).unwrap();
+            view.finish_fetch(view.sync_generation, Ok(Ok(())), cx);
+        });
+        assert!(!shows(cx));
+        cx.run_until_parked();
+        assert!(shows(cx));
+    }
+
+    #[gpui_kit::test]
+    fn events_while_connecting_do_not_build_rows_on_the_ui_thread(cx: &mut TestAppContext) {
+        use crate::app_state::AppEvent;
+
+        let (view, chat_id, _) = long_cached_chat(cx);
+        for event in [
+            AppEvent::Translation,
+            AppEvent::Scheduled,
+            AppEvent::ChatSettings,
+        ] {
+            let message_id = format!("arrived-{event:?}");
+            let shows = |cx: &mut TestAppContext| {
+                cx.update(|cx| {
+                    let rows = view.read(cx).rows.borrow();
+                    rows.iter().any(|row| row.key() == message_id)
+                })
+            };
+            let app = cx.update(|cx| view.read(cx).app.clone());
+            app.update(cx, |state, cx| {
+                let mut arrived = state.store.messages(&chat_id, None, 1).unwrap().remove(0);
+                arrived.message_id = message_id.clone();
+                arrived.created_at += chrono::Duration::minutes(1);
+                state.store.upsert_messages(&[arrived]).unwrap();
+                cx.emit(event);
+            });
+            assert!(!shows(cx), "{message_id}");
+            cx.run_until_parked();
+            assert!(shows(cx), "{message_id}");
+        }
+    }
+
     /// Opens the unread demo chat in an active window and returns whether the divider shows.
     fn divider_after_opening_unread(
         demo_sync: Option<std::time::Duration>,
@@ -3366,6 +3423,7 @@ mod tests {
             sync.receipts = true;
             sync.empty_cache = true;
             view.finish_fetch(view.sync_generation, Ok(Err(missing_thread())), cx);
+            view.rebuild(false, cx);
             let current = view.current.as_ref().unwrap();
             assert_eq!(current.quiet_retries, 0);
             assert!(!current.sync.running());
@@ -3377,6 +3435,7 @@ mod tests {
             assert!(view.app.read(cx).store.sync_state(PAIR).unwrap().is_none());
 
             view.finish_fetch(view.sync_generation, Ok(Ok(())), cx);
+            view.rebuild(false, cx);
             assert!(matches!(view.rows.borrow().as_slice(), [Row::LoadOlder]));
 
             view.current.as_mut().unwrap().sync.empty_cache = false;

@@ -31,7 +31,7 @@ impl SectionNameTarget {
     }
 }
 
-pub use crate::section_actions::clean_section_name;
+pub use state::section_actions::clean_section_name;
 
 struct SectionNameForm {
     state: Entity<AppState>,

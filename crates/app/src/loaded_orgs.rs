@@ -76,7 +76,7 @@ impl GuestSetup {
             }
             state
         });
-        crate::host::follow_state(&state, cx);
+        state::host::follow_state(&state, cx);
         cx.subscribe(&state, |_, _: &AppEvent, cx| {
             crate::views::video_texture::release(cx)
         })

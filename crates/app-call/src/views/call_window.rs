@@ -296,7 +296,7 @@ fn title_bar(
 
 fn call_action<A: Action>(
     app: &Entity<AppState>,
-    action: fn(&mut AppState, &mut dyn crate::Host),
+    action: fn(&mut AppState, &mut dyn state::Host),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     let app = app.clone();
     move |_, _, cx| app.update(cx, |state, cx| action(state, cx))

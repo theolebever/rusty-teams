@@ -90,14 +90,9 @@ mod warm_chats;
 #[cfg(windows)]
 pub mod webview_sign_in;
 
-pub use app_base::blocks;
-pub use app_base::{
-    APP_NAME, app_name, appearance, autostart, avatar_image, channel_files, crash_log, demo_cards,
-    demo_chart_cards, demo_clip, demo_gifs, demo_input_cards, demo_library, demo_recap,
-    diagnostics, downloads, emoticons, format, fuzzy, image_view_math, inline_image, presence_link,
-    read_state, recap, regional, remote_image, runtime, schedule_time, single_instance, stickers,
-    support, translation, updater, user_activity,
+use app_base::{
+    avatar_image, blocks, demo_cards, demo_chart_cards, demo_clip, demo_gifs, demo_input_cards,
+    demo_recap, diagnostics, downloads, emoticons, format, inline_image, regional, remote_image,
+    runtime, schedule_time, support, translation,
 };
-#[cfg(feature = "gpui")]
-pub use app_base::{frame_log, image_clipboard, theme, zoom};
 pub use host::{Host, StateHandle};
