@@ -158,8 +158,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> El {
                     }
                 })
                 .child(if entry.is_folder() {
-                    sym("folder", 14.0)
-                        .color(rgb(app_backend::schemes::active_palette().text_muted))
+                    sym("folder", 14.0).color(rgb(app_base::schemes::active_palette().text_muted))
                 } else {
                     el()
                 })

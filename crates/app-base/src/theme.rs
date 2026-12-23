@@ -5,9 +5,9 @@ use gpui_kit::component::elevation::{self, Elevation, ElevationTokens};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
-pub use app_backend::{custom, watch};
+pub use crate::{custom, watch};
 
-pub use app_backend::schemes::{
+pub use crate::schemes::{
     ColorScheme, HIGH_CONTRAST, Palette, SCHEMES, Shade, activate_scheme,
     active_palette as palette, active_scheme as scheme, active_shade as shade, default_scheme,
     palettes, scheme_by_id, schemes, set_active_scheme, set_active_shade, set_thread_scheme,

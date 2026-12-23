@@ -5,7 +5,7 @@ pub mod end_actions;
 pub mod features;
 pub mod history;
 pub mod join;
-pub use app_backend::launcher;
+pub mod launcher;
 pub mod list;
 pub mod meeting_create;
 pub(crate) mod meeting_switch;

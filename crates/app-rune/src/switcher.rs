@@ -1,7 +1,7 @@
 //! Keyboard switcher with local conversations and account search suggestions.
 
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::tr;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::tr;
 use rune::*;
 use teams_core::substrate_search::{SearchSession, Suggestions, split_highlights};
 

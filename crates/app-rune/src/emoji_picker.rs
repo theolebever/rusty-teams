@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::avatar::rgb;

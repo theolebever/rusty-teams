@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::types::Actions;
 use crate::ui::UiState;
-use app_backend::notify::sounds::CallTone;
+use app_base::notify::sounds::CallTone;
 use app_call_model::end_screen::{end_tone, join_tone};
 use app_call_model::model::{CallKind, CallModel};
 use app_call_model::record_rights::{RecordBlock, RecordFeature};
@@ -184,7 +184,7 @@ impl Drop for Preview {
 
 /// Lists audio devices and cameras off the UI thread.
 pub(crate) fn list_devices(send: impl Fn(CallUpdate) + Send + 'static) {
-    app_backend::runtime::handle().spawn_blocking(move || {
+    app_base::runtime::handle().spawn_blocking(move || {
         send(CallUpdate::Devices(calling::devices::list_devices(
             &calling::devices::shared_factory(),
         )));
@@ -195,7 +195,7 @@ pub(crate) fn list_devices(send: impl Fn(CallUpdate) + Send + 'static) {
 /// Dropping a capture joins its thread, so it happens off the UI thread.
 fn release(capture: Option<calling::capture::Capture>) {
     if let Some(capture) = capture {
-        app_backend::runtime::handle().spawn_blocking(move || drop(capture));
+        app_base::runtime::handle().spawn_blocking(move || drop(capture));
     }
 }
 
@@ -306,7 +306,7 @@ fn open_chat_screen<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx) {
 }
 
 fn history_row<A: Actions + 'static>(s: &UiState<A>, entry_row: &CallRow) -> El {
-    let palette = app_backend::schemes::active_palette();
+    let palette = app_base::schemes::active_palette();
     let avatar = if entry_row.meeting {
         meeting_avatar()
     } else {
@@ -1243,8 +1243,8 @@ impl CallView {
 
     /// The looping call tone, as GPUI's `sync_call_sounds`: ringback while an outgoing call
     /// rings (only people calls report progress), reconnecting outside the lobby.
-    pub(crate) fn tone(&self) -> Option<app_backend::notify::sounds::CallTone> {
-        use app_backend::notify::sounds::CallTone;
+    pub(crate) fn tone(&self) -> Option<app_base::notify::sounds::CallTone> {
+        use app_base::notify::sounds::CallTone;
         match self.state {
             Some(CallState::Connecting) if self.progress.is_some() => {
                 Some(CallTone::OutgoingRinging)
@@ -2417,7 +2417,7 @@ pub fn view_with_motion<A: Actions + 'static>(s: &UiState<A>, reduced_motion: bo
         if !s.read_only
             && let Some(hold) = record.hold_target()
         {
-            let label = app_backend::ui_locale::tr(if hold {
+            let label = app_base::ui_locale::tr(if hold {
                 "calls.organizer.hold"
             } else {
                 "common.resume"
@@ -3886,7 +3886,7 @@ mod tests {
         assert_eq!(call.status(since), "Ringing");
         assert_eq!(
             call.tone(),
-            Some(app_backend::notify::sounds::CallTone::OutgoingRinging)
+            Some(app_base::notify::sounds::CallTone::OutgoingRinging)
         );
         call.apply(CallUpdate::Lobby(true));
         assert_eq!(call.status(since), "Waiting in the lobby...");
@@ -3898,7 +3898,7 @@ mod tests {
         assert_eq!(call.status(since), "Reconnecting...");
         assert_eq!(
             call.tone(),
-            Some(app_backend::notify::sounds::CallTone::Reconnecting)
+            Some(app_base::notify::sounds::CallTone::Reconnecting)
         );
         call.apply(CallUpdate::State(CallState::Connected { since }));
         assert_eq!(call.tone(), None);
@@ -4507,7 +4507,7 @@ mod tests {
         assert_eq!(leave.role, "button");
         assert_eq!(leave.label.as_deref(), Some("Leave"));
         assert!(leave.focusable, "Leave must stay in the tab order");
-        let palette = app_backend::schemes::active_palette();
+        let palette = app_base::schemes::active_palette();
         let red = rune::color::hex(&format!("#{:06X}", palette.red)).expect("palette red");
         assert_eq!(leave.fill, red, "Leave must use the active palette's red");
     }
@@ -4690,8 +4690,8 @@ mod tests {
     fn call_icons_keep_white_ink_on_the_dark_stage_in_light_theme() {
         let mut state = connected(1);
         state.apply(crate::types::Update::Appearance(
-            app_backend::appearance::AppearanceSettings {
-                theme: app_backend::appearance::ThemeChoice::Light,
+            app_base::appearance::AppearanceSettings {
+                theme: app_base::appearance::ThemeChoice::Light,
                 ..Default::default()
             },
         ));

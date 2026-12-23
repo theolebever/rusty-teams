@@ -2,7 +2,7 @@
 //! Form inputs, client actions and server actions share their validation with GPUI.
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use teams_core::{
     AdaptiveCard, AnnouncementBanner, BannerBackground, CardAction, CardActionKind, CardElement,
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn destructive_card_actions_use_the_danger_fill() {
-        use app_backend::schemes::active_palette;
+        use app_base::schemes::active_palette;
         use rune::ElementInfo;
         fn view(s: &UiState<Fake>, _: &mut Cx<UiState<Fake>>) -> El {
             let card = AdaptiveCard::parse(r#"{"type":"AdaptiveCard","body":[],"actions":[{"type":"Action.Submit","title":"Delete item"},{"type":"Action.Submit","title":"Save"}]}"#).unwrap();

@@ -50,7 +50,7 @@ pub fn open<A: Actions>(s: &mut UiState<A>) {
     };
 }
 
-fn draft(state: &State) -> Result<app_backend::schedule::MeetingDraft, String> {
+fn draft(state: &State) -> Result<state::call::schedule::MeetingDraft, String> {
     let time = |text: &str| {
         NaiveTime::parse_from_str(text.trim(), "%H:%M")
             .map_err(|_| "Enter a time like 14:30.".to_owned())
@@ -68,7 +68,7 @@ fn draft(state: &State) -> Result<app_backend::schedule::MeetingDraft, String> {
                 .people
                 .chips
                 .iter()
-                .map(|person| app_backend::schedule::Invitee {
+                .map(|person| state::call::schedule::Invitee {
                     user_id: person.user_id.clone(),
                     name: person.name.clone(),
                     mail: person.mail.clone(),
@@ -186,14 +186,14 @@ pub fn dialog<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                 .center_y()
                 .child(
                     crate::icons::sym("videocam", 14.0).color(crate::avatar::rgb(
-                        app_backend::schemes::active_palette().text_muted,
+                        app_base::schemes::active_palette().text_muted,
                     )),
                 )
                 .child(
                     text("Teams meeting link is added")
                         .font(ts(12.0, 400.0))
                         .color(crate::avatar::rgb(
-                            app_backend::schemes::active_palette().text_muted,
+                            app_base::schemes::active_palette().text_muted,
                         )),
                 ),
         );
@@ -257,7 +257,7 @@ mod tests {
     impl Actions for Fake {
         fn open(&self, _: &str) {}
         fn send(&self, _: SendTarget, _: String, _: Vec<teams_core::FileReference>) {}
-        fn create_meeting(&self, _: u64, _: app_backend::schedule::MeetingDraft) {
+        fn create_meeting(&self, _: u64, _: state::call::schedule::MeetingDraft) {
             self.created.set(self.created.get() + 1);
         }
     }

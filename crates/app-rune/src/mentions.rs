@@ -4,7 +4,7 @@
 //! ponytail: no directory or tag search; add `engine.mention_candidates` through an action when needed.
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use teams_core::MentionInput;
 

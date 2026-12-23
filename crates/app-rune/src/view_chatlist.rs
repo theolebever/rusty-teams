@@ -7,9 +7,9 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::{tr, tr_with};
 use app_base::read_state::Unread;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::{tr, tr_with};
 use rune::*;
 use state::app_state::AppState;
 use state::host::Host;
@@ -1720,8 +1720,8 @@ pub(crate) mod tests {
 
     #[test]
     fn french_switcher_keeps_the_chat_group_and_result_keys() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
-        app_backend::ui_locale::apply_locale("fr");
+        let _guard = app_base::ui_locale::locale_test_lock();
+        app_base::ui_locale::apply_locale("fr");
         let mut rt = demo();
         rt.update(|s, tx| crate::switcher::open(s, tx));
         frame(&mut rt);
@@ -1729,6 +1729,6 @@ pub(crate) mod tests {
             e.key.as_deref() == Some("switcher-group-Chats")
                 && e.text.as_deref() == Some("Conversations")
         }));
-        app_backend::ui_locale::apply_locale("en");
+        app_base::ui_locale::apply_locale("en");
     }
 }

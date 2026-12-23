@@ -7,7 +7,7 @@ use crate::types::{Actions, MessageRow};
 use crate::ui::text;
 use crate::ui::{UiState, ts};
 use crate::view_messages::toolbar_button;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 const HEART: &str = "\u{2764}";

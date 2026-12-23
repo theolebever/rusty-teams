@@ -1,10 +1,10 @@
 //! Teams sounds (notification, urgent, ring) from the Teams CDN, cached in the same folder as
-//! the GPUI client (`app_backend::notify::sound_files`), played on a thread of their own.
+//! the GPUI client (`app_base::notify::sound_cache`), played on a thread of their own.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use app_backend::notify::sound_files::{
+use app_base::notify::sound_cache::{
     TEAMS_SOUND_BASE_URL, cache_directory, is_mp3, read_cached, write_cached,
 };
 
@@ -14,12 +14,12 @@ fn load(file_name: &str) -> Option<Vec<u8>> {
     if let Some(bytes) = read_cached(&directory, file_name) {
         return Some(bytes);
     }
-    let bytes = app_backend::runtime::handle().block_on(download(file_name))?;
+    let bytes = app_base::runtime::handle().block_on(download(file_name))?;
     if !is_mp3(&bytes) {
         return None;
     }
     if let Err(error) = write_cached(&directory, file_name, &bytes) {
-        app_backend::diagnostics::record(format!("Rune: sound {file_name} not cached: {error}"));
+        app_base::diagnostics::record(format!("Rune: sound {file_name} not cached: {error}"));
     }
     Some(bytes)
 }

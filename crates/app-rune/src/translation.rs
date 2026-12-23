@@ -2,7 +2,7 @@
 
 use crate::types::{Actions, MessageRow};
 use crate::ui::{UiState, text, ts};
-use app_backend::ui_locale::tr;
+use app_base::ui_locale::tr;
 use rune::*;
 use std::collections::HashMap;
 

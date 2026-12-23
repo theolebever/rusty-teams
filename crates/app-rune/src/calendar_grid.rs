@@ -3,7 +3,7 @@ use crate::screens::{CalendarRow, color, style};
 use crate::types::Actions;
 use crate::ui::UiState;
 use crate::ui::text;
-use app_backend::{
+use app_base::{
     format::{WeekdayWidth, clock_label, month_year_label, weekday_name},
     ui_locale::tr,
 };
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn date_picker_month_arrows_are_labelled_icon_buttons_and_the_day_is_primary() {
-        use app_backend::schemes::active_palette;
+        use app_base::schemes::active_palette;
         let date = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
         let mut state = UiState::new(Quiet);
         state.screens.picker_month = date;

@@ -147,8 +147,7 @@ thread_local! {
     static THREAD_LOCALE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// True when it set the process-wide language, false on a locale-locked test thread.
-pub fn apply_locale(locale: &str) -> bool {
+pub fn apply_locale(locale: &str) {
     let thread_scoped = THREAD_LOCALE.with(|cell| {
         let mut cell = cell.borrow_mut();
         let scoped = cell.is_some();
@@ -161,8 +160,10 @@ pub fn apply_locale(locale: &str) -> bool {
     // without the lock never see another test's language.
     if !thread_scoped {
         rust_i18n::set_locale(locale);
+        // `gpui_kit` shares the process-wide language: a locale-locked test leaves it alone.
+        #[cfg(feature = "gpui")]
+        gpui_kit::component::set_locale(locale);
     }
-    !thread_scoped
 }
 
 pub fn load(store: &Store) -> LocalePreference {

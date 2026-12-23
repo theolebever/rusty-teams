@@ -156,7 +156,7 @@ fn set_aside(path: &Path) -> bool {
     match fs::rename(path, &bak) {
         Ok(()) => true,
         Err(error) => {
-            app_backend::diagnostics::record(format!(
+            app_base::diagnostics::record(format!(
                 "could not keep {} as {}: {error}",
                 path.display(),
                 bak.display()

@@ -4,13 +4,13 @@
 
 use crate::controls::{self, Size, Variant};
 use crate::ui::{text, ts};
-use app_backend::appearance::ThemeChoice;
-use app_backend::notify::rules;
-use app_backend::notify::sounds::AlertSound;
-use app_backend::schemes;
+use app_base::appearance::ThemeChoice;
+use app_base::notify::sounds::AlertSound;
+use app_base::schemes;
 use app_base::ui_locale::tr;
 use calling::{CameraEffects, DeviceChoice};
 use rune::*;
+use state::notify::rules;
 use teams_core::{ChatSettingChange, ChatSettingsDocument, EnterKeyBehavior};
 
 use crate::types::Actions;
@@ -18,7 +18,7 @@ use crate::ui::UiState;
 
 /// Resolve the light UI's semantic colors through the selected shared palette.
 pub fn color(hex: &str) -> Color {
-    let palette = app_backend::schemes::active_palette();
+    let palette = app_base::schemes::active_palette();
     let value = match hex {
         "#FFFFFF" => Some(palette.surface),
         "#F5F5F5" => Some(palette.background),
@@ -260,7 +260,7 @@ const REACTION_CHOICES: [&str; 8] = [
 
 #[derive(Default)]
 pub struct State {
-    pub locale: app_backend::ui_locale::LocalePreference,
+    pub locale: app_base::ui_locale::LocalePreference,
     pub section: Section,
     pub search: TextEdit,
     pub prefs: Preferences,
@@ -831,7 +831,7 @@ fn appearance<A: Actions + 'static>(s: &UiState<A>) -> El {
             },
         ));
     }
-    use app_backend::ui_locale::{self, LocalePreference};
+    use app_base::ui_locale::{self, LocalePreference};
     pane = pane.child(caption(&tr("settings.appearance.language.title")));
     for pref in std::iter::once(LocalePreference::Auto).chain(
         ui_locale::available_locales()
@@ -1177,7 +1177,7 @@ fn about<A: Actions + 'static>(s: &UiState<A>) -> El {
                 .pt(8.0),
         )
         .child(
-            text(format!("Build {}", app_backend::version::build_version()))
+            text(format!("Build {}", app_base::version::build_version()))
                 .font(ts(14.0, 400.0))
                 .color(color("#616161"))
                 .px(12.0)
@@ -1188,7 +1188,7 @@ fn about<A: Actions + 'static>(s: &UiState<A>) -> El {
             "Copy build",
             Variant::Secondary,
             Size::Md,
-            |_: &mut UiState<A>, tx| tx.copy(app_backend::version::build_version()),
+            |_: &mut UiState<A>, tx| tx.copy(app_base::version::build_version()),
         ))
         .child(crate::updates::view(s))
 }
@@ -1514,7 +1514,7 @@ mod tests {
 
     #[test]
     fn appearance_changes_the_interface_language() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
+        let _guard = app_base::ui_locale::locale_test_lock();
         let mut rt = Runtime::new(
             UiState::new(Fake::default()),
             |s, _| appearance(s),
@@ -1526,18 +1526,18 @@ mod tests {
         );
         rt.frame(0.0);
         click(&mut rt, "settings-language-fr");
-        assert_eq!(app_backend::ui_locale::active_language(), "fr");
+        assert_eq!(app_base::ui_locale::active_language(), "fr");
         click(&mut rt, "settings-language-auto");
         assert_eq!(
             rt.state.settings.locale,
-            app_backend::ui_locale::LocalePreference::Auto
+            app_base::ui_locale::LocalePreference::Auto
         );
     }
 
     #[test]
     fn narrow_settings_keep_switches_and_title_controls_inside_the_window() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
-        app_backend::ui_locale::apply_locale("fr");
+        let _guard = app_base::ui_locale::locale_test_lock();
+        app_base::ui_locale::apply_locale("fr");
         let mut rt = settings_runtime();
         assert!(Section::General.matches("démarrer"));
         for width in [900.0, 560.0] {

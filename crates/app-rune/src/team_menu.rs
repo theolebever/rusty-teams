@@ -1,9 +1,9 @@
 //! Team and channel menus use the same account operations as the GPUI sidebar.
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
-use app_backend::ui_locale::tr;
+use app_base::ui_locale::tr;
 use state::app_state::AppState;
 use state::channel_menu::{
     ChannelMenuItem, MenuEntry, TeamMenuItem, TeamMenuState, channel_menu_entries,
@@ -582,8 +582,8 @@ mod tests {
 
     #[test]
     fn channel_menu_follows_the_shared_entries() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
-        app_backend::ui_locale::apply_locale("en");
+        let _guard = app_base::ui_locale::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
         let (rt, id) = menu_for(true);
         let app = &rt.state.app.as_ref().unwrap().state;
         let expected: Vec<String> = channel_menu_entries(app.channel_menu_state(&id))
@@ -643,8 +643,8 @@ mod tests {
 
     #[test]
     fn team_menu_follows_the_shared_entries() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
-        app_backend::ui_locale::apply_locale("en");
+        let _guard = app_base::ui_locale::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
         let (rt, _) = menu_for(false);
         let labels = menu_labels(&rt);
         assert!(labels.contains(&TeamMenuItem::ManageTeam.label()));

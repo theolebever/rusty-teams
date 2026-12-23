@@ -6,7 +6,6 @@ use std::path::Path;
 
 /// Below the features; every feature crate may use these.
 const SHARED: &[&str] = &[
-    "app-backend",
     "app-agents-state",
     "app-base",
     "app-call-model",

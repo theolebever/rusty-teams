@@ -3,8 +3,8 @@
 //! `status_message_dialog.rs` do. State changes are optimistic; the bridge confirms through
 //! `Update::OwnStatus`.
 
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::tr;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::tr;
 use chrono::{DateTime, Local, Utc};
 use rune::*;
 use state::data::presence_kind_of;
@@ -1136,7 +1136,7 @@ mod runtime_tests {
         let mut rt = rt();
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Online),
+            Update::Connection(state::backend::ConnectionState::Online),
         );
         assert!(rt.find("toast").is_none());
         apply(
@@ -1148,9 +1148,7 @@ mod runtime_tests {
         assert!(rt.find("toast").is_none());
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Failed(
-                "no network".into(),
-            )),
+            Update::Connection(state::backend::ConnectionState::Failed("no network".into())),
         );
         assert!(
             rt.find("connection-banner").is_none(),

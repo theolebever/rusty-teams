@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use app_backend::format::{self, Zone};
-use app_backend::ui_locale::tr;
+use app_base::format::{self, Zone};
+use app_base::ui_locale::tr;
 use chrono::{DateTime, NaiveDate, Utc};
 use store::Sidebar;
 use teams_core::SavedMessage;

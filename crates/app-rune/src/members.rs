@@ -2,7 +2,7 @@
 //! remove people (group chats). GPUI: `views/chat_members.rs`, `add_people_dialog.rs`.
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::icons::sym;

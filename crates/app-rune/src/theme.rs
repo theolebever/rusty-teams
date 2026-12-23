@@ -1,17 +1,17 @@
 //! Colour scheme and shade. The appearance setting (scheme, theme) plus the OS dark mode resolve to one
-//! shade of the shared palette (`app_backend::schemes`), which the light-hex helper in
+//! shade of the shared palette (`app_base::schemes`), which the light-hex helper in
 //! `settings::color` reads. Rune's own widgets (text fields, placeholders, carets) take their
 //! ink from `Cx::foreground`, so it is set from the same palette.
 
-use app_backend::appearance::{AppearanceSettings, SystemTheme};
-use app_backend::schemes;
+use app_base::appearance::{AppearanceSettings, SystemTheme};
+use app_base::schemes;
 use rune::*;
 
 /// Resolves this view's colours from `settings` and the OS. Call first in every view run.
 pub fn apply<S>(cx: &mut Cx<S>, settings: &AppearanceSettings) {
     let system = SystemTheme {
         dark: cx.system_dark(),
-        high_contrast: app_backend::appearance::system_high_contrast(),
+        high_contrast: app_base::appearance::system_high_contrast(),
     };
     schemes::set_thread_scheme(Some(settings.color_scheme.id));
     schemes::set_thread_shade(Some(settings.theme.shade(system)));
@@ -34,8 +34,8 @@ mod tests {
     use super::*;
     use crate::types::{Actions, SendTarget, Update};
     use crate::ui::UiState;
-    use app_backend::appearance::ThemeChoice;
-    use app_backend::schemes::Shade;
+    use app_base::appearance::ThemeChoice;
+    use app_base::schemes::Shade;
     use rune::{Env, Runtime};
 
     fn shade() -> Shade {

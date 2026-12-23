@@ -4,7 +4,7 @@
 #![allow(dead_code)] // the views that draw these land after this module
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::icons::sym;
@@ -275,8 +275,8 @@ mod tests {
 
     #[test]
     fn activity_uses_the_shared_status_and_localized_label() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
-        app_backend::ui_locale::apply_locale("fr");
+        let _guard = app_base::ui_locale::locale_test_lock();
+        app_base::ui_locale::apply_locale("fr");
         let p = teams_core::Presence {
             availability: teams_core::Availability::Busy,
             activity: Some(teams_core::Activity::InAMeeting),
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(presence_kind(p), Some(Presence::Busy));
         assert_eq!(
             presence_label(p),
-            app_backend::ui_locale::tr("state.presence.in_meeting")
+            app_base::ui_locale::tr("state.presence.in_meeting")
         );
         let away = teams_core::Presence {
             activity: Some(teams_core::Activity::OutOfOffice),

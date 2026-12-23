@@ -3,7 +3,7 @@
 //! picked files join the draft's attachments as cloud file references; nothing is uploaded.
 //! ponytail: no Quick access sites column; add `picker_sites` as a fourth tab when someone asks.
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use teams_core::{CloudFile, DriveEntry, DriveFolder};
 

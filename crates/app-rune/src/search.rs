@@ -11,8 +11,8 @@ use crate::icons::sym;
 use crate::types::Actions;
 use crate::ui::{HOVER, INK, MUTED, UiState, open_chat};
 use crate::view_chatlist::{chat_row, tone};
-use app_backend::backend::Engine;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
+use state::backend::Engine;
 use store::{HIGHLIGHT_END, HIGHLIGHT_START};
 
 const CHAT_LIMIT: usize = 50;
@@ -113,11 +113,8 @@ pub fn search_box<A: Actions + 'static>(s: &UiState<A>) -> El {
             .child(
                 text_input(&s.global_search.edit, ts(13.0, 400.0))
                     .key("chat-search-input")
-                    .label(app_backend::ui_locale::tr("rune.search_chats"))
-                    .placeholder(
-                        app_backend::ui_locale::tr("common.search"),
-                        tone(p.text_muted),
-                    )
+                    .label(app_base::ui_locale::tr("rune.search_chats"))
+                    .placeholder(app_base::ui_locale::tr("common.search"), tone(p.text_muted))
                     .color(tone(p.foreground))
                     .grow(1.0)
                     .on_edit(|s: &mut UiState<A>| &mut s.global_search.edit)

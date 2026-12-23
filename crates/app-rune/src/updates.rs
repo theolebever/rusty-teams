@@ -65,7 +65,7 @@ pub fn check<A: Actions>(s: &mut UiState<A>) {
         s.updates.note = Some("Updates are turned off on this computer.".into());
         return;
     }
-    if app_backend::version::release_tag().is_none() {
+    if app_base::version::release_tag().is_none() {
         s.updates.note =
             Some("Development build: automatic updates are available in tagged releases.".into());
         return;
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn install_is_a_primary_action() {
-        use app_backend::schemes::active_palette;
+        use app_base::schemes::active_palette;
         let mut state = UiState::new(Quiet);
         state.updates.ready = Some("v9.0.0".into());
         let mut rt = Runtime::new(

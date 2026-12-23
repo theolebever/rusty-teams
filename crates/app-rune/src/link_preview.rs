@@ -1,7 +1,7 @@
 //! The card under a message that links to a page: site, title, description and thumbnail.
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use teams_core::LinkPreview;
 

@@ -29,7 +29,6 @@ url = "2"
 uuid = { version = "1", default-features = false, features = ["v4"] }
 
 app-base = { path = "crates/app-base" }
-app-backend = { path = "crates/app-backend" }
 app-agents-state = { path = "crates/app-agents-state" }
 app-calendar-state = { path = "crates/app-calendar-state" }
 app-call-model = { path = "crates/app-call-model" }

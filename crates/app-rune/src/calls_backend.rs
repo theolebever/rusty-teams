@@ -3,10 +3,10 @@ use std::collections::HashMap;
 // A panic while holding the lock must not take every later call action down with it.
 use std::sync::{Arc, Mutex, PoisonError};
 
-use app_backend::launcher::CallLauncher;
 use calling::{
     AcceptMode, CallCommand, CallHandle, CallSpec, CallState, CallUpdate, VideoKey, VideoPicture,
 };
+use state::call::launcher::CallLauncher;
 use teams_core::{MeetingLink, parse_meeting_link};
 
 use crate::calls::CallIntro;
@@ -99,7 +99,7 @@ impl Calls {
             state.commands = Some(handle.commands.clone());
             handle
         };
-        app_backend::runtime::handle().spawn(forward(
+        app_base::runtime::handle().spawn(forward(
             handle,
             self.state.clone(),
             self.publish.clone(),
@@ -137,7 +137,7 @@ impl Calls {
         let publish = self.publish.clone();
         let video_frames = self.video.clone();
         let intro = self.intro.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let target = match link {
                 MeetingLink::Thread(meeting) => Ok(state::call::join::meeting_target(&meeting)),
                 MeetingLink::Code(code) => launcher.resolve_meeting(&code.meeting_data()).await,
@@ -200,7 +200,7 @@ impl Calls {
         let state = self.state.clone();
         let publish = self.publish.clone();
         let frames = self.video.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let mode = if video {
                 AcceptMode::Video
             } else {

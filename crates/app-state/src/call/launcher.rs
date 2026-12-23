@@ -13,7 +13,7 @@ use calling::{
 };
 use session::{Session, SessionConfig, Transport};
 
-use crate::schedule::{Invitee, MeetingDraft, attendee_for};
+use super::schedule::{Invitee, MeetingDraft, attendee_for};
 
 const START_RETRY_STEPS: [Duration; 3] = [
     Duration::from_secs(1),
@@ -22,11 +22,11 @@ const START_RETRY_STEPS: [Duration; 3] = [
 ];
 const START_RETRY_STEADY: Duration = Duration::from_secs(10);
 pub fn not_ready() -> String {
-    crate::ui_locale::tr("calls.notice.service_unreachable")
+    app_base::ui_locale::tr("calls.notice.service_unreachable")
 }
 /// What a call says when Microsoft refuses the session: waiting cannot help, a sign-in can.
 pub fn sign_in_needed() -> String {
-    crate::ui_locale::tr("calls.notice.sign_in_needed")
+    app_base::ui_locale::tr("calls.notice.sign_in_needed")
 }
 const READY_WAIT: Duration = Duration::from_secs(30);
 /// Why a call cannot start.

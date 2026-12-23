@@ -12,9 +12,7 @@ doctest = false
 tempfile.workspace = true
 
 [dependencies]
-app-backend.workspace = true
 app-base = { workspace = true, default-features = false }
-agents.workspace = true
 calling.workspace = true
 chatsvc.workspace = true
 chrono.workspace = true

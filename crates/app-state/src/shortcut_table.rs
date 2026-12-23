@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn the_dialog_search_finds_labels_and_keys() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
+        let _guard = app_base::ui_locale::locale_test_lock();
         app_base::ui_locale::apply_locale("en");
         let find = SHORTCUTS
             .iter()

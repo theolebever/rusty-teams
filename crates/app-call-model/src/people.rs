@@ -79,7 +79,7 @@ fn own_row(model: &CallModel, role: Option<MeetingRole>) -> Option<PersonRow> {
     let mri = model.own_mri.clone()?;
     Some(PersonRow {
         mri,
-        name: app_backend::ui_locale::tr("common.you"),
+        name: app_base::ui_locale::tr("common.you"),
         user_id: None,
         own: true,
         label: role.map(role_label),

@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 /// languages a session switches through.
 pub fn tr_static(key: &str) -> &'static str {
     static SEEN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let text = app_backend::ui_locale::tr(key);
+    let text = app_base::ui_locale::tr(key);
     let mut seen = SEEN
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()

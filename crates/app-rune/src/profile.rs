@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use chrono::Utc;
 use rune::*;
 use state::profile_model::{self, ContactKind};

@@ -52,8 +52,8 @@ fn claim(shared: &Shared, id: &str) {
 }
 
 /// Delivers the rows Rune claimed, oldest first. Rows from an earlier run are `AppState`'s.
-fn deliver_claimed(shared: Arc<Shared>, engine: Arc<app_backend::backend::Engine>) {
-    app_backend::runtime::handle().spawn(async move {
+fn deliver_claimed(shared: Arc<Shared>, engine: Arc<state::backend::Engine>) {
+    app_base::runtime::handle().spawn(async move {
         let _guard = shared.outbox_lock.lock().await;
         let records = match shared.store.sending_outbox() {
             Ok(records) => records,

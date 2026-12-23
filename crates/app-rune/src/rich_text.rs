@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use store::MessageRecord;
 use teams_core::{AdaptiveCard, AnnouncementBanner, ImageRef, LinkPreview, Span as Md};

@@ -2,7 +2,7 @@
 //! serves "Add people" in the members panel (`members.rs`). GPUI: `views/new_chat.rs`.
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::icons::sym;
@@ -327,7 +327,7 @@ pub fn start<A: Actions>(s: &mut UiState<A>, tx: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_backend::schemes::active_palette;
+    use app_base::schemes::active_palette;
     use rune::{ElementInfo, Env, Runtime};
 
     struct Quiet;

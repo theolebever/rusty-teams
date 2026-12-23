@@ -1,4 +1,4 @@
-pub use app_backend::notify::badge;
+pub mod badge;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod platform;
 pub mod sound_cache;

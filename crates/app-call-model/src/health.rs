@@ -73,7 +73,7 @@ fn rate_text(kilobits_per_second: f64) -> String {
     if kilobits_per_second >= 1000. {
         format!(
             "{} Mbps",
-            app_backend::format::decimal_label(kilobits_per_second / 1000., 1)
+            app_base::format::decimal_label(kilobits_per_second / 1000., 1)
         )
     } else {
         format!("{kilobits_per_second:.0} kbps")
@@ -86,7 +86,7 @@ pub fn network_rows(sample: &HealthSample) -> Vec<(&'static str, String)> {
             crate::i18n::tr_static("calls.model.net_loss"),
             format!(
                 "{}%",
-                app_backend::format::decimal_label(sample.loss_percent, 1)
+                app_base::format::decimal_label(sample.loss_percent, 1)
             ),
         ),
         (
@@ -110,20 +110,20 @@ pub fn network_rows(sample: &HealthSample) -> Vec<(&'static str, String)> {
 
 pub fn transport_text(health: &CallHealth) -> String {
     match health.transport.srtp_cipher.as_str() {
-        "" => app_backend::ui_locale::tr("calls.model.transport"),
+        "" => app_base::ui_locale::tr("calls.model.transport"),
         cipher => {
-            app_backend::ui_locale::tr_with("calls.model.transport_cipher", &[("cipher", cipher)])
+            app_base::ui_locale::tr_with("calls.model.transport_cipher", &[("cipher", cipher)])
         }
     }
 }
 
 pub fn media_text(health: &CallHealth, peer_name: &str) -> Option<String> {
     match health.path {
-        MediaPath::Direct => Some(app_backend::ui_locale::tr_with(
+        MediaPath::Direct => Some(app_base::ui_locale::tr_with(
             "calls.model.media_direct",
             &[("name", peer_name)],
         )),
-        MediaPath::Mixer => Some(app_backend::ui_locale::tr("calls.model.media_mixer")),
+        MediaPath::Mixer => Some(app_base::ui_locale::tr("calls.model.media_mixer")),
         MediaPath::Pending => None,
     }
 }

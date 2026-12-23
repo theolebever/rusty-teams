@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use app_backend::autostart::{self, StartupSettings};
-use app_backend::backend::Engine;
-use app_backend::notify::{rules, settings as notify_settings};
+use app_base::autostart::{self, StartupSettings};
 use calling::DeviceChoice;
+use state::backend::Engine;
+use state::notify::{rules, settings as notify_settings};
 use store::Store;
 
 use crate::bridge::Shared;
@@ -92,7 +92,7 @@ pub fn save(shared: &Arc<Shared>, change: Change) {
             ) else {
                 return;
             };
-            app_backend::runtime::handle().spawn(async move {
+            app_base::runtime::handle().spawn(async move {
                 if let Err(error) = engine
                     .save_sound_settings(&mri, &previous.sounds, &settings.sounds)
                     .await
@@ -128,7 +128,7 @@ pub fn save(shared: &Arc<Shared>, change: Change) {
             let Some(engine) = engine else {
                 return republish(&shared, "not connected");
             };
-            app_backend::runtime::handle().spawn(async move {
+            app_base::runtime::handle().spawn(async move {
                 if let Err(error) = engine.patch_language_settings(patch).await {
                     return republish(&shared, error);
                 }
@@ -140,7 +140,7 @@ pub fn save(shared: &Arc<Shared>, change: Change) {
             let Some(engine) = engine else {
                 return republish(&shared, "not connected");
             };
-            app_backend::runtime::handle().spawn(async move {
+            app_base::runtime::handle().spawn(async move {
                 if let Err(error) = engine
                     .set_section_enabled(teams_core::ChatSection::Muted, enabled)
                     .await
@@ -196,7 +196,7 @@ fn account<E: std::fmt::Display>(
     let Some(write) = write else {
         return republish(&shared, "not connected");
     };
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         if let Err(error) = write.await {
             republish(&shared, error);
         }
@@ -205,9 +205,9 @@ fn account<E: std::fmt::Display>(
 
 /// Reads the account's chat and sound settings once connected, as GPUI does at sign-in.
 pub fn refresh(shared: Arc<Shared>, engine: Arc<Engine>) {
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         if let Err(error) = engine.refresh_chat_settings().await {
-            app_backend::diagnostics::record(format!("Rune: chat settings not read: {error}"));
+            app_base::diagnostics::record(format!("Rune: chat settings not read: {error}"));
         }
         match engine.sound_settings().await {
             Ok(sounds) => {
@@ -216,14 +216,14 @@ pub fn refresh(shared: Arc<Shared>, engine: Arc<Engine>) {
                 notify_settings::save(&shared.store, &settings);
             }
             Err(error) => {
-                app_backend::diagnostics::record(format!("Rune: sound settings not read: {error}"))
+                app_base::diagnostics::record(format!("Rune: sound settings not read: {error}"))
             }
         }
         match engine.allow_priority_messages().await {
             Ok(allowed) => shared.publish(Update::PriorityPolicy(allowed)),
-            Err(error) => app_backend::diagnostics::record(format!(
-                "Rune: messaging policy not read: {error}"
-            )),
+            Err(error) => {
+                app_base::diagnostics::record(format!("Rune: messaging policy not read: {error}"))
+            }
         }
         refresh_translation(&shared, &engine).await;
         shared.publish(Update::Preferences(Box::new(load(&shared.store))));

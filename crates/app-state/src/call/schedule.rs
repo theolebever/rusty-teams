@@ -1,6 +1,5 @@
-use chatsvc::{CalendarEvent, Repeat, Reply, ResponseType, ShowAs};
+use chatsvc::{Attendee, CalendarEvent, Repeat, Reply, ResponseType, ShowAs};
 
-pub use app_backend::schedule::{Invitee, MeetingDraft, attendee_for};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use tokio::sync::oneshot;
 
@@ -8,6 +7,64 @@ use super::agenda::demo_join_url;
 use crate::Host;
 use crate::app_state::AppState;
 use crate::runtime;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invitee {
+    pub user_id: String,
+    pub name: String,
+    pub mail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeetingDraft {
+    pub subject: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub local_start: NaiveDateTime,
+    pub local_end: NaiveDateTime,
+    pub time_zone_name: Option<String>,
+    /// Days the mailbox-zone date is ahead of the picked date, see `chatsvc::NewEvent`.
+    pub day_shift: i64,
+    pub repeat: Repeat,
+    pub details: String,
+    pub show_as: ShowAs,
+    pub people: Vec<Invitee>,
+}
+
+impl MeetingDraft {
+    /// Rune learns the mailbox zone after the form has been submitted.
+    pub fn with_mailbox_zone(mut self, zone: Option<String>) -> Self {
+        let local = |moment: DateTime<Utc>| {
+            let name = zone.as_deref()?;
+            teams_core::local_time(name, moment)
+                .map(|local| local.naive_local())
+                .or_else(|| {
+                    chatsvc::ical::resolve_tzid(name)
+                        .map(|zone| moment.with_timezone(&zone).naive_local())
+                })
+        };
+        if let (Some(start), Some(end)) = (local(self.start), local(self.end)) {
+            self.day_shift += (start.date() - self.local_start.date()).num_days();
+            self.local_start = start;
+            self.local_end = end;
+        }
+        self.time_zone_name = zone;
+        self
+    }
+}
+
+pub fn attendee_for(invitee: &Invitee, looked_up: Option<String>) -> Result<Attendee, String> {
+    let address = invitee.mail.clone().or(looked_up).ok_or_else(|| {
+        app_base::ui_locale::tr_with(
+            "calls.meeting.err_no_email",
+            &[("name", invitee.name.as_str())],
+        )
+    })?;
+    Ok(Attendee {
+        name: invitee.name.clone(),
+        address,
+    })
+}
 
 const HALF_HOUR_MINUTES: i64 = 30;
 /// Length of a new meeting when nothing else sets it (Teams: 30 minutes).

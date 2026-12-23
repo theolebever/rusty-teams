@@ -1,12 +1,12 @@
 //! Desktop notification filtering shared with the existing client.
 
-use app_backend::backend::Engine;
-use app_backend::notify::{
+use chrono::Utc;
+use state::backend::Engine;
+use state::notify::{
     incoming::{IncomingTracker, LateArrivals},
     rules::{self, Environment},
     settings,
 };
-use chrono::Utc;
 
 pub const ACTIVATION_SCHEME: &str = "rusty-teams-rune";
 pub const ACTIVATION_PREFIX: &str = "rusty-teams-rune://notification/";
@@ -71,10 +71,9 @@ pub fn environment(engine: &Engine, chat_in_foreground: bool, native_in_call: bo
         .and_then(|id| engine.presence(&id));
     let now = Utc::now();
     // As `AppState::notifications_paused`: a manual pause or the weekly schedule.
-    let paused =
-        app_backend::notify::pause::is_paused(app_backend::notify::pause::load(store), now)
-            || state::notify::pause::WeeklyPause::load(store)
-                .active(now.with_timezone(&chrono::Local).naive_local());
+    let paused = state::notify::pause::is_paused(state::notify::pause::load(store), now)
+        || state::notify::pause::WeeklyPause::load(store)
+            .active(now.with_timezone(&chrono::Local).naive_local());
     Environment {
         chat_in_foreground,
         system_quiet: system_quiet(),
@@ -324,9 +323,7 @@ impl Notifications {
         if let Err(error) =
             crate::desktop_toast::post(&incoming.message_id, conversation_id, &title, &body)
         {
-            app_backend::diagnostics::record(format!(
-                "Actionable notification unavailable: {error}"
-            ));
+            app_base::diagnostics::record(format!("Actionable notification unavailable: {error}"));
             let notification = rune_notify::Notification::new(&incoming.message_id, title)
                 .body(body)
                 .info("conversation_id", conversation_id);

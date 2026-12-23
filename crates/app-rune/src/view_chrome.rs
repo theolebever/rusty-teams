@@ -3,8 +3,8 @@
 //! (`crates/app/src/views/title_bar.rs`, `rail.rs`). The chat list and the screens stay in `ui`.
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::tr;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::tr;
 use rune::*;
 
 use crate::icons::sym;
@@ -490,7 +490,7 @@ fn settings_item<A: Actions + 'static>(key: &str, label: &str, section: Section)
 /// "Zoom" with out, the level, in and reset as buttons on one line (GPUI `window_zoom::menu_row`).
 /// Reset is only offered while zoomed.
 fn zoom_row<A: Actions + 'static>(zoom: f32) -> El {
-    let zoomed = app_backend::appearance::zoom_percent(zoom) != 100;
+    let zoomed = app_base::appearance::zoom_percent(zoom) != 100;
     row()
         .key("window-zoom")
         .w_full()
@@ -558,7 +558,7 @@ fn zoom_button<A: Actions + 'static>(
 
 /// The zoom level in brackets, rounded to five percent as GPUI shows it.
 fn zoom_level(zoom: f32) -> String {
-    let percent = app_backend::appearance::zoom_percent(zoom);
+    let percent = app_base::appearance::zoom_percent(zoom);
     format!("({})%", (percent + 2) / 5 * 5)
 }
 

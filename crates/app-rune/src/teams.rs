@@ -40,7 +40,7 @@ pub fn overview<A: crate::types::Actions + 'static>(s: &crate::ui::UiState<A>) -
             .radius(8.0)
             .border(1.0, c("#E0E0E0"))
             .fill(crate::avatar::rgb(
-                app_backend::schemes::active_palette().surface_raised,
+                app_base::schemes::active_palette().surface_raised,
             ))
             .child(
                 row()

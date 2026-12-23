@@ -4,7 +4,7 @@
 //!
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use state::presence_follow::{notify_when_available, turn_off_notifications};
 

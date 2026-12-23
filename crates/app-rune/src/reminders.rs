@@ -57,15 +57,12 @@ fn announce<A: Actions>(s: &UiState<A>, toast: &MeetingToast, chime: bool) {
         crate::view_chatlist::app(s).is_some_and(|app| app.notifications_paused(Utc::now()));
     let silent = settings.do_not_disturb || paused || crate::notifications::system_quiet();
     if chime
-        && app_backend::notify::rules::meeting_start_sound(
-            settings,
-            crate::notifications::own_busy(s),
-        )
+        && state::notify::rules::meeting_start_sound(settings, crate::notifications::own_busy(s))
         && !silent
     {
-        crate::sound::play(app_backend::notify::sounds::CallTone::MeetingReminder.file_name());
+        crate::sound::play(app_base::notify::sounds::CallTone::MeetingReminder.file_name());
     }
-    if app_backend::notify::rules::should_flash(settings, !silent, rune_notify::app_focused()) {
+    if state::notify::rules::should_flash(settings, !silent, rune_notify::app_focused()) {
         crate::taskbar::flash();
     }
     if !silent {

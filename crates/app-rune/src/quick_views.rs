@@ -1,6 +1,6 @@
 //! Quick views share the sidebar's conversations and the account's saved-message list.
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::types::Actions;
@@ -70,7 +70,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, view: QuickView) -> El {
         QuickView::Drafts => "sidebar.quick_view.drafts",
         QuickView::Saved => "sidebar.quick_view.saved",
     };
-    let title = app_backend::ui_locale::tr(key);
+    let title = app_base::ui_locale::tr(key);
     let mut list = col().key("quick-view-items").w_full().gap(4.0);
     let mut count = 0;
     match view {
@@ -174,7 +174,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, view: QuickView) -> El {
     }
     if count == 0 {
         list = list.child(
-            text(app_backend::ui_locale::tr(&format!("{key}_empty")))
+            text(app_base::ui_locale::tr(&format!("{key}_empty")))
                 .wrap()
                 .font(ts(13.0, 400.0))
                 .color(tone(p.text_muted)),
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn remove_from_saved_is_a_danger_action() {
-        use app_backend::schemes::active_palette;
+        use app_base::schemes::active_palette;
         fn saved_view(s: &UiState<Fake>, _: &mut Cx<UiState<Fake>>) -> El {
             view(s, QuickView::Saved)
         }

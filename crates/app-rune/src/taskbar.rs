@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
-use app_backend::notify::badge::badge_for;
+use app_base::notify::badge::badge_for;
 use app_base::notify::platform;
 
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);

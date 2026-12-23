@@ -109,11 +109,11 @@ impl ConsultCall {
 
     pub fn banner_text(&self) -> String {
         match self.transfer {
-            ConsultTransfer::Idle => app_backend::ui_locale::tr_with(
+            ConsultTransfer::Idle => app_base::ui_locale::tr_with(
                 "calls.model.consult_on_hold",
                 &[("name", self.held_name.as_str())],
             ),
-            ConsultTransfer::Pending | ConsultTransfer::Done => app_backend::ui_locale::tr_with(
+            ConsultTransfer::Pending | ConsultTransfer::Done => app_base::ui_locale::tr_with(
                 "calls.model.consult_transferring",
                 &[
                     ("name", self.held_name.as_str()),
@@ -435,7 +435,7 @@ impl CallModel {
     pub fn test() -> Self {
         Self::base(
             CallKind::Test,
-            &app_backend::ui_locale::tr("calls.model.test_call"),
+            &app_base::ui_locale::tr("calls.model.test_call"),
             ECHO_NAME,
             vec![Tile::invited(ECHO_MRI, ECHO_NAME)],
         )
@@ -601,7 +601,7 @@ impl CallModel {
             return;
         }
         let speaker = if entry.display_name.is_empty() {
-            app_backend::ui_locale::tr("calls.model.someone")
+            app_base::ui_locale::tr("calls.model.someone")
         } else {
             entry.display_name
         };
@@ -1135,10 +1135,10 @@ impl CallModel {
             .map(|tile| tile.name.as_str())
             .filter(|name| !name.is_empty())
             .map_or_else(
-                || app_backend::ui_locale::tr("calls.model.someone"),
+                || app_base::ui_locale::tr("calls.model.someone"),
                 str::to_owned,
             );
-        Some(app_backend::ui_locale::tr_with(
+        Some(app_base::ui_locale::tr_with(
             "calls.model.is_sharing",
             &[("name", name.as_str())],
         ))
@@ -1153,7 +1153,7 @@ impl CallModel {
             .map(|tile| tile.name.as_str())
             .filter(|name| !name.is_empty())
             .map_or_else(
-                || app_backend::ui_locale::tr("calls.model.someone"),
+                || app_base::ui_locale::tr("calls.model.someone"),
                 str::to_owned,
             );
         let key = if share.whiteboard {
@@ -1161,7 +1161,7 @@ impl CallModel {
         } else {
             "calls.model.is_sharing_document"
         };
-        Some(app_backend::ui_locale::tr_with(
+        Some(app_base::ui_locale::tr_with(
             key,
             &[("name", name.as_str())],
         ))
@@ -1383,7 +1383,7 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 }
 
 pub fn ended_notice(reason: &EndReason, elapsed: Option<Duration>, peer_name: &str) -> String {
-    use app_backend::ui_locale::{tr, tr_with};
+    use app_base::ui_locale::{tr, tr_with};
     let ended = || match elapsed {
         Some(elapsed) => tr_with(
             "calls.model.call_ended_after",

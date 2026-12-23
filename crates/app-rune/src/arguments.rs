@@ -159,7 +159,7 @@ impl Arguments {
                 "--demo" => parsed.demo = true,
                 "--channels-tab" => extra.push(Command::ChannelsTab),
                 "--reply-last" => extra.push(Command::ReplyLast),
-                app_backend::autostart::AUTOSTART_FLAG => parsed.autostart = true,
+                app_base::autostart::AUTOSTART_FLAG => parsed.autostart = true,
                 "--help" | "-h" => parsed.help = true,
                 "--database" | "--endpoint" | "--open" | "--open-channel" | "--join"
                 | "--query" | "--type" | "--demo-sync" => {

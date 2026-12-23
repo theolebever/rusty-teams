@@ -269,7 +269,7 @@ pub enum Update {
         conversation_id: String,
         message_id: Option<String>,
     },
-    Live(app_backend::backend::LiveState),
+    Live(state::backend::LiveState),
     LiveRetryReady,
     Synced(chrono::DateTime<chrono::Utc>),
     Deleted {
@@ -291,7 +291,7 @@ pub enum Update {
         result: Result<(), String>,
     },
     /// The backend's connection; drives the reconnect page and the banner (`toast.rs`).
-    Connection(app_backend::backend::ConnectionState),
+    Connection(state::backend::ConnectionState),
     /// A notice for the toast, e.g. "Could not rename chat: offline".
     Status(String),
     /// Teams answered a 1:1 chat under another id; the store already moved its rows.
@@ -325,7 +325,7 @@ pub enum Update {
     /// Full chat list, replaces the previous one.
     Chats(Vec<ChatRow>),
     Teams(Vec<TeamRow>),
-    Appearance(app_backend::appearance::AppearanceSettings),
+    Appearance(app_base::appearance::AppearanceSettings),
     Activity(teams_core::ActivitySnapshot),
     Call(calling::CallUpdate),
     /// How the next call starts; sent before its first `Call` update.
@@ -415,7 +415,7 @@ pub enum Update {
 /// What the view asks of the bridge. Calls return at once; results arrive as `Update`s.
 pub trait Actions {
     /// Backend events since the last call, for the hosted `AppState` (`app_host.rs`).
-    fn backend_events(&mut self) -> Vec<app_backend::backend::BackendEvent> {
+    fn backend_events(&mut self) -> Vec<state::backend::BackendEvent> {
         Vec::new()
     }
     /// The store the hosted `AppState` reads; `None` where nothing is hosted (tests).
@@ -451,7 +451,7 @@ pub trait Actions {
         Err("Not available in this mode".into())
     }
     fn pop_out_chat(&self, _id: &str) {}
-    fn create_meeting(&self, _request: u64, _draft: app_backend::schedule::MeetingDraft) {}
+    fn create_meeting(&self, _request: u64, _draft: state::call::schedule::MeetingDraft) {}
     fn load_inline_file(&self, _target: SendTarget, _marker: String, _path: std::path::PathBuf) {}
     fn export_image(
         &self,
@@ -599,7 +599,7 @@ pub trait Actions {
     ) {
     }
     fn mark_unread_from(&self, _conversation_id: &str, _message_id: &str) {}
-    fn set_appearance(&self, _settings: app_backend::appearance::AppearanceSettings) {}
+    fn set_appearance(&self, _settings: app_base::appearance::AppearanceSettings) {}
     /// Saves one settings edit where GPUI keeps it; a failure republishes `Update::Preferences`.
     fn save_setting(&self, _change: crate::settings::Change) {}
     /// Snoozes the Outlook reminder of a meeting until a time, or dismisses it (`None`).

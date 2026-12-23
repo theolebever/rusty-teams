@@ -28,8 +28,6 @@ pub struct AgendaDay {
     pub rows: Vec<AgendaRow>,
 }
 
-pub use app_backend::schedule::fetch_window;
-
 pub fn join_available(
     row_start: DateTime<Utc>,
     row_end: DateTime<Utc>,
@@ -39,7 +37,7 @@ pub fn join_available(
 }
 
 pub fn response_label(response: ResponseType) -> String {
-    app_backend::ui_locale::tr(match response {
+    app_base::ui_locale::tr(match response {
         ResponseType::Organizer => "calendar.peek.organizer",
         ResponseType::Accepted => "calendar.peek.accepted",
         ResponseType::Tentative => "calendar.peek.tentative",
@@ -50,11 +48,11 @@ pub fn response_label(response: ResponseType) -> String {
 
 pub fn day_heading(day: NaiveDate, today: NaiveDate) -> String {
     if day == today {
-        app_backend::ui_locale::tr("regional.today")
+        app_base::ui_locale::tr("regional.today")
     } else if today.succ_opt() == Some(day) {
-        app_backend::ui_locale::tr("regional.tomorrow")
+        app_base::ui_locale::tr("regional.tomorrow")
     } else {
-        app_backend::format::weekday_date_label(day)
+        app_base::format::weekday_date_label(day)
     }
 }
 
@@ -67,12 +65,12 @@ fn detail_label(event: &CalendarEvent) -> String {
 
 fn time_label(event: &CalendarEvent, offset: FixedOffset) -> String {
     if is_effective_all_day(event, offset) {
-        return app_backend::ui_locale::tr("calendar.peek.all_day");
+        return app_base::ui_locale::tr("calendar.peek.all_day");
     }
     format!(
         "{} - {}",
-        app_backend::format::clock_label(&event.start.with_timezone(&offset)),
-        app_backend::format::clock_label(&event.end.with_timezone(&offset))
+        app_base::format::clock_label(&event.start.with_timezone(&offset)),
+        app_base::format::clock_label(&event.end.with_timezone(&offset))
     )
 }
 
@@ -92,7 +90,7 @@ fn agenda_row(event: &CalendarEvent, offset: FixedOffset) -> AgendaRow {
         key: event.object_id.clone(),
         time_label: time_label(event, offset),
         subject: if event.subject.is_empty() {
-            app_backend::ui_locale::tr("calendar.peek.no_title")
+            app_base::ui_locale::tr("calendar.peek.no_title")
         } else {
             event.subject.clone()
         },
@@ -216,6 +214,16 @@ pub fn demo_events(now: DateTime<Utc>) -> Vec<CalendarEvent> {
             ResponseType::Organizer,
         ),
     ]
+}
+
+pub fn fetch_window(now: DateTime<Utc>, offset: FixedOffset) -> (DateTime<Utc>, DateTime<Utc>) {
+    let midnight = now
+        .with_timezone(&offset)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|local| local.and_local_timezone(offset).single())
+        .map_or(now, |local| local.with_timezone(&Utc));
+    (midnight, midnight + Duration::days(AGENDA_DAYS))
 }
 
 #[cfg(test)]

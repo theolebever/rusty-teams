@@ -33,7 +33,7 @@ Dernière intégration amont documentée : [`c375a5e`](https://github.com/daniel
 ### Différences avec le projet original
 
 - Une interface Rune pour les conversations, les canaux, le calendrier et les appels.
-- Un crate `app-backend` commun aux deux interfaces, sans dépendance à GPUI, qui regroupe la connexion, le lancement des appels, les notifications et les préférences partagées.
+- Les crates `app-base` et `app-state`, communs aux deux interfaces, se compilent sans GPUI. Ils regroupent la connexion, le lancement des appels, les notifications et les préférences partagées.
 - Des adaptations de connexion : option `--no-sso` pour choisir un autre compte Windows et User-Agent mobile appliqué à la page Teams avant sa première navigation.
 - Des optimisations du chargement des conversations, des avatars et des réactions. Rune précharge les conversations récentes sans cache et réduit les aperçus d’images hors du thread d’interface.
 - Une distribution Windows Rune avec exécutable portable à chaque build et installateur par utilisateur sur les tags. Le choix manuel du compte est le comportement par défaut.
@@ -134,8 +134,8 @@ Les deux interfaces utilisent le même stockage et les mêmes services Teams. Le
 |---|---|
 | `app-rune` | Interface Rune et binaire `rusty-teams-rune`. |
 | `app` | Interface GPUI et binaire `teams`. |
-| `app-backend` | Runtime, connexion, lancement des appels, notifications et préférences communs. |
-| `app-state`, `app-call-model`, `app-ui-kit`, `app-base` | État, modèles et composants utilisés par GPUI. |
+| `app-base`, `app-call-model`, `app-state` | Socle, modèle d’appel et état communs aux deux interfaces : connexion, appels, notifications, préférences. |
+| `app-ui-kit`, `app-widgets` | Composants utilisés par GPUI. |
 | `core` | Synchronisation, actions Teams et transformation des données. |
 | `store` | Cache SQLite, migrations et recherche locale FTS5. |
 | `graph`, `chatsvc` | Clients Microsoft Graph et services Teams : messages, canaux, présence et événements temps réel. |

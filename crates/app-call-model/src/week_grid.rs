@@ -107,7 +107,7 @@ impl CalendarSpan {
     }
 
     pub fn label(self) -> String {
-        app_backend::ui_locale::tr(self.label_key())
+        app_base::ui_locale::tr(self.label_key())
     }
 
     /// First date of the range that contains `date`.
@@ -140,12 +140,12 @@ impl CalendarSpan {
 
     pub fn title(self, start: NaiveDate, layout: &WeekLayout) -> String {
         match self {
-            CalendarSpan::Month => app_backend::format::month_year_label(month_shown(start)),
+            CalendarSpan::Month => app_base::format::month_year_label(month_shown(start)),
             _ => {
                 let dates = visible_dates(self, start, layout);
                 let first = dates.first().copied().unwrap_or(start);
                 let last = dates.last().copied().unwrap_or(start);
-                app_backend::format::calendar_range_label(first, last)
+                app_base::format::calendar_range_label(first, last)
             }
         }
     }
@@ -488,7 +488,7 @@ pub fn hour_label(hour: u32, twelve_hour: bool) -> String {
     if !twelve_hour {
         return format!("{hour:02}:00");
     }
-    if let Some(label) = app_backend::format::unit_hour_label(hour) {
+    if let Some(label) = app_base::format::unit_hour_label(hour) {
         return label;
     }
     match hour {
@@ -975,11 +975,11 @@ mod tests {
         assert_eq!(hour_label(13, true), "1 PM");
         assert_eq!(hour_label(13, false), "13:00");
         assert_eq!(hour_label(7, false), "07:00");
-        app_backend::format::set_date_locale(Some("ko-KR"));
+        app_base::format::set_date_locale(Some("ko-KR"));
         assert_eq!(hour_label(0, true), "오전 12시");
         assert_eq!(hour_label(13, true), "오후 1시");
         assert_eq!(hour_label(13, false), "13:00");
-        app_backend::format::set_date_locale(None);
+        app_base::format::set_date_locale(None);
     }
 
     #[test]

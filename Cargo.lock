@@ -439,7 +439,6 @@ dependencies = [
  "agents",
  "app-base",
  "app-state",
- "app-ui-kit",
  "chatsvc",
  "chrono",
  "gpui-kit",
@@ -456,38 +455,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "app-backend"
-version = "0.11.0"
-dependencies = [
- "calling",
- "chatsvc",
- "chrono",
- "directories",
- "futures-channel",
- "futures-util",
- "graph",
- "keyring",
- "log",
- "notify",
- "resvg 0.46.0",
- "rust-i18n",
- "rust-i18n-support",
- "serde",
- "serde_json",
- "session",
- "store",
- "sys-locale",
- "teams-core",
- "tempfile",
- "tokio",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "app-base"
 version = "0.11.0"
 dependencies = [
- "app-backend",
  "base64 0.22.1",
  "calling",
  "chatsvc",
@@ -505,6 +475,7 @@ dependencies = [
  "libpulse-binding",
  "libpulse-simple-binding",
  "log",
+ "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -514,12 +485,15 @@ dependencies = [
  "resvg 0.46.0",
  "ring",
  "rodio",
+ "rust-i18n",
+ "rust-i18n-support",
  "serde",
  "serde_json",
  "session",
  "sha2 0.10.9",
  "socket2",
  "store",
+ "sys-locale",
  "teams-core",
  "tempfile",
  "tokio",
@@ -600,8 +574,6 @@ dependencies = [
 name = "app-call-model"
 version = "0.11.0"
 dependencies = [
- "agents",
- "app-backend",
  "app-base",
  "calling",
  "chatsvc",
@@ -739,7 +711,6 @@ name = "app-rune"
 version = "0.11.0"
 dependencies = [
  "agents",
- "app-backend",
  "app-base",
  "app-call-model",
  "app-state",
@@ -819,8 +790,6 @@ dependencies = [
 name = "app-state"
 version = "0.11.0"
 dependencies = [
- "agents",
- "app-backend",
  "app-base",
  "app-call-model",
  "calling",

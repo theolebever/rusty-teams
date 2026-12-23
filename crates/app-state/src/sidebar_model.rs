@@ -470,7 +470,7 @@ pub fn channel_time(channel: &ChannelRecord) -> String {
     channel
         .last_message_at
         .map(|time| {
-            app_backend::format::channel_time_label(
+            app_base::format::channel_time_label(
                 time,
                 chrono::Local::now().date_naive(),
                 app_base::format::Zone::Local,

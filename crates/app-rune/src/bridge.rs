@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use app_backend::backend::{BackendEvent, ConnectionState, Engine};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use scraper::{Html, Node};
+use state::backend::{BackendEvent, ConnectionState, Engine};
 use state::data;
 use store::{ChatRecord, MessageRecord, SidebarTeam, Store};
 use teams_core::CoreEvent;
@@ -17,7 +17,7 @@ use tokio::sync::{mpsc as tokio_mpsc, watch};
 use crate::accounts;
 
 /// Unregisters the presence endpoint when the app quits (`main`'s `on_quit`).
-pub static PRESENCE: std::sync::LazyLock<app_backend::presence_link::Unregister> =
+pub static PRESENCE: std::sync::LazyLock<app_base::presence_link::Unregister> =
     std::sync::LazyLock::new(Default::default);
 use crate::types::{Actions, ChannelRow, ChatRow, MessageRow, SendTarget, TeamRow, Update};
 
@@ -56,7 +56,7 @@ pub(crate) struct Shared {
     /// Chats whose latest page was fetched ahead of opening them, once per session.
     warmed: Mutex<std::collections::HashSet<String>>,
     pub(crate) read_only: bool,
-    calls: Mutex<Option<Arc<app_backend::launcher::CallLauncher>>>,
+    calls: Mutex<Option<Arc<state::call::launcher::CallLauncher>>>,
     /// The org session live-meeting lookups go through, as in GPUI's `live_session`.
     live_session: Mutex<Option<Arc<session::Session>>>,
     call_control: crate::calls_backend::Calls,
@@ -90,7 +90,7 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn publish(&self, update: Update) {
         if let Update::Status(status) = &update {
-            app_backend::diagnostics::record(format!("Rune: {status}"));
+            app_base::diagnostics::record(format!("Rune: {status}"));
         }
         let update = match update {
             Update::Status(status) if self.read_only => {
@@ -113,7 +113,7 @@ impl Shared {
         (self.wake)();
     }
 
-    pub(crate) fn launcher(&self) -> Option<Arc<app_backend::launcher::CallLauncher>> {
+    pub(crate) fn launcher(&self) -> Option<Arc<state::call::launcher::CallLauncher>> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -133,7 +133,7 @@ impl Shared {
     fn load_recording_rights(self: &Arc<Self>, meeting_chat: Option<String>) {
         let Some(engine) = self.engine() else { return };
         let shared = self.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let policy = engine.recording_policy().await.ok();
             let own_tenant = match meeting_chat {
                 Some(_) => engine.own_tenant_id().await.ok(),
@@ -174,13 +174,11 @@ impl Shared {
         let Some(engine) = self.engine() else { return };
         self.publish_messages(&engine, conversation_id);
         let (shared, conversation_id) = (self.clone(), conversation_id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if !shared.read_only
                 && let Err(error) = engine.mark_read(&conversation_id).await
             {
-                app_backend::diagnostics::record(format!(
-                    "Rune: call chat not marked read: {error}"
-                ));
+                app_base::diagnostics::record(format!("Rune: call chat not marked read: {error}"));
             }
             match engine.fetch_newer(&conversation_id).await {
                 Ok(_) if shared.is_open(&conversation_id) => {
@@ -422,7 +420,7 @@ impl Shared {
         let Some(engine) = self.engine().filter(|_| !ids.is_empty()) else {
             return;
         };
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             for id in ids {
                 if engine
                     .store()
@@ -463,7 +461,7 @@ impl Shared {
         }
         let requested = self.avatars_requested.clone();
         if let Some(engine) = self.engine() {
-            app_backend::runtime::handle().spawn(async move {
+            app_base::runtime::handle().spawn(async move {
                 let mut pending = tokio::task::JoinSet::new();
                 for chunk in ids.chunks(20) {
                     let engine = engine.clone();
@@ -471,7 +469,7 @@ impl Shared {
                     let requested = requested.clone();
                     pending.spawn(async move {
                         if let Err(error) = engine.fetch_avatars(&chunk).await {
-                            app_backend::diagnostics::record(format!(
+                            app_base::diagnostics::record(format!(
                                 "Rune: Profile photos unavailable: {error}"
                             ));
                             // Asked again at the next reload.
@@ -485,14 +483,14 @@ impl Shared {
                     if pending.len() == 3
                         && let Some(Err(error)) = pending.join_next().await
                     {
-                        app_backend::diagnostics::record(format!(
+                        app_base::diagnostics::record(format!(
                             "Rune: Profile photo task failed: {error}"
                         ));
                     }
                 }
                 while let Some(result) = pending.join_next().await {
                     if let Err(error) = result {
-                        app_backend::diagnostics::record(format!(
+                        app_base::diagnostics::record(format!(
                             "Rune: Profile photo task failed: {error}"
                         ));
                     }
@@ -520,7 +518,7 @@ impl Bridge {
         let database = database.unwrap_or_else(|| data_path(DATABASE_FILE));
         let folder = accounts::account_folder(&database);
         let store = Arc::new(open_store(&database));
-        use app_backend::ui_locale::{apply_locale, effective_locale, load};
+        use app_base::ui_locale::{apply_locale, effective_locale, load};
         apply_locale(effective_locale(load(&store)));
         let transport = endpoint.map_or_else(
             || transport(&database, no_sso),
@@ -605,7 +603,7 @@ impl Bridge {
             }
         });
         let (activity_sender, activity) = watch::channel(false);
-        let events = app_backend::backend::start(
+        let events = state::backend::start(
             store::account::process().clone(),
             store,
             transport,
@@ -613,7 +611,7 @@ impl Bridge {
             activity,
             PRESENCE.clone(),
         );
-        app_backend::runtime::handle().spawn(forward(shared.clone(), events));
+        app_base::runtime::handle().spawn(forward(shared.clone(), events));
         Bridge {
             shared,
             updates: receiver,
@@ -700,7 +698,7 @@ impl Bridge {
             return;
         };
         let (shared, id) = (self.shared.clone(), id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match call(engine.clone(), id).await {
                 Ok(()) => {
                     shared.publish_chats(&engine);
@@ -753,10 +751,10 @@ impl Actions for Bridge {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = shared.transport.sign_in(session::App::Teams).await {
                 let message = format!("Could not open the sign-in window: {error}");
-                app_backend::diagnostics::record(format!("Rune: {message}"));
+                app_base::diagnostics::record(format!("Rune: {message}"));
                 shared.publish(Update::SignInFailed(message));
             }
         });
@@ -766,7 +764,7 @@ impl Actions for Bridge {
     }
     fn sign_out(&self) -> Result<(), String> {
         if self.shared.read_only {
-            return Err(app_backend::ui_locale::tr("title_bar.read_only"));
+            return Err(app_base::ui_locale::tr("title_bar.read_only"));
         }
         state::sign_out::relaunch(&self.shared.folder, std::env::args_os().skip(1).collect())
             .map_err(|error| error.to_string())
@@ -779,7 +777,7 @@ impl Actions for Bridge {
     fn pop_out_chat(&self, id: &str) {
         self.shared.publish(Update::PopOutChat(id.into()));
     }
-    fn create_meeting(&self, request: u64, mut draft: app_backend::schedule::MeetingDraft) {
+    fn create_meeting(&self, request: u64, mut draft: state::call::schedule::MeetingDraft) {
         let Some(launcher) = self.shared.launcher().filter(|_| !self.shared.read_only) else {
             self.shared.publish(Update::MeetingCreated {
                 request,
@@ -788,7 +786,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if draft.time_zone_name.is_none()
                 && let Some(mail) = shared.store.meta("me_email").ok().flatten()
             {
@@ -800,7 +798,7 @@ impl Actions for Bridge {
     }
     fn load_inline_file(&self, target: SendTarget, marker: String, path: PathBuf) {
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let name = path
                 .file_name()
                 .unwrap_or_default()
@@ -831,7 +829,7 @@ impl Actions for Bridge {
     }
     fn export_image(&self, bytes: Vec<u8>, rotation: u8, destination: Option<PathBuf>) {
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let saving = destination.is_some();
             let result = tokio::task::spawn_blocking(move || {
                 let png = crate::image_viewer::png(&bytes, rotation)?;
@@ -879,7 +877,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, channel) = (self.shared.clone(), channel.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .channel_library_root(&channel)
                 .await
@@ -897,7 +895,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, channel) = (self.shared.clone(), channel.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .library_children(&folder)
                 .await
@@ -931,7 +929,7 @@ impl Actions for Bridge {
             conversation.to_owned(),
             message.to_owned(),
         );
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .translate_messages(
                     &conversation,
@@ -961,7 +959,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, conversation) = (self.shared.clone(), conversation.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .language_stamps(&conversation)
                 .await
@@ -999,7 +997,7 @@ impl Actions for Bridge {
             conversation.to_owned(),
             root.to_owned(),
         );
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine
                 .post_follow_states(&conversation, std::slice::from_ref(&root))
                 .await
@@ -1042,7 +1040,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = match &action.kind {
                 teams_core::CardActionKind::Submit(submit) if scope.task => {
                     engine
@@ -1080,7 +1078,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .card_refresh(
                     &scope.conversation,
@@ -1106,7 +1104,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = app_base::schedule_time::validate(at.with_timezone(&Local), Local::now())
                 .map_err(|error| error.message().to_owned());
             let result = match result {
@@ -1136,7 +1134,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             shared.publish(Update::ScheduledList(
                 engine.scheduled_messages().await.map_err(|e| e.to_string()),
             ));
@@ -1151,7 +1149,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, id) = (self.shared.clone(), id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .channel_description(&id)
                 .await
@@ -1170,7 +1168,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, id) = (self.shared.clone(), id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let allowed = engine.sidebar().ok().is_some_and(|sidebar| {
                 sidebar.teams.iter().any(|team| {
                     team.channels.iter().any(|channel| channel.id == id)
@@ -1247,7 +1245,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = match text {
                 Some(text) if text.trim().is_empty() => Err("Message cannot be empty".into()),
                 Some(html) => engine
@@ -1272,7 +1270,7 @@ impl Actions for Bridge {
     }
     fn check_app_update(&self) {
         let shared = self.shared.clone();
-        let Some(running) = app_backend::version::release_tag() else {
+        let Some(running) = app_base::version::release_tag() else {
             shared.publish(Update::ReleaseCheck(Err("not a release build".into())));
             return;
         };
@@ -1283,7 +1281,7 @@ impl Actions for Bridge {
                 return;
             }
         };
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = app_base::release_feed::fetch_update_from(
                 running,
                 paths.clone(),
@@ -1313,7 +1311,7 @@ impl Actions for Bridge {
             .switcher_query
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = (session_id.clone(), query.clone());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             if *shared
                 .switcher_query
@@ -1377,7 +1375,7 @@ impl Actions for Bridge {
             conversation.to_owned(),
             message.to_owned(),
         );
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             shared.publish(Update::CopyLink(
                 engine
                     .message_link(&conversation, &message)
@@ -1426,7 +1424,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             shared.publish(Update::Saved(
                 engine.list_saved().await.map_err(|error| error.to_string()),
             ));
@@ -1441,7 +1439,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, item) = (self.shared.clone(), item.clone());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine
                 .set_saved(
                     &item.conversation_id,
@@ -1467,7 +1465,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let url = url.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             use teams_core::Remote;
             let result = engine
                 .remote()
@@ -1494,7 +1492,7 @@ impl Actions for Bridge {
         let shared = self.shared.clone();
         let name = entry.peer_name.clone().unwrap_or_else(|| peer.clone());
         let thread = entry.thread_id.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let user = peer.strip_prefix("8:orgid:").unwrap_or(&peer);
             let thread = match thread.filter(|id| !id.is_empty()) {
                 Some(id) => id,
@@ -1523,7 +1521,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             shared.publish(Update::CallHistory(
                 engine
                     .list_call_logs()
@@ -1565,7 +1563,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let (id, title) = (id.to_owned(), title.trim().to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine.rename_chat(&id, &title).await {
                 Ok(()) => {
                     shared.publish_chats(&engine);
@@ -1622,7 +1620,7 @@ impl Actions for Bridge {
         if query.is_empty() {
             return;
         }
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine.search_people(&query).await {
                 Ok(users) => {
                     let rows = users
@@ -1658,7 +1656,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let made = match user_ids.as_slice() {
                 [one] => engine.create_one_on_one(one).await,
                 many => engine.create_group(many, topic.as_deref()).await,
@@ -1723,7 +1721,7 @@ impl Actions for Bridge {
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| "Meeting".into());
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             shared.publish(Update::MeetingReady(
                 launcher.create_meet_now(&subject).await,
             ));
@@ -1742,7 +1740,7 @@ impl Actions for Bridge {
         let shared = self.shared.clone();
         let conversation_id = conversation_id.to_owned();
         let root = root.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine.refresh_thread(&conversation_id, &root).await {
                 shared.publish(Update::Status(format!("Could not load thread: {error}")));
             } else if shared.is_open(&conversation_id) {
@@ -1760,7 +1758,7 @@ impl Actions for Bridge {
         let shared = self.shared.clone();
         let conversation_id = conversation_id.to_owned();
         let message_id = message_id.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine
                 .soft_delete_message(&conversation_id, &message_id)
                 .await
@@ -1786,7 +1784,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let (conversation_id, message_id) = (conversation_id.to_owned(), message_id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine
                 .undo_soft_delete_message(&conversation_id, &message_id)
                 .await
@@ -1834,7 +1832,7 @@ impl Actions for Bridge {
             message_id.to_owned(),
             html.to_owned(),
         );
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result: Result<(), String> = async {
                 let record = engine
                     .store()
@@ -1869,7 +1867,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let (conversation_id, message_id) = (conversation_id.to_owned(), message_id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = if pin {
                 engine.pin_message(&conversation_id, &message_id).await
             } else {
@@ -1917,7 +1915,7 @@ impl Actions for Bridge {
             message_ids.to_vec(),
             comment.to_owned(),
         );
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .forward_messages(&source, &target, &ids, &comment)
                 .await
@@ -1937,7 +1935,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let (conversation_id, message_id) = (conversation_id.to_owned(), message_id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let at = engine
                 .store()
                 .messages_by_id(&conversation_id, std::slice::from_ref(&message_id))
@@ -1964,7 +1962,7 @@ impl Actions for Bridge {
         let conversation_id = conversation_id.to_owned();
         let message_id = message_id.to_owned();
         let reaction = reaction.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = if remove {
                 engine
                     .unset_reaction(&conversation_id, &message_id, &reaction)
@@ -2007,7 +2005,7 @@ impl Actions for Bridge {
         let shared = self.shared.clone();
         let id = id.to_owned();
         let ical_uid = ical_uid.map(str::to_owned);
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match calls
                 .respond_to_event(&id, ical_uid.as_deref(), reply, send_response, "")
                 .await
@@ -2073,8 +2071,8 @@ impl Actions for Bridge {
     fn discard_attachment(&self, uploaded: teams_core::UploadedFile) {
         crate::media::discard_attachment(self.shared.clone(), uploaded);
     }
-    fn set_appearance(&self, settings: app_backend::appearance::AppearanceSettings) {
-        app_backend::appearance::save(&self.shared.store, &settings);
+    fn set_appearance(&self, settings: app_base::appearance::AppearanceSettings) {
+        app_base::appearance::save(&self.shared.store, &settings);
     }
     fn save_setting(&self, change: crate::settings::Change) {
         crate::settings_backend::save(&self.shared, change);
@@ -2087,15 +2085,13 @@ impl Actions for Bridge {
             return;
         };
         let event_id = event_id.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let written = match snooze_until {
                 Some(until) => launcher.snooze_reminder(&event_id, until).await,
                 None => launcher.dismiss_reminder(&event_id).await,
             };
             if let Err(error) = written {
-                app_backend::diagnostics::record(format!(
-                    "Rune: Outlook reminder not saved: {error}"
-                ));
+                app_base::diagnostics::record(format!("Rune: Outlook reminder not saved: {error}"));
             }
         });
     }
@@ -2110,21 +2106,19 @@ impl Actions for Bridge {
             .store()
             .set_meta(agents::SETTINGS_KEY, &settings.to_json())
         {
-            app_backend::diagnostics::record(format!("Rune: agent settings not saved: {error}"));
+            app_base::diagnostics::record(format!("Rune: agent settings not saved: {error}"));
         }
     }
     fn load_reminders(&self, start: DateTime<Utc>, end: DateTime<Utc>) {
         let launcher = self.shared.launcher();
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = match launcher {
                 Some(launcher) => launcher.reminder_view(start, end).await,
                 None => Err("calling is not connected yet".to_owned()),
             };
             if let Err(error) = &result {
-                app_backend::diagnostics::record(format!(
-                    "Rune: Outlook reminders not read: {error}"
-                ));
+                app_base::diagnostics::record(format!("Rune: Outlook reminders not read: {error}"));
             }
             shared.publish(Update::OutlookReminders { start, end, result });
         });
@@ -2140,7 +2134,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, thread_id) = (self.shared.clone(), thread_id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let meeting = calling::meeting::fetch_live_meeting(&session, &thread_id)
                 .await
                 .ok()
@@ -2191,7 +2185,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let conversation_id = conversation_id.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine.load_older(&conversation_id).await {
                 Ok(_) if shared.is_open(&conversation_id) => {
                     *shared
@@ -2219,7 +2213,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine.set_own_availability(forced).await {
                 shared.publish(Update::Status(format!("Could not set status: {error}")));
             }
@@ -2233,7 +2227,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine.set_own_status_note(note).await {
                 shared.publish(Update::Status(format!(
                     "Could not set status message: {error}"
@@ -2251,7 +2245,7 @@ impl Actions for Bridge {
         };
         let (shared, user_id) = (self.shared.clone(), user_id.to_owned());
         shared.publish_avatars(&engine, vec![user_id.clone()]);
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .person_profile(&user_id)
                 .await
@@ -2267,7 +2261,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, user_id) = (self.shared.clone(), user_id.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match one_on_one(&engine, &user_id).await {
                 Ok(id) => shared.publish(Update::OpenChat(id)),
                 Err(error) => {
@@ -2284,7 +2278,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, user_id, name) = (self.shared.clone(), user_id.to_owned(), name.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match one_on_one(&engine, &user_id).await {
                 Ok(thread_id) => shared.call_control.start(calling::CallSpec::People {
                     callees: vec![calling::Callee {
@@ -2328,7 +2322,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match calls
                 .calendar_view(start.with_timezone(&Utc), end.with_timezone(&Utc))
                 .await
@@ -2370,7 +2364,7 @@ impl Actions for Bridge {
         };
         let shared = self.shared.clone();
         let id = id.to_owned();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine.mark_activity_read(&id).await {
                 shared.publish(Update::Status(format!("Activity update failed: {error}")));
             }
@@ -2385,7 +2379,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine.mark_all_activity_read().await {
                 shared.publish(Update::Status(format!("Activity update failed: {error}")));
             }
@@ -2459,10 +2453,10 @@ impl Actions for Bridge {
             let shared = self.shared.clone();
             let conversation_id = conversation_id.to_owned();
             let engine = engine.clone();
-            app_backend::runtime::handle().spawn(async move {
+            app_base::runtime::handle().spawn(async move {
                 refresh_pins(&shared, &engine, &conversation_id).await;
                 if let Err(error) = engine.refresh_receipts(&conversation_id).await {
-                    app_backend::diagnostics::record(format!(
+                    app_base::diagnostics::record(format!(
                         "Rune: read receipts unavailable: {error}"
                     ));
                 }
@@ -2484,7 +2478,7 @@ impl Actions for Bridge {
         let shared = self.shared.clone();
         let conversation_id = conversation_id.to_owned();
         let engine = engine.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             match engine.fetch_newer(&conversation_id).await {
                 Ok(_) => {
                     if shared.is_open(&conversation_id) {
@@ -2540,7 +2534,7 @@ impl Actions for Bridge {
         let Some(engine) = self.shared.engine() else {
             return;
         };
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             if let Err(error) = engine
                 .send_typing(
                     &target.conversation_id,
@@ -2549,7 +2543,7 @@ impl Actions for Bridge {
                 )
                 .await
             {
-                app_backend::diagnostics::record(format!("Could not send typing: {error}"));
+                app_base::diagnostics::record(format!("Could not send typing: {error}"));
             }
         });
     }
@@ -2572,7 +2566,7 @@ impl Actions for Bridge {
             return;
         };
         let (shared, query) = (self.shared.clone(), query.to_owned());
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .search_gifs(&query)
                 .await
@@ -2591,7 +2585,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result: teams_core::Result<Vec<_>> = async {
                 Ok(match &place {
                     Place::Recent => engine
@@ -2638,7 +2632,7 @@ impl Actions for Bridge {
             return;
         };
         let shared = self.shared.clone();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             let result = engine
                 .attach_cloud_file(&target.conversation_id, &file)
                 .await
@@ -2782,9 +2776,7 @@ fn switch_to(folder: &Path) -> Result<(), String> {
     accounts::relaunch(std::env::args_os().skip(1)).map_err(|error| {
         // Keep the previous account as the one the next launch opens.
         if let Err(restore) = before.save(&root) {
-            app_backend::diagnostics::record(format!(
-                "Could not restore the account list: {restore}"
-            ));
+            app_base::diagnostics::record(format!("Could not restore the account list: {restore}"));
         }
         error.to_string()
     })
@@ -2813,7 +2805,7 @@ fn remember_account(shared: &Shared) {
     registry.touch(&shared.folder, Utc::now().timestamp());
     registry.set_identity(&shared.folder, &email, &name);
     if let Err(error) = registry.save(&root) {
-        app_backend::diagnostics::record(format!("Could not save the account list: {error}"));
+        app_base::diagnostics::record(format!("Could not save the account list: {error}"));
     }
 }
 
@@ -2821,9 +2813,9 @@ fn remember_account(shared: &Shared) {
 /// `PresenceStatusChanged` event).
 fn refresh_me(shared: &Arc<Shared>, engine: &Arc<Engine>) {
     let (shared, engine) = (shared.clone(), engine.clone());
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         if let Err(error) = engine.refresh_own_status().await {
-            app_backend::diagnostics::record(format!("Rune: Own status unavailable: {error}"));
+            app_base::diagnostics::record(format!("Rune: Own status unavailable: {error}"));
         }
         if let Some(me) = engine.me() {
             let email = engine
@@ -2912,7 +2904,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
             match &event {
                 BackendEvent::Live(state) => {
                     let state = *state;
-                    let connected = state == app_backend::backend::LiveState::Live;
+                    let connected = state == state::backend::LiveState::Live;
                     if connected
                         && !live
                         && had_live
@@ -2922,7 +2914,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                         refresh_sidebar(&engine, true, &mut directory);
                         tokio::spawn(async move {
                             if let Err(error) = engine.resubscribe_presence().await {
-                                app_backend::diagnostics::record(format!(
+                                app_base::diagnostics::record(format!(
                                     "Presence renewal failed: {error}"
                                 ));
                             }
@@ -2991,7 +2983,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                     if let Some(activity) = teams_core::stored_activity_feed(engine.store()) {
                         shared.publish(Update::Activity(activity));
                     }
-                    shared.publish(Update::Appearance(app_backend::appearance::load(
+                    shared.publish(Update::Appearance(app_base::appearance::load(
                         engine.store(),
                     )));
                     let settings = engine
@@ -3130,10 +3122,10 @@ fn request_presence(engine: &Arc<Engine>, ids: Vec<String>) {
     }
     let watch = data::watch_presence(engine, ids.clone());
     let refresh = data::refresh_presence(engine, ids);
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         for result in [refresh.await, watch.await] {
             if let Ok(Err(error)) = result {
-                app_backend::diagnostics::record(format!("Rune: presence unavailable: {error}"));
+                app_base::diagnostics::record(format!("Rune: presence unavailable: {error}"));
             }
         }
     });
@@ -3207,7 +3199,7 @@ pub fn chat_rows(mut chats: Vec<ChatRecord>, now: DateTime<Local>) -> Vec<ChatRo
             unread: chat.unread,
             when: shown_at(chat)
                 .map(|at| {
-                    app_backend::format::list_time_label(
+                    app_base::format::list_time_label(
                         at,
                         now.date_naive(),
                         app_base::format::Zone::Local,
@@ -3431,7 +3423,7 @@ fn open_store(path: &Path) -> Store {
         "Rusty Teams could not open its cache database:\n{}\n\n{error}\n\nClose any other copy of Rusty Teams and start it again.",
         path.display()
     );
-    app_backend::diagnostics::record(&message);
+    app_base::diagnostics::record(&message);
     eprintln!("{message}");
     #[cfg(windows)]
     {
@@ -3463,9 +3455,9 @@ fn transport(database: &Path, no_sso: bool) -> Arc<dyn session::Transport> {
         user_data_folder,
         os_sso: !no_sso,
         window_title: WINDOW_TITLE.into(),
-        log: |message| app_backend::diagnostics::record(message),
+        log: |message| app_base::diagnostics::record(message),
         apps: &session::App::ALL,
-        runtime: app_backend::runtime::handle(),
+        runtime: app_base::runtime::handle(),
     })
 }
 

@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::tr;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::tr;
 use rune::*;
 use state::app_state::AppState;
 use state::channel_filter::{ChannelFilter, channel_filter_placeholder, channel_unread_pill};

@@ -43,7 +43,7 @@ pub async fn fetch_google_events(
         let calendars = if calendars.is_empty() {
             vec![(
                 "primary".to_owned(),
-                crate::ui_locale::tr("settings.calendar.primary"),
+                app_base::ui_locale::tr("settings.calendar.primary"),
             )]
         } else {
             calendars
@@ -116,7 +116,7 @@ pub async fn insert_google_event(
         .google_accounts
         .iter()
         .position(|account| account.id == account_id)
-        .ok_or_else(|| crate::ui_locale::tr("state.calendar.google_account_missing"))?;
+        .ok_or_else(|| app_base::ui_locale::tr("state.calendar.google_account_missing"))?;
     ensure_access_token(accounts, index, &oauth).await?;
     let access = accounts.google_accounts[index].tokens.access_token.clone();
     GoogleCalendar::new(access)
@@ -143,7 +143,7 @@ pub async fn respond_google_event(
         .google_accounts
         .iter()
         .position(|account| account.id == account_id)
-        .ok_or_else(|| crate::ui_locale::tr("state.calendar.google_account_missing"))?;
+        .ok_or_else(|| app_base::ui_locale::tr("state.calendar.google_account_missing"))?;
     ensure_access_token(accounts, index, &oauth).await?;
     let access = accounts.google_accounts[index].tokens.access_token.clone();
     GoogleCalendar::new(access)
@@ -173,7 +173,7 @@ pub async fn delete_google_event(
         .google_accounts
         .iter()
         .position(|account| account.id == account_id)
-        .ok_or_else(|| crate::ui_locale::tr("state.calendar.google_account_missing"))?;
+        .ok_or_else(|| app_base::ui_locale::tr("state.calendar.google_account_missing"))?;
     ensure_access_token(accounts, index, &oauth).await?;
     let access = accounts.google_accounts[index].tokens.access_token.clone();
     GoogleCalendar::new(access)
@@ -240,17 +240,17 @@ pub fn needs_sign_in(message: &str) -> bool {
 /// The error text in the UI language. Other messages are returned as they are.
 pub fn localize_error(message: &str) -> String {
     if message == MISSING_CLIENT_ID {
-        return crate::ui_locale::tr("settings.calendar.not_in_build");
+        return app_base::ui_locale::tr("settings.calendar.not_in_build");
     }
     let Some(detail) = message.strip_prefix(REFRESH_FAILED_PREFIX) else {
         return message.to_owned();
     };
     let detail = if detail == CREDENTIALS_MISSING {
-        crate::ui_locale::tr("state.calendar.google_credentials_missing")
+        app_base::ui_locale::tr("state.calendar.google_credentials_missing")
     } else {
         detail.to_owned()
     };
-    crate::ui_locale::tr_with(
+    app_base::ui_locale::tr_with(
         "state.calendar.google_refresh_failed",
         &[("error", &detail)],
     )

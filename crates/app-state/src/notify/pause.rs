@@ -5,7 +5,20 @@ use crate::Host;
 use crate::app_state::AppState;
 use crate::own_status::until_label;
 
-pub use app_backend::notify::pause::{META_KEY, is_paused, load};
+pub const META_KEY: &str = "notify_paused_until";
+
+pub fn load(store: &Store) -> Option<DateTime<Utc>> {
+    store
+        .meta(META_KEY)
+        .ok()
+        .flatten()
+        .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+        .map(|until| until.with_timezone(&Utc))
+}
+
+pub fn is_paused(until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    until.is_some_and(|until| now < until)
+}
 
 const SCHEDULE_KEY: &str = "notify_weekly_pause";
 

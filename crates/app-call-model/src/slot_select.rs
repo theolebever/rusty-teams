@@ -3,7 +3,7 @@
 //! The grid snaps to its time scale (15, 30 or 60 minutes); a selection stays in one
 //! day because the meeting form has a single date. See ADR 0023.
 
-use app_backend::format::clock_label;
+use app_base::format::clock_label;
 use chrono::{Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone};
 
 use crate::week_grid::{MINUTES_PER_DAY, local_midnight};
@@ -180,11 +180,11 @@ mod tests {
             }
         );
         assert_eq!(form.label(), "10:00 - 11:30");
-        app_backend::format::set_date_locale(Some("en-US"));
+        app_base::format::set_date_locale(Some("en-US"));
         assert_eq!(form.label(), "10:00 AM - 11:30 AM");
-        app_backend::format::set_date_locale(Some("ko-KR"));
+        app_base::format::set_date_locale(Some("ko-KR"));
         assert_eq!(form.label(), "오전 10:00 - 오전 11:30");
-        app_backend::format::set_date_locale(None);
+        app_base::format::set_date_locale(None);
     }
 
     #[test]

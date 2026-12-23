@@ -23,7 +23,10 @@ socket2 = "0.6"
 libc = "0.2"
 
 [dependencies]
-app-backend.workspace = true
+notify = "8"
+rust-i18n = "4.2"
+rust-i18n-support = { version = "4.2", features = ["codegen"] }
+sys-locale = "0.3"
 calling.workspace = true
 chatsvc.workspace = true
 chrono.workspace = true

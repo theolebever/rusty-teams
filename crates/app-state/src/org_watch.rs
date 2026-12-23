@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::orgs::Org;
+use app_base::orgs::Org;
 use chatsvc::{ChatListing, Conversations, EventKind, Realtime, RealtimeConfig, RealtimeEvent};
 use serde_json::Value;
 use session::Session;

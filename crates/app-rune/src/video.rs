@@ -28,7 +28,7 @@ pub fn load(shared: Arc<crate::bridge::Shared>, url: String) {
         });
         return;
     }
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         let result = async {
             use std::io::Write;
             let mut file = tempfile::Builder::new()

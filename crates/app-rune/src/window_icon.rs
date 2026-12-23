@@ -27,7 +27,7 @@ pub fn install(window: &rune::WindowHandle) {
         let icon = match load_icon() {
             Ok(icon) => icon,
             Err(error) => {
-                app_backend::diagnostics::record(format!("Window icon unavailable: {error}"));
+                app_base::diagnostics::record(format!("Window icon unavailable: {error}"));
                 return;
             }
         };
@@ -47,7 +47,7 @@ pub fn install(window: &rune::WindowHandle) {
             }
         });
         if let Err(error) = result {
-            app_backend::diagnostics::record(format!("Window icon unavailable: {error}"));
+            app_base::diagnostics::record(format!("Window icon unavailable: {error}"));
         }
     }
     #[cfg(not(windows))]

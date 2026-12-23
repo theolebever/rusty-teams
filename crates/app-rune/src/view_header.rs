@@ -3,7 +3,7 @@
 //! `crates/app-ui-kit/src/channel_tabs.rs`, `crates/app/src/views/pin_banner.rs`).
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::avatar::rgb;
@@ -120,7 +120,7 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         .child(title_block)
         .child(
             tab(
-                &app_backend::ui_locale::tr(if channel.is_some() {
+                &app_base::ui_locale::tr(if channel.is_some() {
                     "conversation.tab.posts"
                 } else {
                     "conversation.tab.chat"
@@ -132,7 +132,7 @@ pub(crate) fn header<A: Actions + 'static>(s: &UiState<A>, id: &str, compact: bo
         )
         .child(
             tab(
-                &app_backend::ui_locale::tr("conversation.tab.shared"),
+                &app_base::ui_locale::tr("conversation.tab.shared"),
                 s.shared_open,
             )
             .key("tab-shared")
@@ -531,7 +531,7 @@ fn pinned_bar(pinned: &PinnedRow) -> El {
         .hover(rgb(palette.surface_raised))
         .child(sym("keep", 14.0).color(rgb(palette.accent_text)))
         .child(
-            text(app_backend::ui_locale::tr("conversation.details.pinned"))
+            text(app_base::ui_locale::tr("conversation.details.pinned"))
                 .font(ts(12.0, 400.0))
                 .color(c(MUTED)),
         );
@@ -790,7 +790,7 @@ mod tests {
         let mut rt = runtime("c0");
         rt.update(|s, _| {
             s.apply(crate::types::Update::Connection(
-                app_backend::backend::ConnectionState::Connecting,
+                state::backend::ConnectionState::Connecting,
             ))
         });
         rt.frame(0.1);
@@ -801,7 +801,7 @@ mod tests {
         assert!(rt.find("reconnecting").is_some());
         rt.update(|s, _| {
             s.apply(crate::types::Update::Connection(
-                app_backend::backend::ConnectionState::Online,
+                state::backend::ConnectionState::Online,
             ))
         });
         rt.frame(0.3);

@@ -54,7 +54,7 @@ pub fn load_image(shared: Arc<Shared>, image: ImageRef) {
     let Some(engine) = shared.engine() else {
         return;
     };
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         let key = image.key().to_owned();
         match engine.fetch_image(&image).await {
             Ok(_) => {
@@ -95,7 +95,7 @@ pub fn download_file(shared: Arc<Shared>, url: String, destination: PathBuf) {
         shared.publish(Update::Status("Not connected yet".into()));
         return;
     };
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         let result: Result<(), String> = async {
             use std::io::Write;
             let directory = destination
@@ -137,7 +137,7 @@ pub fn upload_file(shared: Arc<Shared>, target: SendTarget, path: PathBuf) {
         });
         return;
     };
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         let result: Result<UploadedFile, String> = async {
             let file_name = path
                 .file_name()
@@ -182,7 +182,7 @@ pub fn discard_attachment(shared: Arc<Shared>, uploaded: UploadedFile) {
     let Some(engine) = shared.engine() else {
         return;
     };
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         if let Err(error) = engine.discard_attachment(&uploaded).await {
             shared.publish(Update::Status(format!(
                 "Could not remove uploaded attachment: {error}"
@@ -285,7 +285,7 @@ impl Default for MediaState {
         Self {
             video: Default::default(),
             voice: Default::default(),
-            logo: cache.load(app_backend::appearance::AppIcon::RustyTeams.png()),
+            logo: cache.load(app_base::appearance::AppIcon::RustyTeams.png()),
             cache,
             images: HashMap::new(),
             originals: HashMap::new(),
@@ -742,13 +742,10 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, content: &Content, message_id:
         let name = file.name.clone();
         let download_url = url.clone();
         let can_open = is_web_url(&url);
-        let palette = app_backend::schemes::active_palette();
+        let palette = app_base::schemes::active_palette();
         let (badge, tint, kind_label) = file_badge(file.kind);
         let details = match file.size {
-            Some(size) => format!(
-                "{kind_label} · {}",
-                app_backend::format::file_size_label(size)
-            ),
+            Some(size) => format!("{kind_label} · {}", app_base::format::file_size_label(size)),
             None => kind_label.to_owned(),
         };
         let mut line = row()

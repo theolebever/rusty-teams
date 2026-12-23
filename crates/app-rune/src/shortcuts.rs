@@ -9,7 +9,7 @@ use crate::screens::{Screen, navigate};
 use crate::types::Actions;
 use crate::ui::{UiState, open_chat};
 use crate::view_chatlist::Pill;
-use app_backend::ui_locale::tr;
+use app_base::ui_locale::tr;
 use state::shortcut_table::{Command, Group, SHORTCUTS, Shortcut, display_keys, label_text};
 use state::sidebar_model::{Step, step_id, step_unread_id, visible_chat_ids};
 use teams_core::ForcedKind;
@@ -333,7 +333,7 @@ fn run<A: Actions + 'static>(s: &mut UiState<A>, action: Action, tx: &mut Tx) ->
 }
 
 pub(crate) fn zoom<A: Actions>(s: &mut UiState<A>, direction: i32) {
-    use app_backend::appearance;
+    use app_base::appearance;
     s.appearance.zoom = match direction {
         1 => appearance::zoom_in(s.appearance.zoom),
         -1 => appearance::zoom_out(s.appearance.zoom),
@@ -845,8 +845,8 @@ mod tests {
 
     #[test]
     fn shortcuts_dialog_searches_and_uses_localized_groups() {
-        let _guard = app_backend::ui_locale::locale_test_lock();
-        app_backend::ui_locale::apply_locale("fr");
+        let _guard = app_base::ui_locale::locale_test_lock();
+        app_base::ui_locale::apply_locale("fr");
         let mut rt = rt();
         press(&mut rt, Key::Command('.'), ctrl());
         let has_text = |rt: &Runtime<UiState<Fake>>, text: &str| {
@@ -860,7 +860,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(has_text(&rt, &label_text("Find in chat")));
         assert!(!has_text(&rt, &label_text("Raise or lower hand")));
-        app_backend::ui_locale::apply_locale("en");
+        app_base::ui_locale::apply_locale("en");
     }
 
     #[test]

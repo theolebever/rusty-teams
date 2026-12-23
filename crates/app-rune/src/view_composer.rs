@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant};
 
 use crate::ui::text;
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::tr;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::tr;
 use rune::*;
 use state::delivery_options::{
     DeliveryContext, DeliveryOption, UrgentAvailability, allowed_importance, delivery_button_title,
@@ -922,7 +922,7 @@ pub(crate) fn composer<A: Actions + 'static>(s: &UiState<A>, stacked: bool) -> E
                     let tag = format!("<span style=\"{property}:{color}\">");
                     tools = tools.child(controls::button::<A>(
                         &format!("format-{label}-{name}"),
-                        &app_backend::ui_locale::tr_with(key, &[("color", &color_name)]),
+                        &app_base::ui_locale::tr_with(key, &[("color", &color_name)]),
                         Variant::Menu,
                         Size::Sm,
                         move |s: &mut UiState<A>, tx| {

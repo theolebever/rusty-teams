@@ -2,7 +2,7 @@
 
 use crate::types::Actions;
 use crate::ui::{UiState, text, ts};
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 use teams_core::{ForcedAvailability, ForcedKind};
 

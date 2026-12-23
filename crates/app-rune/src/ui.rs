@@ -58,7 +58,7 @@ pub struct UiState<A: Actions> {
     pub(crate) translation: crate::translation::State,
     pub(crate) library: crate::library::State,
     pub(crate) meeting: crate::meeting_form::State,
-    pub appearance: app_backend::appearance::AppearanceSettings,
+    pub appearance: app_base::appearance::AppearanceSettings,
     pub status: String,
     /// Own presence, status menu and status dialog (`status_menu.rs`).
     pub own: crate::status_menu::State,
@@ -118,7 +118,7 @@ pub struct UiState<A: Actions> {
     /// The looping ringback or reconnecting tone of the current call (`notifications::ring`).
     /// Chat list section settings (`teams_core::stored_section_settings`), for the badge.
     pub(crate) section_settings: teams_core::ChatSectionSettings,
-    pub(crate) call_tone: Option<(app_backend::notify::sounds::CallTone, crate::sound::Handle)>,
+    pub(crate) call_tone: Option<(app_base::notify::sounds::CallTone, crate::sound::Handle)>,
     /// Switcher, find bar, shortcuts dialog and jump bar (`shortcuts.rs`).
     pub nav: crate::shortcuts::NavState,
     pub global_search: crate::search::SearchState,
@@ -671,7 +671,7 @@ impl<A: Actions> UiState<A> {
                 self.chatlist.manage.new_chat.error = Some(error);
             }
             Update::Connection(state) => {
-                self.online_once |= state == app_backend::backend::ConnectionState::Online;
+                self.online_once |= state == state::backend::ConnectionState::Online;
                 self.toast.connection(state);
             }
             Update::Status(s) => {
@@ -1379,13 +1379,13 @@ fn conversation<A: Actions + 'static>(s: &UiState<A>, compact: bool, arriving: b
             .gap(12.0)
             .child(crate::icons::sym("notifications", 40.0).color(c(MUTED)))
             .child(
-                text(app_backend::ui_locale::tr("rune.activity_select"))
+                text(app_base::ui_locale::tr("rune.activity_select"))
                     .wrap()
                     .font(ts(18.0, 600.0))
                     .color(c(INK)),
             )
             .child(
-                text(app_backend::ui_locale::tr("rune.activity_context"))
+                text(app_base::ui_locale::tr("rune.activity_context"))
                     .wrap()
                     .font(ts(14.0, 400.0))
                     .color(c(MUTED)),
@@ -1646,15 +1646,12 @@ mod tests {
         let mut rt = rt();
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Online),
+            Update::Connection(state::backend::ConnectionState::Online),
         );
         apply(&mut rt, Update::LiveRetryReady);
         let synced = chrono::Utc::now();
         apply(&mut rt, Update::Synced(synced));
-        apply(
-            &mut rt,
-            Update::Live(app_backend::backend::LiveState::Failed),
-        );
+        apply(&mut rt, Update::Live(state::backend::LiveState::Failed));
         rt.update(|s, _| {
             s.toast
                 .tick(std::time::Instant::now() + std::time::Duration::from_secs(5));
@@ -1667,7 +1664,7 @@ mod tests {
         assert_eq!(calls(&rt), ["retry live"]);
         apply(&mut rt, Update::Status("Could not load a photo".into()));
         assert!(rt.find("live-retry").is_some());
-        apply(&mut rt, Update::Live(app_backend::backend::LiveState::Live));
+        apply(&mut rt, Update::Live(state::backend::LiveState::Live));
         rt.update(|s, _| {
             s.toast
                 .tick(std::time::Instant::now() + std::time::Duration::from_secs(10));

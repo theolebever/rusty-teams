@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::accounts::Account;
@@ -426,7 +426,7 @@ mod tests {
         let mut rt = rt(vec![account("C:/a", "ada@x.com")]);
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Online),
+            Update::Connection(state::backend::ConnectionState::Online),
         );
         apply(&mut rt, Update::SessionExpired);
         assert_eq!(flags(&rt), None, "the banner waits for a click");
@@ -438,7 +438,7 @@ mod tests {
         let mut rt = rt(vec![account("C:/a", "ada@x.com")]);
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Online),
+            Update::Connection(state::backend::ConnectionState::Online),
         );
         apply(&mut rt, Update::SessionExpired);
         assert_eq!(flags(&rt), None, "the banner waits for a click");
@@ -455,17 +455,17 @@ mod tests {
         let mut rt = rt(vec![account("C:/a", "ada@x.com")]);
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Online),
+            Update::Connection(state::backend::ConnectionState::Online),
         );
         apply(&mut rt, Update::SessionExpired);
         assert!(rt.find("session-expired-banner").is_some());
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Connecting),
+            Update::Connection(state::backend::ConnectionState::Connecting),
         );
         apply(
             &mut rt,
-            Update::Connection(app_backend::backend::ConnectionState::Online),
+            Update::Connection(state::backend::ConnectionState::Online),
         );
         assert!(rt.find("session-expired-banner").is_none());
     }

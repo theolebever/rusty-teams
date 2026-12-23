@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::account_context::TeamsContext;
+use app_base::account_context::TeamsContext;
 use calling::EngineEvent;
 use chatsvc::{
     Calendar, CalendarEvent, EventKind, MessageEvent, Realtime, RealtimeConfig, RealtimeEvent,
@@ -18,10 +18,9 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::browser_sign_in::BrowserSignInState;
-use crate::launcher::CallLauncher;
-use crate::presence_link::{self, LinkSignal};
+use crate::call::{CallLauncher, fetch_window};
 use crate::renewal_wait::RenewalWait;
-use crate::schedule::fetch_window;
+use app_base::presence_link::{self, LinkSignal};
 
 pub type Engine = SyncEngine<Graph>;
 
@@ -151,7 +150,7 @@ pub enum BackendEvent {
         full: bool,
     },
     LiveRetry(Arc<Notify>),
-    Orgs(Vec<crate::orgs::Org>),
+    Orgs(Vec<app_base::orgs::Org>),
     /// Opens the account's guest orgs on the home org's session.
     Opener(OrgOpener),
     /// Microsoft refused the open guest org's tokens while the home org still signs in.
@@ -284,14 +283,14 @@ fn core_error_state(error: &teams_core::Error, renewal: &RenewalWait) -> Connect
 async fn refuse_consumer_token(refusal: &RefusalOnce, events: &EventSender) {
     let account = &refusal.account;
     if refusal.handled.get().is_none() {
-        match consumer_refusal(crate::account_context::os_sso_refused(account)) {
+        match consumer_refusal(app_base::account_context::os_sso_refused(account)) {
             ConsumerRefusal::FollowPersonal => {
                 if follow_personal_account(refusal, events).await {
                     let _ = refusal.handled.set(());
                 }
             }
             ConsumerRefusal::RetryWithoutOsSso
-                if crate::account_context::mark_os_sso_refused(account) =>
+                if app_base::account_context::mark_os_sso_refused(account) =>
             {
                 let _ = refusal.handled.set(());
                 let _ = events.send(BackendEvent::RetryWithoutOsSso);
@@ -587,7 +586,7 @@ pub struct OrgOpener {
 }
 
 impl OrgOpener {
-    pub fn open(&self, org: &crate::orgs::Org, store: Arc<Store>) -> OpenOrg {
+    pub fn open(&self, org: &app_base::orgs::Org, store: Arc<Store>) -> OpenOrg {
         self.watches.opened(&org.id);
         let (events, receiver) = mpsc::unbounded_channel();
         let owner = (!org.member).then_some(&self.home_engine);
@@ -912,7 +911,7 @@ async fn org_list(home: Session, watches: OrgWatches, events: EventSender) {
                     let own_ids = crate::org_watch::own_ids(&home, &tenants).await;
                     let mut orgs = Vec::with_capacity(tenants.len());
                     for tenant in tenants {
-                        let org = crate::orgs::Org {
+                        let org = app_base::orgs::Org {
                             id: tenant.id,
                             name: tenant.name,
                             guest: !tenant.home,

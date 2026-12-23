@@ -2,9 +2,9 @@
 //!
 //! One place for a button's role, accessible name, focus, palette and geometry, so the screens
 //! stop carrying a dozen local copies of the same row. Every colour comes from the active
-//! `app_backend::schemes` palette; views never hardcode a hex value here.
+//! `app_base::schemes` palette; views never hardcode a hex value here.
 
-use app_backend::schemes::active_palette;
+use app_base::schemes::active_palette;
 use rune::*;
 
 use crate::icons::sym;

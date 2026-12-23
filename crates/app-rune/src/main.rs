@@ -111,7 +111,7 @@ fn init() -> UiState<Bridge> {
     );
     let mut state = UiState::new(bridge);
     if let Some(store) = state.actions.store() {
-        state.settings.locale = app_backend::ui_locale::load(&store);
+        state.settings.locale = app_base::ui_locale::load(&store);
     }
     app_host::attach(
         &mut state,
@@ -129,10 +129,10 @@ fn init() -> UiState<Bridge> {
         state.apply(update);
     }
     if let Some(key) = SIGN_OUT_NOTICE.get() {
-        state.toast.show(app_backend::ui_locale::tr(key));
+        state.toast.show(app_base::ui_locale::tr(key));
     }
     state.apply(Update::Connection(
-        app_backend::backend::ConnectionState::Connecting,
+        state::backend::ConnectionState::Connecting,
     ));
     state
 }
@@ -141,7 +141,7 @@ fn setup(_: &mut UiState<Bridge>, wake: Waker) {
     let _ = WAKER.set(wake.clone());
     // Updates may have been queued before the waker existed.
     wake();
-    app_backend::runtime::handle().spawn(async {
+    app_base::runtime::handle().spawn(async {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             interval.tick().await;
@@ -164,17 +164,16 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_millis(100));
     }
     let now = std::time::Instant::now();
-    let input = app_backend::user_activity::latest_input(
+    let input = app_base::user_activity::latest_input(
         rune::last_input(),
-        app_backend::user_activity::system_idle(),
+        app_base::user_activity::system_idle(),
         now,
     );
-    s.actions
-        .set_activity(app_backend::user_activity::is_active(
-            input,
-            now,
-            app_backend::user_activity::IDLE_AFTER,
-        ));
+    s.actions.set_activity(app_base::user_activity::is_active(
+        input,
+        now,
+        app_base::user_activity::IDLE_AFTER,
+    ));
     let focused = rune_notify::app_focused();
     let chat = focused.then(|| s.foreground_chat()).flatten();
     s.actions.set_foreground(
@@ -250,7 +249,7 @@ fn poll(s: &mut UiState<Bridge>, _now: f64, tx: &mut Tx) -> bool {
 fn main() {
     session::ensure_crypto_provider();
     if let Some(tag) = option_env!("TEAMS_RELEASE_TAG") {
-        app_backend::version::set_release_tag(tag);
+        app_base::version::set_release_tag(tag);
     }
     // A build that carries the release key refuses any update without a matching signature.
     if let Some(key) = option_env!("TEAMS_RELEASE_PUBLIC_KEY").filter(|key| !key.is_empty())
@@ -319,10 +318,8 @@ fn main() {
             eprintln!("Could not create {}: {error}", directory.display());
             std::process::exit(1);
         }
-        app_backend::crash_log::install(directory.join(app_backend::crash_log::CRASH_LOG_FILE));
-        app_backend::diagnostics::install(
-            directory.join(app_backend::diagnostics::DIAGNOSTICS_FILE),
-        );
+        app_base::crash_log::install(directory.join(app_base::crash_log::CRASH_LOG_FILE));
+        app_base::diagnostics::install(directory.join(app_base::diagnostics::DIAGNOSTICS_FILE));
         // After a sign-out, before the store opens: the account's files and its WebView2 go.
         if let Some(key) = state::sign_out::finish_pending(&directory, |retry| {
             Ok(state::sign_out::webview_profiles(&directory, retry))
@@ -333,11 +330,11 @@ fn main() {
             &rune_notify::Identity::new("rusty-teams-rune", TITLE)
                 .activation(notifications::ACTIVATION_SCHEME),
         ) {
-            app_backend::diagnostics::record(format!("Notifications unavailable: {error}"));
+            app_base::diagnostics::record(format!("Notifications unavailable: {error}"));
         }
         accounts.touch(&directory, chrono::Utc::now().timestamp());
         if let Err(error) = accounts.save(&root) {
-            app_backend::diagnostics::record(format!("Could not save the account list: {error}"));
+            app_base::diagnostics::record(format!("Could not save the account list: {error}"));
         }
     }
     ARGUMENTS
@@ -378,7 +375,7 @@ fn main() {
     }
     let mut state = init();
     let prefs = &state.settings.prefs;
-    let hidden = app_backend::autostart::StartupSettings {
+    let hidden = app_base::autostart::StartupSettings {
         auto_start: prefs.auto_start,
         open_in_background: prefs.open_in_background,
     }
@@ -473,7 +470,7 @@ impl Actions for DemoActions {
 }
 
 fn demo_init() -> UiState<DemoActions> {
-    use app_backend::ui_locale::{LocalePreference, apply_locale, effective_locale};
+    use app_base::ui_locale::{LocalePreference, apply_locale, effective_locale};
     apply_locale(effective_locale(LocalePreference::Auto));
     let store = std::sync::Arc::new(store::Store::open_in_memory().expect("demo store"));
     state::demo::seed(&store);
@@ -497,10 +494,8 @@ fn demo_init() -> UiState<DemoActions> {
     let initial = state::demo::first_selection().conversation_id().to_owned();
     s.screens.activity_seen_ms = state::activity::service::seen_locally_ms(&app.state.store);
     s.app = Some(app);
-    s.apply(Update::Connection(
-        app_backend::backend::ConnectionState::Online,
-    ));
-    s.status = app_backend::ui_locale::tr("rune.demo_online");
+    s.apply(Update::Connection(state::backend::ConnectionState::Online));
+    s.status = app_base::ui_locale::tr("rune.demo_online");
     s.toast.quiet(&s.status);
     s.apply(Update::Calendar {
         week: s.screens.week,
@@ -547,7 +542,7 @@ fn demo_messages(s: &mut UiState<DemoActions>) {
 
 #[test]
 fn shared_demo_switches_between_seeded_chats() {
-    let _locale = app_backend::ui_locale::locale_test_lock();
+    let _locale = app_base::ui_locale::locale_test_lock();
     let mut s = demo_init();
     assert!(!s.messages.is_empty());
     let other = "demo-chat-atlas".to_owned();

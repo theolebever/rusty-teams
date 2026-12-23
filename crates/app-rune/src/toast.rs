@@ -4,11 +4,11 @@
 
 use std::time::{Duration, Instant};
 
-use app_backend::backend::{ConnectionState, LiveState};
-use app_backend::schemes::active_palette;
-use app_backend::ui_locale::tr;
+use app_base::schemes::active_palette;
+use app_base::ui_locale::tr;
 use chrono::{DateTime, Local, Utc};
 use rune::*;
+use state::backend::{ConnectionState, LiveState};
 use state::browser_sign_in::BrowserSignInState;
 use state::connection_banner::{BannerKind, BannerTiming, banner_kind, banner_text};
 
@@ -137,7 +137,7 @@ pub fn reconnect<A: Actions + 'static>(s: &UiState<A>) -> El {
         .children(s.toast.last_sync.map(|at| {
             text(tr("auth.banner.last_synced").replace(
                 "%{time}",
-                &app_backend::format::clock_label(&at.with_timezone(&Local)),
+                &app_base::format::clock_label(&at.with_timezone(&Local)),
             ))
             .font(ts(12.0, 400.0))
             .color(rgb(palette.text_faint))

@@ -137,7 +137,7 @@ mod tests {
         visit(&crates, &mut offenders);
         assert!(
             offenders.is_empty(),
-            "use app_base::open_link::open_url instead of cx.open_url: {offenders:#?}"
+            "use crate::open_link::open_url instead of cx.open_url: {offenders:#?}"
         );
     }
 

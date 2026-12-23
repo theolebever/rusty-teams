@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake};
 use std::time::Duration;
 
-use app_backend::backend::BackendEvent;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use state::app_state::{AppEvent, AppState, Mode};
+use state::backend::BackendEvent;
 use state::host::{Host, Job, LocalTask, StateHandle, TaskHost};
 use store::Store;
 
@@ -153,7 +153,7 @@ pub fn frame<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, tx: &mut r
         let kind = event.kind();
         let started = std::time::Instant::now();
         app.apply(event);
-        app_backend::diagnostics::record_if_slow(&kind, started.elapsed());
+        app_base::diagnostics::record_if_slow(&kind, started.elapsed());
     }
     let changed = app.pump();
     // ponytail: few events are read yet; each migrated screen takes its own.
@@ -171,7 +171,7 @@ pub fn frame<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, tx: &mut r
         match effect {
             Effect::OpenUrl(url) => {
                 if let Err(error) = tx.open_url(&url) {
-                    app_backend::diagnostics::record(format!("Rune: link not opened: {error}"));
+                    app_base::diagnostics::record(format!("Rune: link not opened: {error}"));
                 }
             }
             Effect::Copy(text) => tx.copy(text),
@@ -243,7 +243,7 @@ impl TaskHost for RuneTasks {
 
     fn timer(&self, duration: Duration) -> LocalTask {
         let (done, wait) = tokio::sync::oneshot::channel::<()>();
-        app_backend::runtime::handle().spawn(async move {
+        app_base::runtime::handle().spawn(async move {
             tokio::time::sleep(duration).await;
             let _ = done.send(());
         });
@@ -254,7 +254,7 @@ impl TaskHost for RuneTasks {
 
     fn background(&self, work: Box<dyn FnOnce() + Send>) -> LocalTask {
         let (done, wait) = tokio::sync::oneshot::channel::<()>();
-        app_backend::runtime::handle().spawn_blocking(move || {
+        app_base::runtime::handle().spawn_blocking(move || {
             work();
             let _ = done.send(());
         });

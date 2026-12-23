@@ -1,7 +1,7 @@
 //! Calendar and activity screens backed by the same account data as the main application.
 
 use crate::ui::text;
-use app_backend::ui_locale::tr;
+use app_base::ui_locale::tr;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 use rune::*;
 use state::activity::{Filter as ActivityFilter, Kind, server::kind_of};
@@ -389,7 +389,7 @@ fn header_action<A: Actions + 'static>(
     primary: bool,
     action: impl Fn(&mut UiState<A>, &mut Tx) + 'static,
 ) -> El {
-    let palette = app_backend::schemes::active_palette();
+    let palette = app_base::schemes::active_palette();
     let rgb = crate::avatar::rgb;
     let (fill, hover, ink) = if primary {
         (
@@ -451,8 +451,8 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
     let view = s.screens.calendar_view;
     let (previous_tip, next_tip) = view.step_tips();
     let (previous_tip, next_tip) = (
-        app_backend::ui_locale::tr(previous_tip),
-        app_backend::ui_locale::tr(next_tip),
+        app_base::ui_locale::tr(previous_tip),
+        app_base::ui_locale::tr(next_tip),
     );
     let mut header = row()
         .w_full()
@@ -489,7 +489,7 @@ fn calendar<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
             "calendar-date-picker",
             &format!(
                 "{} ▾",
-                app_backend::format::month_year_label(s.screens.calendar_date)
+                app_base::format::month_year_label(s.screens.calendar_date)
             ),
             Variant::Menu,
             Size::Md,
@@ -607,7 +607,7 @@ const RESPONSES: [(&str, chatsvc::Reply, chatsvc::ResponseType); 3] = [
 /// The right-click menu of an event, as GPUI's `event_menu`: Join, Copy join info, Chat with
 /// participants, then the responses and the &tr("rsvp.send_response") switch.
 fn event_context_menu<A: Actions + 'static>(s: &UiState<A>, event: &CalendarRow) -> El {
-    let palette = app_backend::schemes::active_palette();
+    let palette = app_base::schemes::active_palette();
     let rgb = crate::avatar::rgb;
     use crate::controls::menu_item as item;
     let mut menu = col()
@@ -827,7 +827,7 @@ fn matches_filter(
 fn activity<A: Actions + 'static>(s: &UiState<A>) -> El {
     use crate::avatar::rgb;
     use crate::icons::sym;
-    let palette = app_backend::schemes::active_palette();
+    let palette = app_base::schemes::active_palette();
     let mut header = row().w_full().h(56.0).px(20.0).gap(8.0).center_y().child(
         text(tr("rail.activity"))
             .font(style(18.0, 600.0))
@@ -1146,19 +1146,19 @@ fn activity_headline(item: &ActivityItem) -> (String, &'static str) {
     };
     match kind_of(item) {
         Kind::Mention => (
-            app_backend::ui_locale::tr_with("activity.mentioned_you", &[("names", actor)]),
+            app_base::ui_locale::tr_with("activity.mentioned_you", &[("names", actor)]),
             "alternate_email",
         ),
         Kind::Reply => (
-            app_backend::ui_locale::tr_with("activity.replied", &[("names", actor)]),
+            app_base::ui_locale::tr_with("activity.replied", &[("names", actor)]),
             "reply",
         ),
         Kind::Reaction => (
-            app_backend::ui_locale::tr_with("activity.reacted", &[("names", actor)]),
+            app_base::ui_locale::tr_with("activity.reacted", &[("names", actor)]),
             "thumb_up",
         ),
         Kind::MissedCall => (
-            app_backend::ui_locale::tr_with("activity.missed_call_from", &[("actor", actor)]),
+            app_base::ui_locale::tr_with("activity.missed_call_from", &[("actor", actor)]),
             "call",
         ),
         Kind::Call => (actor.to_owned(), "call"),
@@ -1223,7 +1223,7 @@ pub fn overlays<A: Actions + 'static>(s: &UiState<A>) -> Vec<El> {
         );
     }
     if s.screens.span_menu && s.screens.screen == Screen::Calendar {
-        let palette = app_backend::schemes::active_palette();
+        let palette = app_base::schemes::active_palette();
         let mut menu = col()
             .key("calendar-span-menu")
             .w(180.0)

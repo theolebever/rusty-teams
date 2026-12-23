@@ -198,7 +198,7 @@ impl CallRecorder {
             CallUpdate::Captions(CaptionState::Failed(message)) => {
                 self.settle(
                     "captions",
-                    Outcome::Failed(app_backend::ui_locale::localize_notice(message)),
+                    Outcome::Failed(app_base::ui_locale::localize_notice(message)),
                 );
             }
             CallUpdate::Captions(CaptionState::On) => self.confirm("captions"),
@@ -222,7 +222,7 @@ impl CallRecorder {
             }
             CallUpdate::Notice(text) => self
                 .notices
-                .push((at_ms, app_backend::ui_locale::localize_notice(text))),
+                .push((at_ms, app_base::ui_locale::localize_notice(text))),
             CallUpdate::Health(health) => {
                 self.series.observe_health(health, at_ms);
                 if self.paths.last().map(|(_, path)| *path) != Some(health.path) {

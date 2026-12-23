@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use app_backend::appearance::AppIcon;
+use app_base::appearance::AppIcon;
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 use crate::types::Actions;
@@ -73,9 +73,7 @@ fn create(shown: Shown, handler: &Handler) -> Option<Tray> {
         .tooltip(TITLE)
         .menu(menu(shown));
     Tray::new(spec, move |event| handler(event))
-        .map_err(|error| {
-            app_backend::diagnostics::record(format!("System tray unavailable: {error}"))
-        })
+        .map_err(|error| app_base::diagnostics::record(format!("System tray unavailable: {error}")))
         .ok()
 }
 

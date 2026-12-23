@@ -171,7 +171,7 @@ fn launch(shared: Arc<Shared>, mut run: Run, resume: bool) {
     }
     *running = Some(stop);
     drop(running);
-    app_backend::runtime::handle().spawn(async move {
+    app_base::runtime::handle().spawn(async move {
         let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
         let progress = shared.clone();
         let drain = tokio::spawn(async move {

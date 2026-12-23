@@ -146,7 +146,7 @@ fn clock(seconds: u64) -> String {
 }
 
 pub fn view<A: Actions + 'static>(s: &UiState<A>, clip: &Clip, key: &str) -> El {
-    let palette = app_backend::schemes::active_palette();
+    let palette = app_base::schemes::active_palette();
     let state = &s.media.voice;
     let playback = state.playback.as_ref().filter(|p| p.url == clip.url);
     let playing = playback.is_some_and(|p| !p.player.is_paused() && !p.player.empty());

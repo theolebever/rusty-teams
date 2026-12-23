@@ -230,7 +230,7 @@ fn demo_consult_target() -> TransferCandidate {
     }
 }
 
-pub use app_backend::backend::CallPresenceHandle;
+pub use crate::backend::CallPresenceHandle;
 
 pub fn merge_endpoint_presence(
     a: chatsvc::EndpointPresence,
