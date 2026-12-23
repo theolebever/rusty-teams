@@ -68,6 +68,7 @@ pub mod regional_format;
 pub use app_backend::renewal_wait;
 pub mod restorable_deletes;
 pub mod rows;
+pub mod quick_view_rows;
 pub mod scheduled;
 pub mod scheduled_rows;
 pub mod section_actions;
