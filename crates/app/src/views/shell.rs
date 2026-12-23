@@ -13,7 +13,7 @@ use super::actions::{NewChat, OpenSwitcher, ReplyToHovered, ToggleCallMute};
 use super::activity_panel::{ActivityPanel, ActivityPanelEvent};
 use super::calendar_event_dialog::{EventPeek, EventPeekEvent};
 use super::calendar_view::CalendarView;
-use super::call_pop_out::zoom_listener;
+use super::call_pop_out::on_share_view_keys;
 use super::calls_page::CallsPage;
 use super::chat_pop_out;
 use super::cold_start_email::ColdStartEmailPrompt;
@@ -34,8 +34,8 @@ use super::shortcuts::{
     NextConversation, OpenActivity, OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab,
     OpenChatFilter, OpenChatsTab, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
     PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall, StartVideoCall,
-    ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn,
-    ZoomShareOut, ZoomShareReset,
+    ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset,
+    push_to_talk_modifier_held,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
@@ -48,7 +48,7 @@ use super::window_zoom::{WindowZoom, change_zoom};
 use crate::activity_center::ActivityCenter;
 use crate::agents::{AgentRunsEvent, StartDialog, StartDialogEvent, StartRequest};
 use crate::app_state::{AppEvent, AppState, QuickView, Selection, selection_for_or_store};
-use crate::call::{CallWindows, ZoomStep};
+use crate::call::CallWindows;
 use crate::chat_filter::ChatFilterPill;
 use crate::notice::NoticeAction;
 use crate::notify::NotificationCenter;
@@ -1354,7 +1354,7 @@ impl AppShell {
         }
     }
 
-    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.lightbox {
             Some(lightbox) => {
                 let handle = lightbox.focus_handle(cx);
@@ -1619,6 +1619,7 @@ impl Render for AppShell {
         );
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let downloads = downloads_button(&self.state, window, cx);
+        let settings_more = settings_more_button(&self.state, window, cx);
         let state = self.state.read(cx);
         let banner = state
             .connection_banner_text()
@@ -1629,22 +1630,11 @@ impl Render for AppShell {
                     rail_space(window_width),
                     cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |state, _| {
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            if state.banner_action_signs_in()
+                                && let Some(browser) = &state.browser
                             {
-                                let signing_in = matches!(
-                                    state.connection,
-                                    crate::backend::ConnectionState::LoginRequired
-                                        | crate::backend::ConnectionState::UnsupportedAccount
-                                ) || matches!(
-                                    state.browser_sign_in,
-                                    crate::browser_sign_in::BrowserSignInState::AwaitingSignIn
-                                );
-                                if signing_in {
-                                    if let Some(browser) = &state.browser {
-                                        browser.open_login_window(true);
-                                    }
-                                    return;
-                                }
+                                browser.open_login_window(true);
+                                return;
                             }
                             state.retry_live();
                         })
@@ -1667,8 +1657,8 @@ impl Render for AppShell {
                     &self.update,
                     cx.listener(|this, _, _, cx| this.restart_into_update(cx)),
                 ),
-                Some(downloads),
-                Some(settings_more_button(&self.state)),
+                downloads,
+                Some(settings_more),
                 own_status_button(&self.state, state),
             ]
             .into_iter()
@@ -1694,6 +1684,7 @@ impl Render for AppShell {
                 }
             },
         ));
+        let shell = on_share_view_keys(shell, &self.state);
         self.team_keys(shell, cx)
             .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| {
                 this.toggle_switcher("", window, cx);
@@ -1717,7 +1708,7 @@ impl Render for AppShell {
                 }
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                if !event.modifiers.control {
+                if !push_to_talk_modifier_held(&event.modifiers) {
                     this.state
                         .update(cx, |state, cx| state.release_push_to_talk(cx));
                 }
@@ -1861,12 +1852,6 @@ impl Render for AppShell {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 change_zoom(&this.state, WindowZoom::Reset, cx)
             }))
-            .on_action(zoom_listener::<ZoomShareIn>(&self.state, ZoomStep::In))
-            .on_action(zoom_listener::<ZoomShareOut>(&self.state, ZoomStep::Out))
-            .on_action(zoom_listener::<ZoomShareReset>(
-                &self.state,
-                ZoomStep::Reset,
-            ))
             .on_action(cx.listener(|this, _: &JumpToLastReadOrNewest, _, cx| {
                 if this.lightbox.is_some() {
                     cx.propagate();

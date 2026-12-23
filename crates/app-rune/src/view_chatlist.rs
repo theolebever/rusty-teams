@@ -1304,7 +1304,11 @@ fn drop_chat<A: Actions>(s: &mut UiState<A>, id: &str, path: &str) {
         };
         let target_id = target_id.to_owned();
         update(s, |state, cx| {
-            state.drop_chat_on(id, &target_id, &folder_id, cx)
+            // ponytail: Rune draws no drop line, so the drag direction picks the side.
+            let edge = state
+                .directory
+                .edge_from_drag_direction(&folder_id, id, &target_id);
+            state.drop_chat_on(id, &target_id, edge, &folder_id, cx)
         });
     }
 }

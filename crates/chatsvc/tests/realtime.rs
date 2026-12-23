@@ -123,12 +123,12 @@ async fn forwards_decoded_events_and_drops_foreign_or_garbage_payloads() {
         .unwrap()
         .iter()
         .map(|(method, _)| method.clone())
-        .filter(|method| method != "Runtime.evaluate")
+        // The page connection sets the UA beside this one, in no fixed order.
+        .filter(|method| method != "Runtime.evaluate" && method != "Network.setUserAgentOverride")
         .collect();
     assert_eq!(
-        &methods[..5],
+        &methods[..4],
         [
-            "Network.setUserAgentOverride",
             "Runtime.enable",
             "Page.enable",
             "Runtime.addBinding",

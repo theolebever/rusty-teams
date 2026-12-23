@@ -71,6 +71,7 @@ pub mod ui_locale {
 }
 pub mod updater;
 pub mod user_activity;
+pub mod window_focus;
 pub use app_backend::{
     account_context, appearance, autostart, crash_log, diagnostics, format, orgs, presence_link,
     runtime, support, version,

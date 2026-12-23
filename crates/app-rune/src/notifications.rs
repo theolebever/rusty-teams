@@ -3,7 +3,7 @@
 use app_backend::backend::Engine;
 use app_backend::notify::{
     incoming::{IncomingTracker, LateArrivals},
-    rules::{self, Environment, Preview},
+    rules::{self, Environment},
     settings,
 };
 use chrono::Utc;
@@ -314,10 +314,11 @@ impl Notifications {
         let body = if !rules::shows_preview(settings) {
             String::new()
         } else {
-            match &incoming.preview {
-                Preview::Text(text) => text.replace('\n', " "),
-                Preview::Image => "Sent a picture".to_owned(),
-            }
+            incoming
+                .preview
+                .text()
+                .unwrap_or("Sent a picture")
+                .replace('\n', " ")
         };
         let title = format!("{} · {}", incoming.sender_name, incoming.chat_title);
         if let Err(error) =

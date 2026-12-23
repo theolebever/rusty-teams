@@ -1200,6 +1200,7 @@ fn seed_agent_access(store: &Store) {
         }],
         agent: Some("claude".to_owned()),
         session_id: Some("demo-session-1".to_owned()),
+        writer: None,
         created_at: Utc::now() - Duration::minutes(1),
         state: "pending".to_owned(),
         resolved_at: None,
@@ -1215,6 +1216,7 @@ fn seed_agent_access(store: &Store) {
         images: Vec::new(),
         agent: Some("claude".to_owned()),
         session_id: None,
+        writer: None,
         created_at: Utc::now() - Duration::minutes(2),
         state: "pending".to_owned(),
         resolved_at: None,
@@ -1226,9 +1228,30 @@ fn seed_agent_access(store: &Store) {
         emoji: "\u{1F44D}".to_owned(),
         agent: Some("claude".to_owned()),
         session_id: None,
+        writer: None,
         created_at: Utc::now() - Duration::minutes(1),
         state: "pending".to_owned(),
         resolved_at: None,
+        action: "react".to_owned(),
+        text: None,
+        mentions: Vec::new(),
+    });
+    let _ = store.insert_agent_reaction(&store::AgentReactionRecord {
+        id: "demo-edit".to_owned(),
+        conversation_id: PRIORITY_CHAT.to_owned(),
+        message_id: "p1".to_owned(),
+        emoji: String::new(),
+        agent: Some("claude".to_owned()),
+        session_id: None,
+        writer: None,
+        created_at: Utc::now() - Duration::minutes(1),
+        state: "pending".to_owned(),
+        resolved_at: None,
+        action: "edit".to_owned(),
+        text: Some(
+            "Have you seen the error on staging yet? It started after the 10:30 deploy.".to_owned(),
+        ),
+        mentions: Vec::new(),
     });
 }
 
@@ -1241,6 +1264,16 @@ pub const CUSTOM_REACTIONS: [&str; 3] = [
     "team-party;demo-party",
     "team-wave;demo-wave",
 ];
+
+/// An org emoji typed inline in a message, as Teams sends it.
+fn inline_custom_emoji(key: &str) -> String {
+    let emoji = chatsvc::custom_emoji(key).expect("demo custom emoji");
+    format!(
+        "<span contenteditable=\"false\"><img alt=\"{}\" itemid=\"{key}\" itemtype=\"http://schema.skype.com/CustomEmoji\" src=\"{}\" style=\"width:20px;height:20px;\"></span>",
+        emoji.name,
+        emoji.image_url()
+    )
+}
 
 pub fn seed_directory(state: &mut AppState) {
     state.own_status = crate::own_status::demo_status();
@@ -1292,6 +1325,9 @@ pub fn seed_directory(state: &mut AppState) {
         },
     ];
     state.bot_apps.insert(BOT_CHAT.to_owned(), vec![bot_app()]);
+    state
+        .directory
+        .mark_image_failed("https://images.example.invalid/missing.png");
     let directory = &mut state.directory;
     directory.pinned_channels = ids(&["demo-channel-1-1", "demo-channel-3-2"]);
     directory
@@ -1342,6 +1378,8 @@ pub fn seed_directory(state: &mut AppState) {
         if std::fs::write(&path, png).is_ok() {
             state.directory.set_image(STAGING_IMAGE_KEY, &path);
             state.directory.set_image(LINK_IMAGE_KEY, &path);
+            state.directory.set_image(CARD_PERSON_URL, &path);
+            state.directory.set_image(CARD_PAGE_URL, &path);
             let picture = teams_core::FileCard {
                 name: String::new(),
                 kind: teams_core::FileKind::Image,
@@ -1732,6 +1770,36 @@ fn bot_messages() -> Vec<MessageRecord> {
         "application/vnd.microsoft.teams.card.o365connector",
     );
     messages.push(webhook);
+    let mut extension = bot_card_message(
+        "extension",
+        at(0, 16, 5),
+        &serde_json::json!({
+            "type": "AdaptiveCard",
+            "body": [
+                {"type": "TextBlock", "weight": "bolder", "text": "Release checklist shared from Wiki"},
+                {"type": "TextBlock", "wrap": true, "text": "This card was posted through a message extension."}
+            ]
+        }),
+    );
+    extension.sender_id = Some(PRIYA_ID.to_owned());
+    extension.sender_name = Some("Priya Nair".to_owned());
+    extension.sender_application_id = None;
+    let mut attachments: serde_json::Value =
+        serde_json::from_str(&extension.attachments_json).unwrap();
+    attachments[0]["teams_app_id"] = serde_json::json!("demo-app-wiki");
+    extension.attachments_json = attachments.to_string();
+    messages.push(extension);
+    messages.push(bot_card_message(
+        "unavailable-image",
+        at(0, 16, 6),
+        &serde_json::json!({
+            "type": "AdaptiveCard",
+            "body": [
+                {"type": "TextBlock", "weight": "bolder", "text": "Release preview"},
+                {"type": "Image", "url": "https://images.example.invalid/missing.png", "width": "300px", "height": "60px", "altText": "Unavailable release preview"}
+            ]
+        }),
+    ));
     messages
 }
 
@@ -2339,7 +2407,8 @@ fn release_messages() -> Vec<MessageRecord> {
             (PRIYA_ID, priya_name),
             at(0, 13, 45),
             &format!(
-                "<p>Ship it!</p><img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"Party\" itemtype=\"http://schema.skype.com/Giphy\">",
+                "<p>Ship it! {}</p><img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"Party\" itemtype=\"http://schema.skype.com/Giphy\">",
+                inline_custom_emoji(CUSTOM_REACTIONS[1]),
                 demo_gifs::RECEIVED_GIF_KEY,
                 demo_gifs::RECEIVED_GIF_SIZE.0,
                 demo_gifs::RECEIVED_GIF_SIZE.1

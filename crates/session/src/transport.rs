@@ -7,6 +7,9 @@ use crate::app::{App, find_app_tab, has_login_tab};
 use crate::error::{Error, Result};
 use crate::events::{TabControl, TabEvents, open};
 use crate::http::list_targets;
+use crate::personal_account::{
+    PERSONAL_SIGN_IN_EXPRESSION, parse_personal_sign_in, ready_personal_account,
+};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type OpenedTab = (TabControl, Option<TabEvents>);
@@ -56,6 +59,16 @@ pub trait Transport: Send + Sync {
             Err(Error::Cdp(
                 "sign-in is not available with this browser connection".into(),
             ))
+        })
+    }
+
+    /// The account name the signed-in Personal page names, when that same account is ready.
+    /// Defaults to opening the Personal tab and evaluating the shared page probe.
+    fn personal_account(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let (control, _) = self.open(App::Personal, false).await.ok()??;
+            let value = control.evaluate(PERSONAL_SIGN_IN_EXPRESSION).await.ok()?;
+            ready_personal_account(&parse_personal_sign_in(&value))
         })
     }
 }

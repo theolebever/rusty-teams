@@ -59,6 +59,8 @@ pub struct HostConfig {
     pub log: fn(&str),
     /// Work or personal surface(s) this host opens and parks (ADR 0031).
     pub apps: &'static [App],
+    /// Runs the tasks that pass page commands to the webview thread.
+    pub runtime: tokio::runtime::Handle,
 }
 
 struct View {
@@ -80,6 +82,9 @@ pub(crate) struct Shared {
     login_prompt: RefCell<LoginPrompt>,
     /// `wake_views` is building views; a Retry drained meanwhile must wait for its outcome.
     waking: Cell<bool>,
+    /// An automatic `ShowLogin` already opened the window for this sign-in. Cleared on
+    /// `LoginSettled`, so a closed window stays closed until the banner asks again.
+    login_prompted: Cell<bool>,
     sleep: RefCell<Sleep<TabCommand>>,
     sleep_blocker: Cell<Option<&'static str>>,
     calls: RefCell<CallTally>,
@@ -101,6 +106,7 @@ pub fn start(config: HostConfig) -> Arc<WebViewTransport> {
     let (window_sender, window_receiver) = mpsc::channel::<isize>();
     let failure_state = state_sender.clone();
     let os_sso = config.os_sso;
+    let runtime = config.runtime.clone();
     let spawned = std::thread::Builder::new()
         .name("webview2".into())
         .spawn(move || run(config, requests, state_sender, window_sender));
@@ -116,7 +122,13 @@ pub fn start(config: HostConfig) -> Arc<WebViewTransport> {
             }
         }
     });
-    Arc::new(WebViewTransport::new(requests_sender, waker, state, os_sso))
+    Arc::new(WebViewTransport::new(
+        requests_sender,
+        waker,
+        state,
+        os_sso,
+        runtime,
+    ))
 }
 
 fn run(
@@ -154,6 +166,7 @@ fn run(
         restarting: Cell::new(false),
         login_prompt: RefCell::new(LoginPrompt::default()),
         waking: Cell::new(false),
+        login_prompted: Cell::new(false),
         sleep: RefCell::new(Sleep::default()),
         sleep_blocker: Cell::new(None),
         calls: RefCell::new(CallTally::default()),
@@ -386,6 +399,9 @@ fn is_running_app(app: App, url: &str) -> bool {
 }
 
 fn park(shared: &Shared, app: App) {
+    if window_visible(shared.windows[&app]) {
+        return;
+    }
     let url = current_url(shared, app);
     if let Some(webview) = webview_of(shared, app)
         && is_running_app(app, &url)
@@ -482,6 +498,23 @@ fn forward_events(webview: &ICoreWebView2, app: App) -> windows::core::Result<()
     Ok(())
 }
 
+/// A visible sign-in window of `app` got through: allow the next prompt, and retry the other app
+/// with the account cookies acquired by this login.
+fn login_completed(shared: &Shared, app: App) {
+    shared.login_prompt.borrow_mut().completed();
+    for other in App::ALL {
+        if other != app
+            && is_login_url(&current_url(shared, other))
+            && let Some(webview) = webview_of(shared, other)
+        {
+            unsafe {
+                let _ = KillTimer(Some(shared.windows[&other]), LOGIN_TIMER);
+                let _ = webview.Navigate(&HSTRING::from(other.start_url(false)));
+            }
+        }
+    }
+}
+
 fn source_of(webview: &ICoreWebView2) -> String {
     let mut source = PWSTR::null();
     match unsafe { webview.Source(&mut source) } {
@@ -500,22 +533,12 @@ fn on_source_changed(shared: &Shared, app: App, url: String) {
     unsafe {
         if login {
             SetTimer(Some(window), LOGIN_TIMER, LOGIN_SHOW_DELAY_MS, None);
-        } else if on_app {
+        } else if on_app && !shared.login_prompted.get() {
             let _ = KillTimer(Some(window), LOGIN_TIMER);
             let was_visible = IsWindowVisible(window).as_bool();
             let _ = ShowWindow(window, SW_HIDE);
             if was_visible {
-                shared.login_prompt.borrow_mut().completed();
-                // Retry the other app with the account cookies acquired by this login.
-                for other in App::ALL {
-                    if other != app
-                        && is_login_url(&current_url(shared, other))
-                        && let Some(webview) = webview_of(shared, other)
-                    {
-                        let _ = KillTimer(Some(shared.windows[&other]), LOGIN_TIMER);
-                        let _ = webview.Navigate(&HSTRING::from(other.start_url(false)));
-                    }
-                }
+                login_completed(shared, app);
             }
         }
     }
@@ -554,6 +577,11 @@ fn drain(shared: &Rc<Shared>) {
                 {
                     restart(shared);
                 }
+            }
+            UiRequest::ShowLogin { force } => show_login(shared, force),
+            UiRequest::LoginSettled => {
+                shared.login_prompted.set(false);
+                settle_login_windows(shared);
             }
             UiRequest::OpenDialog { id, spec, events } => {
                 wake_views(shared, None);
@@ -699,6 +727,40 @@ fn sign_in(shared: &Shared, app: App, reply: oneshot::Sender<session::Result<()>
     }
 }
 
+/// Shows the sign-in window when Teams asks to sign in again on the app URL, so the login-URL
+/// timer never fires. Sleeping views wake on the app page; a parked `robots.txt` view returns
+/// to Teams. An already loaded Teams page is left alone: the in-page sign-in hint lives there.
+fn show_login(shared: &Rc<Shared>, force: bool) {
+    let Some(&app) = shared.config.apps.first() else {
+        return;
+    };
+    if shared.sleep.borrow().asleep() || webview_of(shared, app).is_none() {
+        wake_views(shared, Some(app));
+    } else {
+        let url = current_url(shared, app);
+        if app.is_park_url(&url)
+            && let Some(webview) = webview_of(shared, app)
+        {
+            unsafe {
+                let _ = webview.Navigate(&HSTRING::from(app.start_url_like(&url)));
+            }
+        }
+    }
+    let Some(&window) = shared.windows.get(&app) else {
+        return;
+    };
+    let visible = unsafe { IsWindowVisible(window) }.as_bool();
+    if !force && shared.login_prompted.get() && !visible {
+        return;
+    }
+    if !force && visible {
+        shared.login_prompted.set(true);
+        return;
+    }
+    show(shared, app);
+    shared.login_prompted.set(true);
+}
+
 fn prompt_login(shared: &Shared, app: App) {
     let any_visible = shared
         .windows
@@ -710,6 +772,36 @@ fn prompt_login(shared: &Shared, app: App) {
         .claim(Instant::now(), any_visible);
     if claimed {
         show(shared, app);
+    }
+}
+
+fn window_visible(window: HWND) -> bool {
+    unsafe { IsWindowVisible(window) }.as_bool()
+}
+
+/// After the session is online again: drop a pending login-URL show, hide app windows, and
+/// re-arm park so a tab that stayed on Teams while the user signed in can go idle.
+fn settle_login_windows(shared: &Shared) {
+    for (&app, &window) in &shared.windows {
+        unsafe {
+            let _ = KillTimer(Some(window), LOGIN_TIMER);
+        }
+        let url = current_url(shared, app);
+        if !is_login_url(&url) {
+            let was_visible = window_visible(window);
+            unsafe {
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+            // `on_source_changed` leaves a prompted window open, so its login completes here.
+            if was_visible {
+                login_completed(shared, app);
+            }
+        }
+        if is_running_app(app, &url) {
+            unsafe {
+                SetTimer(Some(window), PARK_TIMER, PARK_DELAY_MS, None);
+            }
+        }
     }
 }
 
@@ -800,7 +892,11 @@ fn maybe_sleep(shared: &Rc<Shared>) {
             .iter()
             .zip(&urls)
             .all(|(app, url)| app.is_park_url(url)),
-        login_pending: urls.iter().any(|url| is_login_url(url)),
+        login_pending: shared
+            .windows
+            .values()
+            .any(|&window| window_visible(window))
+            || urls.iter().any(|url| is_login_url(url)),
         held: apps.iter().any(|&app| shared.park_gate.borrow().held(app)),
         in_flight: apps
             .iter()
@@ -938,12 +1034,21 @@ extern "system" fn window_procedure(
                 let _ = KillTimer(Some(window), PARK_TIMER);
             }
             if let Some(app) = app_of(&shared, window) {
-                let decision = shared.park_gate.borrow_mut().decide(app);
-                match decision {
-                    ParkDecision::Park => park(&shared, app),
-                    ParkDecision::Wait => unsafe {
+                // A visible window is the re-sign-in page on the Teams URL. Parking would
+                // replace it with robots.txt; wait until the session is back or the user
+                // closes the window.
+                if window_visible(window) {
+                    unsafe {
                         SetTimer(Some(window), PARK_TIMER, PARK_DELAY_MS, None);
-                    },
+                    }
+                } else {
+                    let decision = shared.park_gate.borrow_mut().decide(app);
+                    match decision {
+                        ParkDecision::Park => park(&shared, app),
+                        ParkDecision::Wait => unsafe {
+                            SetTimer(Some(window), PARK_TIMER, PARK_DELAY_MS, None);
+                        },
+                    }
                 }
             }
         }

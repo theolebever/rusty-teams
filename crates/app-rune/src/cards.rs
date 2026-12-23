@@ -46,10 +46,12 @@ pub fn view<A: Actions + 'static>(
     card: &AdaptiveCard,
     key: &str,
     message: &str,
+    index: usize,
 ) -> El {
     let scope = crate::card_state::Scope {
         conversation: s.selected.clone().unwrap_or_default(),
         message: message.into(),
+        index,
         key: key.into(),
         task: false,
     };
@@ -434,7 +436,7 @@ mod tests {
             UiState::new(Fake),
             |s, _| {
                 let card = AdaptiveCard::parse(r#"{"type":"AdaptiveCard","body":[{"type":"ActionSet","id":"hidden","isVisible":false,"actions":[{"type":"Action.ShowCard","title":"Hidden","card":{"type":"AdaptiveCard"}}]},{"type":"Container","items":[{"type":"ActionSet","actions":[{"type":"Action.ShowCard","title":"Nested","card":{"type":"AdaptiveCard"}}]}]}],"actions":[{"type":"Action.ShowCard","title":"Root","card":{"type":"AdaptiveCard"}}]}"#).unwrap();
-                view(s, &card, "test-card", "message")
+                view(s, &card, "test-card", "message", 0)
             },
             (600.0, 500.0),
             Env {
@@ -478,7 +480,7 @@ mod tests {
         use rune::ElementInfo;
         fn view(s: &UiState<Fake>, _: &mut Cx<UiState<Fake>>) -> El {
             let card = AdaptiveCard::parse(r#"{"type":"AdaptiveCard","body":[],"actions":[{"type":"Action.Submit","title":"Delete item"},{"type":"Action.Submit","title":"Save"}]}"#).unwrap();
-            crate::cards::view(s, &card, "danger-card", "message")
+            crate::cards::view(s, &card, "danger-card", "message", 0)
         }
         let mut rt = Runtime::new(
             UiState::new(Fake),

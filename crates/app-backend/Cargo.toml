@@ -28,6 +28,7 @@ serde_json.workspace = true
 session.workspace = true
 store.workspace = true
 rust-i18n = "4.2"
+rust-i18n-support = { version = "4.2", features = ["codegen"] }
 sys-locale = "0.3"
 teams-core.workspace = true
 tokio.workspace = true

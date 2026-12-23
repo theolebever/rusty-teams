@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 
+use crate::app_state::AppState;
 use crate::avatar_image::{TEXTURE_MARGIN, device_span, square_texture, with_edge_margin};
 use crate::card_state::BotIdentity;
 use crate::data::{AvatarState, Directory, Presence, PresenceKind};
@@ -16,7 +17,7 @@ use crate::format;
 use crate::inline_image::ImageData;
 use crate::sidebar_model::{AvatarSpec, Face};
 use crate::theme;
-use crate::views::profile_card::opens_profile;
+use crate::views::profile_card::opens_profile_on_avatar;
 use crate::views::widgets::{Corner, corner_badge, icon, symbol};
 
 const PAIR_RATIO: f32 = 24. / 36.;
@@ -473,6 +474,7 @@ pub fn team_avatar(
 
 pub fn member_stack(
     directory: &Directory,
+    app: &Entity<AppState>,
     faces: &[Face],
     total: usize,
     opens_profiles: bool,
@@ -485,8 +487,9 @@ pub fn member_stack(
     let mut stack = div().flex().flex_none().w(px(width)).items_center();
     for (index, face) in faces.iter().take(LIMIT).enumerate() {
         stack = stack.child(
-            opens_profile(
+            opens_profile_on_avatar(
                 div().id(ElementId::Name(format!("member-face-{index}").into())),
+                app,
                 face.user_id.as_deref().filter(|_| opens_profiles),
             )
             .when(index > 0, |element| element.ml(px(-OVERLAP)))

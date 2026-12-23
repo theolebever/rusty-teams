@@ -119,6 +119,10 @@ pub enum Command {
     ZoomShareIn,
     ZoomShareOut,
     ZoomShareReset,
+    PanShareUp,
+    PanShareDown,
+    PanShareLeft,
+    PanShareRight,
     PushToTalk,
 }
 
@@ -146,6 +150,15 @@ pub const ALTERNATE_KEYS: &[(&str, &str)] = &[
     ("Zoom out", "ctrl-_"),
     ("Zoom out", "ctrl-shift--"),
 ];
+
+/// Linux folds Shift into the symbol (Alt+Shift+= arrives as Alt++), so these are bound there only.
+const LINUX_SHIFTED_KEYS: &[(&str, &str)] = &[
+    ("Zoom in on shared content", "alt-+"),
+    ("Zoom out on shared content", "alt-_"),
+    ("Reset zoom on shared content", "alt-)"),
+];
+
+pub const PUSH_TO_TALK_LABEL: &str = "Hold to talk while muted";
 
 macro_rules! shortcut {
     ($group:ident, $scope:ident, $label:expr, $keys:expr, $mac_keys:expr, $command:ident) => {
@@ -229,7 +242,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(Calls, GlobalOverTextFields, "Decline call", "ctrl-shift-d", Some("cmd-shift-d"), DeclineCall),
     shortcut!(Calls, GlobalOverTextFields, "Join the meeting from its reminder", "ctrl-shift-j", Some("cmd-shift-j"), JoinMeetingFromToast),
     shortcut!(Calls, GlobalOverTextFields, "Hang up or leave", "ctrl-shift-h", Some("cmd-shift-h"), HangUpCall),
-    shortcut!(Calls, GlobalOverTextFields, "Mute or unmute", "ctrl-shift-m", None, ToggleCallMute),
+    shortcut!(Calls, GlobalOverTextFields, "Mute or unmute", "ctrl-shift-m", Some("cmd-shift-m"), ToggleCallMute),
     shortcut!(Calls, GlobalOverTextFields, "Turn camera on or off", "ctrl-shift-o", Some("cmd-shift-o"), ToggleCallCamera),
     shortcut!(Calls, GlobalOverTextFields, "Open the share menu or stop sharing", "ctrl-shift-e", Some("cmd-shift-e"), ToggleCallShare),
     shortcut!(Calls, GlobalOverTextFields, "Raise or lower hand", "ctrl-shift-k", Some("cmd-shift-k"), ToggleCallHand),
@@ -239,10 +252,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(Calls, GlobalOverTextFields, "Start an audio call in this chat", "alt-shift-a", None, StartAudioCall),
     shortcut!(Calls, GlobalOverTextFields, "Start a video call in this chat", "alt-shift-v", None, StartVideoCall),
     shortcut!(Calls, GlobalOverTextFields, "Full screen", "f11", None, ToggleCallFullscreen),
-    shortcut!(Calls, GlobalOverTextFields, "Zoom in on shared content", "alt-shift-=", None, ZoomShareIn),
-    shortcut!(Calls, GlobalOverTextFields, "Zoom out on shared content", "alt-shift--", None, ZoomShareOut),
-    shortcut!(Calls, GlobalOverTextFields, "Reset zoom on shared content", "alt-shift-0", None, ZoomShareReset),
-    shortcut!(Calls, OutsideTextFields, "Hold to talk while muted", "ctrl-space", None, PushToTalk),
+    shortcut!(Calls, GlobalOverTextFields, "Zoom in on shared content", "alt-shift-=", Some("cmd-alt-="), ZoomShareIn),
+    shortcut!(Calls, GlobalOverTextFields, "Zoom out on shared content", "alt-shift--", Some("cmd-alt--"), ZoomShareOut),
+    shortcut!(Calls, GlobalOverTextFields, "Reset zoom on shared content", "alt-shift-0", Some("cmd-alt-0"), ZoomShareReset),
+    shortcut!(Calls, OutsideTextFields, "Pan shared content up", "alt-shift-up", Some("cmd-alt-up"), PanShareUp),
+    shortcut!(Calls, OutsideTextFields, "Pan shared content down", "alt-shift-down", Some("cmd-alt-down"), PanShareDown),
+    shortcut!(Calls, OutsideTextFields, "Pan shared content left", "alt-shift-left", Some("cmd-alt-left"), PanShareLeft),
+    shortcut!(Calls, OutsideTextFields, "Pan shared content right", "alt-shift-right", Some("cmd-alt-right"), PanShareRight),
+    shortcut!(Calls, OutsideTextFields, PUSH_TO_TALK_LABEL, "ctrl-space", Some("alt-space"), PushToTalk),
 ];
 
 impl Shortcut {
@@ -260,9 +277,13 @@ impl Shortcut {
     /// Every key this shortcut is bound to: its own, the alternates, then the macOS keys there.
     pub fn all_keys(&self) -> Vec<&'static str> {
         let mut keys = vec![self.keys];
+        let linux_keys = LINUX_SHIFTED_KEYS
+            .iter()
+            .filter(|_| cfg!(target_os = "linux"));
         keys.extend(
             ALTERNATE_KEYS
                 .iter()
+                .chain(linux_keys)
                 .filter(|(label, _)| *label == self.label)
                 .map(|(_, alternate)| *alternate),
         );
@@ -319,6 +340,8 @@ fn format_keys(keys: &str, localized: bool) -> String {
                 "shift" => ("shortcuts.key.shift", "Shift"),
                 "up" => ("shortcuts.key.up", "Up"),
                 "down" => ("shortcuts.key.down", "Down"),
+                "left" => ("shortcuts.key.left", "Left"),
+                "right" => ("shortcuts.key.right", "Right"),
                 "enter" => ("shortcuts.key.enter", "Enter"),
                 "space" => ("shortcuts.key.space", "Space"),
                 "pageup" => ("shortcuts.key.page_up", "Page Up"),

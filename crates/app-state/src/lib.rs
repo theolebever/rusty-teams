@@ -66,9 +66,9 @@ pub mod profile_state;
 pub mod reaction_model;
 pub mod regional_format;
 pub use app_backend::renewal_wait;
+pub mod quick_view_rows;
 pub mod restorable_deletes;
 pub mod rows;
-pub mod quick_view_rows;
 pub mod scheduled;
 pub mod scheduled_rows;
 pub mod section_actions;
@@ -91,6 +91,8 @@ pub mod translation_actions;
 pub mod typing;
 pub mod urgent_ack;
 mod warm_chats;
+#[cfg(windows)]
+pub mod webview_sign_in;
 
 pub use app_base::blocks;
 pub use app_base::{

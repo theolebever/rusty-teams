@@ -42,6 +42,7 @@ pub fn input_view(
     state: &CardState,
     inputs: &[CardInput],
     cx: &App,
+    source_name: Option<&str>,
 ) -> AnyElement {
     let key = scope.input_key(&input.id);
     let error = state.input_error(&key).map(str::to_owned);
@@ -77,7 +78,15 @@ pub fn input_view(
                 } else {
                     transparent_black()
                 })
-                .child(control_view(input, &key, scope, state, inputs, cx)),
+                .child(control_view(
+                    input,
+                    &key,
+                    scope,
+                    state,
+                    inputs,
+                    cx,
+                    source_name,
+                )),
         )
         .when_some(error, |column, error| {
             column.child(
@@ -97,6 +106,7 @@ fn control_view(
     state: &CardState,
     inputs: &[CardInput],
     cx: &App,
+    source_name: Option<&str>,
 ) -> AnyElement {
     let current = state.input_value(key).to_owned();
     match &input.kind {
@@ -113,7 +123,15 @@ fn control_view(
                 };
                 Input::new(field)
                     .when_some(inline, |line, inline| {
-                        line.suffix(inline_action_view(inline, key, scope, state, inputs))
+                        line.suffix(inline_action_view(
+                            inline,
+                            key,
+                            scope,
+                            state,
+                            inputs,
+                            cx,
+                            source_name,
+                        ))
                     })
                     .into_any_element()
             }
@@ -148,6 +166,8 @@ fn inline_action_view(
     scope: &CardScope,
     state: &CardState,
     inputs: &[CardInput],
+    cx: &App,
+    source_name: Option<&str>,
 ) -> AnyElement {
     let action_key = inline_action_key(key);
     let phase = state.phase(&action_key).cloned();
@@ -155,9 +175,20 @@ fn inline_action_view(
         (Some(ActionPhase::Done), _) => {
             symbol("done", INLINE_ICON_SIZE, theme::green()).into_any_element()
         }
-        (_, Some(url)) if url.starts_with("https://") => img(bounded(url.clone()))
-            .size(px(INLINE_ICON_SIZE))
-            .into_any_element(),
+        (_, Some(url)) if url.starts_with("https://") => {
+            let app = cx.global::<AppHandle>().0.read(cx);
+            match app.directory.image(url) {
+                Some(entry) => img(bounded(entry.path.clone()))
+                    .size(px(INLINE_ICON_SIZE))
+                    .into_any_element(),
+                None => icon(
+                    IconName::SendHorizontal,
+                    INLINE_ICON_SIZE,
+                    theme::accent_text(),
+                )
+                .into_any_element(),
+            }
+        }
         _ => {
             let name = match inline.action.kind {
                 CardActionKind::OpenUrl(_) => IconName::ExternalLink,
@@ -177,6 +208,7 @@ fn inline_action_view(
             button.opacity(INLINE_BUSY_OPACITY)
         })
         .child(glyph)
+        .when_some(source_name, |button, name| button.child(name.to_owned()))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             let (scope, action, action_key, inputs) = (

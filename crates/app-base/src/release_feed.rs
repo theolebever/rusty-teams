@@ -206,8 +206,8 @@ fn already_staged_with_verifier(
         && verify(&paths.update_exe).is_ok()
 }
 
-fn signature_asset(release: &Release, asset: &ReleaseAsset) -> Option<String> {
-    let name = format!("{}{}", asset.name, release_signature::SIGNATURE_SUFFIX);
+fn signature_asset(release: &Release, asset: &ReleaseAsset, suffix: &str) -> Option<String> {
+    let name = format!("{}{suffix}", asset.name);
     release
         .assets
         .iter()
@@ -232,6 +232,13 @@ async fn download_verified(
     let signature = String::from_utf8(get(client, url, None).await?)
         .map_err(|_| "release signature is not text".to_owned())?;
     release_signature::verify(&bytes, &signature)?;
+    let url = update
+        .tag_signature_url
+        .as_deref()
+        .ok_or_else(|| "release has no version signature".to_owned())?;
+    let tag_signature = String::from_utf8(get(client, url, None).await?)
+        .map_err(|_| "release version signature is not text".to_owned())?;
+    release_signature::verify_tag(&update.tag, &bytes, &tag_signature)?;
     Ok((bytes, Some(signature)))
 }
 
@@ -270,6 +277,7 @@ pub struct AvailableUpdate {
     pub tag: String,
     pub asset: ReleaseAsset,
     pub signature_url: Option<String>,
+    pub tag_signature_url: Option<String>,
 }
 
 // GitHub's API refuses requests without a user agent.
@@ -325,7 +333,12 @@ async fn find_update_in(
             AvailableUpdate {
                 tag: release.tag_name.clone(),
                 asset: asset.clone(),
-                signature_url: signature_asset(release, asset),
+                signature_url: signature_asset(release, asset, release_signature::SIGNATURE_SUFFIX),
+                tag_signature_url: signature_asset(
+                    release,
+                    asset,
+                    release_signature::TAG_SIGNATURE_SUFFIX,
+                ),
             }
         }),
     )
@@ -536,6 +549,7 @@ mod tests {
             tag: "v0.2.0".to_owned(),
             asset: release("v0.2.0", false).assets.remove(0),
             signature_url: None,
+            tag_signature_url: None,
         };
         let client = http_client().unwrap();
         let error = download_verified(&client, &update, None).await.unwrap_err();

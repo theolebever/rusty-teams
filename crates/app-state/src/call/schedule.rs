@@ -182,13 +182,18 @@ impl AppState {
         cx.spawn(Box::pin(async move {
             let outcome = created
                 .await
-                .unwrap_or_else(|_| Err(app_base::ui_locale::tr("calls.meeting.err_cancelled")))
-                .map(|_| ());
-            if outcome.is_ok() {
-                this.update(move |state, cx| state.refresh_calendar(cx))
-                    .await;
+                .unwrap_or_else(|_| Err(app_base::ui_locale::tr("calls.meeting.err_cancelled")));
+            if let Ok(created) = &outcome {
+                let warning = created.warning.clone();
+                this.update(move |state, cx| {
+                    state.refresh_calendar(cx);
+                    if let Some(warning) = warning {
+                        state.raise_notice(warning, None, cx);
+                    }
+                })
+                .await;
             }
-            let _ = sender.send(outcome);
+            let _ = sender.send(outcome.map(|_| ()));
         }));
         receiver
     }

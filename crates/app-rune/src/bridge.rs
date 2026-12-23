@@ -1046,12 +1046,17 @@ impl Actions for Bridge {
             let result = match &action.kind {
                 teams_core::CardActionKind::Submit(submit) if scope.task => {
                     engine
-                        .task_submit(&scope.conversation, &scope.message, submit.data.clone())
+                        .task_submit(
+                            &scope.conversation,
+                            &scope.message,
+                            scope.index,
+                            submit.data.clone(),
+                        )
                         .await
                 }
                 _ => {
                     engine
-                        .card_action(&scope.conversation, &scope.message, &action)
+                        .card_action(&scope.conversation, &scope.message, scope.index, &action)
                         .await
                 }
             };
@@ -1077,7 +1082,13 @@ impl Actions for Bridge {
         let shared = self.shared.clone();
         app_backend::runtime::handle().spawn(async move {
             let result = engine
-                .card_refresh(&scope.conversation, &scope.message, &action, trigger)
+                .card_refresh(
+                    &scope.conversation,
+                    &scope.message,
+                    scope.index,
+                    &action,
+                    trigger,
+                )
                 .await;
             shared.publish(Update::CardAction {
                 scope,
@@ -3442,6 +3453,7 @@ fn transport(database: &Path, no_sso: bool) -> Arc<dyn session::Transport> {
         window_title: WINDOW_TITLE.into(),
         log: |message| app_backend::diagnostics::record(message),
         apps: &session::App::ALL,
+        runtime: app_backend::runtime::handle(),
     })
 }
 

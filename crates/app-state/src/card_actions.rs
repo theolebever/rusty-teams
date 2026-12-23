@@ -34,6 +34,17 @@ pub enum CardTask {
 pub type CardAnswer = Result<(CardActionOutcome, Option<(ChatApp, String)>), String>;
 
 impl AppState {
+    pub fn card_source_name(&self, conversation_id: &str, card: &AdaptiveCard) -> Option<String> {
+        let apps = self.bot_apps.get(conversation_id)?;
+        let id = card.teams_app_id.as_deref()?;
+        Some(
+            apps.iter()
+                .find(|app| app.app_id.eq_ignore_ascii_case(id))
+                .map(|app| app.name.clone())
+                .unwrap_or_else(|| app_base::ui_locale::tr("card.unknown_app")),
+        )
+    }
+
     pub fn run_card_action(
         &mut self,
         scope: CardScope,
@@ -77,21 +88,25 @@ impl AppState {
         let engine = self.engine.clone()?;
         let (conversation_id, message_id) =
             (scope.conversation_id.clone(), scope.message_id.clone());
+        let card_index = scope.card_index;
         Some(runtime::spawn(async move {
             let outcome = match task {
                 CardTask::Action(action) => {
                     engine
-                        .card_action(&conversation_id, &message_id, &action)
+                        .card_action(&conversation_id, &message_id, card_index, &action)
                         .await
                 }
                 CardTask::Submit(data) => {
                     engine
-                        .task_submit(&conversation_id, &message_id, data)
+                        .task_submit(&conversation_id, &message_id, card_index, data)
                         .await
                 }
             }
             .map_err(|error| short_reason(&error.to_string()))?;
-            let app = engine.card_app(&conversation_id, &message_id).await.ok();
+            let app = engine
+                .card_app(&conversation_id, &message_id, card_index)
+                .await
+                .ok();
             Ok((outcome, app))
         }))
     }
@@ -187,6 +202,15 @@ impl AppState {
             CardActionOutcome::Failed(reason) => self.note_card(scope, short_reason(&reason), cx),
             CardActionOutcome::Dialog(dialog) => {
                 if let TaskDialogKind::Url { url, .. } = &dialog.kind {
+                    if !app
+                        .as_ref()
+                        .is_some_and(|(app, _)| app.allows_task_url(url))
+                    {
+                        crate::diagnostics::record(
+                            "task dialog: refused an unknown app or URL outside its domains",
+                        );
+                        return UrlDialogNext::Close;
+                    }
                     return UrlDialogNext::Navigate {
                         url: url.clone(),
                         width: dialog.width,
@@ -237,7 +261,7 @@ impl AppState {
     }
 
     pub fn replace_card(&mut self, scope: &CardScope, json: &str, cx: &mut dyn Host) -> bool {
-        let Some(card) = AdaptiveCard::parse(json) else {
+        let Some(mut card) = AdaptiveCard::parse(json) else {
             return false;
         };
         self.cards.clear_card(&scope.card_key());
@@ -246,6 +270,7 @@ impl AppState {
                 self.request_card_images(std::slice::from_ref(&card), cx);
             }
             if let Some(dialog) = self.task_dialog.as_mut() {
+                card.teams_app_id = dialog.card.teams_app_id.clone();
                 dialog.card = card;
             }
             self.announce_cards(scope, cx);
@@ -264,7 +289,10 @@ impl AppState {
         };
         let mut cards = adaptive_cards(&record);
         match cards.get_mut(scope.card_index) {
-            Some(slot) => *slot = card,
+            Some(slot) => {
+                card.teams_app_id = slot.teams_app_id.clone();
+                *slot = card;
+            }
             None => cards.push(card),
         }
         self.cards.set_override(
@@ -291,16 +319,16 @@ impl AppState {
         let in_dialog = scope.surface == Surface::Dialog;
         match dialog.kind {
             TaskDialogKind::Card(json) => {
-                let Some(card) = AdaptiveCard::parse(&json) else {
+                let Some(mut card) = AdaptiveCard::parse(&json) else {
                     return;
                 };
+                card.teams_app_id = app.as_ref().map(|(app, _)| app.app_id.clone());
                 self.cards.clear_card(&CardScope::dialog_key());
                 self.request_card_images(std::slice::from_ref(&card), cx);
                 self.task_dialog = Some(TaskDialogState {
                     title,
                     card,
                     scope: CardScope {
-                        card_index: 0,
                         surface: Surface::Dialog,
                         ..scope.clone()
                     },
@@ -311,36 +339,31 @@ impl AppState {
                 cx.notify();
             }
             TaskDialogKind::Url { url, fallback_url } => {
-                let allowed = match &app {
-                    Some((app, _)) => app.allows_task_url(&url),
-                    None => url.starts_with("https://"),
+                let Some((app, bot_id)) = app else {
+                    app_base::diagnostics::record("task dialog: refused an unknown app");
+                    return;
                 };
-                if !allowed {
+                if !app.allows_task_url(&url) {
                     app_base::diagnostics::record(
                         "task dialog: refused a url outside the app's domains",
                     );
                     return;
                 }
-                let (app_id, bot_id, web_application_resource, valid_domains) = match app {
-                    Some((app, bot_id)) => (
-                        app.app_id,
-                        bot_id,
-                        app.web_application_resource,
-                        app.valid_domains,
-                    ),
-                    None => (String::new(), String::new(), None, Vec::new()),
-                };
+                let fallback_url = allowed_fallback(&url, fallback_url, |candidate| {
+                    app.allows_task_url(candidate)
+                });
+                let web_application_resource = app.own_sso_resource(&url);
                 cx.emit(AppEvent::UrlDialog(UrlDialog {
                     title,
                     url,
                     fallback_url,
                     width: dialog.width,
                     height: dialog.height,
-                    app_id,
+                    app_id: app.app_id,
                     bot_id,
                     scope: scope.clone(),
                     web_application_resource,
-                    valid_domains,
+                    valid_domains: app.valid_domains,
                 }));
                 if in_dialog {
                     self.close_task_dialog(cx);
@@ -490,6 +513,15 @@ impl AppState {
     }
 }
 
+/// The fallback is what opens outside a web view, so it meets the same domains as the url.
+fn allowed_fallback(url: &str, fallback_url: String, allowed: impl Fn(&str) -> bool) -> String {
+    if allowed(&fallback_url) {
+        fallback_url
+    } else {
+        url.to_owned()
+    }
+}
+
 #[cfg(all(test, feature = "gpui"))]
 mod tests {
     use std::sync::Arc;
@@ -498,7 +530,7 @@ mod tests {
     use store::Store;
     use teams_core::{CardActionOutcome, TaskDialog, TaskDialogKind};
 
-    use super::CardAnswer;
+    use super::{CardAnswer, allowed_fallback};
     use crate::app_state::{AppState, Mode};
     use crate::card_state::CardScope;
     use crate::task_dialog::UrlDialogNext;
@@ -566,6 +598,34 @@ mod tests {
         })
     }
 
+    #[test]
+    fn card_sources_use_row_metadata_and_wait_for_the_apps_to_load() {
+        let mut state = AppState::new(Arc::new(Store::open_in_memory().unwrap()), Mode::default());
+        let mut card =
+            teams_core::AdaptiveCard::parse(r#"{"body":[{"type":"TextBlock","text":"Card"}]}"#)
+                .unwrap();
+        card.teams_app_id = Some("APP-WIKI".to_owned());
+        assert_eq!(state.card_source_name("chat", &card), None);
+        state.bot_apps.insert(
+            "chat".to_owned(),
+            vec![chatsvc::ChatApp {
+                app_id: "app-wiki".into(),
+                name: "Wiki".into(),
+                bot_ids: vec!["bot".into()],
+                small_image_url: None,
+                accent_color: None,
+                web_application_resource: None,
+                valid_domains: Vec::new(),
+            }],
+        );
+        assert_eq!(
+            state.card_source_name("chat", &card).as_deref(),
+            Some("Wiki")
+        );
+        card.teams_app_id = None;
+        assert_eq!(state.card_source_name("chat", &card), None);
+    }
+
     #[gpui_kit::test]
     fn a_sent_submit_closes_the_url_dialog(cx: &mut TestAppContext) {
         let (next, note) = finish(cx, Ok((CardActionOutcome::Sent, None)));
@@ -587,13 +647,60 @@ mod tests {
         assert_eq!(note.as_deref(), Some("Not connected"));
     }
 
+    #[test]
+    fn a_fallback_outside_the_apps_domains_opens_the_checked_url_instead() {
+        let app = chatsvc::ChatApp {
+            app_id: "a".into(),
+            name: "Bot".into(),
+            bot_ids: Vec::new(),
+            small_image_url: None,
+            accent_color: None,
+            web_application_resource: None,
+            valid_domains: vec!["bot.example".into()],
+        };
+        let allowed = |candidate: &str| app.allows_task_url(candidate);
+        let url = "https://bot.example/ok";
+        assert_eq!(
+            allowed_fallback(url, "https://other.example/x".into(), allowed),
+            url
+        );
+        assert_eq!(
+            allowed_fallback(url, "https://bot.example/web".into(), allowed),
+            "https://bot.example/web"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_continued_url_task_from_an_unknown_app_is_refused(cx: &mut TestAppContext) {
+        let (next, _) = finish(
+            cx,
+            Ok((
+                dialog(TaskDialogKind::Url {
+                    url: "https://bot.example/next".into(),
+                    fallback_url: "https://bot.example/next".into(),
+                }),
+                None,
+            )),
+        );
+        assert_eq!(next, UrlDialogNext::Close);
+    }
+
     #[gpui_kit::test]
     fn a_continued_url_task_navigates_the_open_dialog(cx: &mut TestAppContext) {
         let kind = TaskDialogKind::Url {
             url: "https://bot.example/next".into(),
             fallback_url: "https://bot.example/next".into(),
         };
-        let (next, _) = finish(cx, Ok((dialog(kind), None)));
+        let app = chatsvc::ChatApp {
+            app_id: "app".into(),
+            name: "Bot".into(),
+            bot_ids: vec!["bot".into()],
+            small_image_url: None,
+            accent_color: None,
+            web_application_resource: None,
+            valid_domains: vec!["bot.example".into()],
+        };
+        let (next, _) = finish(cx, Ok((dialog(kind), Some((app, "bot".into())))));
         assert_eq!(
             next,
             UrlDialogNext::Navigate {

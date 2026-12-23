@@ -127,10 +127,16 @@ pub fn attach<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, wake: Wak
     };
     let mut hosted = Hosted::new(store, mode, wake);
     hosted.state.account = store::account::process().clone();
+    // Each Rune account has its own cache and there is no personal mode, so a refused personal
+    // account keeps its banner: a handoff would relaunch into the same refusal.
+    hosted.state.database = s
+        .actions
+        .current_folder()
+        .map(|folder| folder.join(crate::bridge::DATABASE_FILE));
     hosted.state.apply_regional_format();
     s.screens.week = crate::screens::calendar_week_start(s.screens.calendar_date);
     if let Some(claimed) = s.actions.claimed_outbox() {
-        hosted.state.outbox_claimed = claimed;
+        hosted.state.outbox_compose = claimed;
     }
     s.screens.activity_seen_ms = state::activity::service::seen_locally_ms(&hosted.state.store);
     s.app = Some(hosted);
@@ -280,9 +286,9 @@ mod tests {
         hosted.update(|_, cx| {
             let this = cx.handle();
             cx.spawn(Box::pin(async move {
-                this.update(|_, cx| {
-                    cx.open_url("https://teams.microsoft.com");
-                    cx.notify();
+                this.update(|_, host| {
+                    host.open_url("https://teams.microsoft.com");
+                    host.notify();
                 })
                 .await;
             }));
@@ -366,6 +372,9 @@ mod tests {
         fn read_only(&self) -> bool {
             self.read_only
         }
+        fn current_folder(&self) -> Option<std::path::PathBuf> {
+            Some("account".into())
+        }
     }
 
     #[test]
@@ -381,7 +390,8 @@ mod tests {
             attach(&mut s, Arc::new(|| {}));
             let app = s.app.as_ref().expect("a store is hosted");
             assert_eq!(app.state.mode.read_only, read_only);
-            assert!(Arc::ptr_eq(&app.state.outbox_claimed, &claimed));
+            assert!(Arc::ptr_eq(&app.state.outbox_compose, &claimed));
+            assert!(app.state.database.is_some(), "no personal handoff in Rune");
         }
     }
 

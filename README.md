@@ -51,7 +51,7 @@ Le portage comprend les fonctions suivantes ; leur présence dans le code ne gar
 - Appels audio et vidéo dans une fenêtre dédiée, sur le moteur WebRTC commun, avec appels entrants, partage d’écran et commandes d’appel.
 - Thèmes partagés, suivi du thème système et panneau d’exécution d’agents CLI.
 
-GPUI conserve une interface de réglages plus complète et l’intégration du serveur MCP avec ses permissions et ses propositions à valider. Les réglages Rune couvrent actuellement l’apparence ; le panneau d’agents CLI de Rune ne remplace pas cette intégration MCP.
+GPUI conserve une interface de réglages plus complète et l’intégration du serveur MCP avec ses permissions et ses propositions à valider. Avec l’accès en écriture, les agents MCP peuvent aussi envoyer, modifier ou supprimer vos messages et ajouter ou retirer vos réactions. Chaque modification reste à valider par défaut ; la validation peut être suspendue temporairement dans une conversation ([permissions des messages](docs/agent-actions.md#message-permissions)). Les réglages Rune couvrent actuellement l’apparence ; le panneau d’agents CLI de Rune ne remplace pas cette intégration MCP.
 
 Windows est la plateforme de travail principale du fork. Les parcours Rune sous Linux et macOS restent à valider. Le client GPUI conserve les chemins de connexion et les scripts de compilation multiplateformes du projet original.
 

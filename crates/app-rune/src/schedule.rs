@@ -2,13 +2,13 @@
 
 use crate::types::{Actions, SendTarget};
 use crate::ui::{UiState, text, ts};
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Local, Utc};
 use rune::*;
 
 #[derive(Default)]
 pub struct State {
     pub open: bool,
-    pub day: Option<NaiveDate>,
+    pub dates: Option<app_base::schedule_time::CustomDates>,
     pub time: TextEdit,
     pub pending: Option<(SendTarget, crate::types::Composed)>,
     pub error: Option<String>,
@@ -24,10 +24,9 @@ pub struct State {
 pub fn open<A: Actions>(s: &mut UiState<A>) {
     s.schedule.open = !s.schedule.open;
     s.schedule.error = None;
-    s.schedule.day = Some(Local::now().date_naive());
-    s.schedule.time = TextEdit::new(app_base::schedule_time::format_time(
-        app_base::schedule_time::default_custom_time(Local::now()),
-    ));
+    let (dates, time) = app_base::schedule_time::CustomDates::new(Local::now());
+    s.schedule.dates = Some(dates);
+    s.schedule.time = TextEdit::new(app_base::schedule_time::format_time(time));
 }
 
 fn blocker<A: Actions>(s: &UiState<A>) -> Option<&'static str> {
@@ -116,17 +115,23 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         ));
     }
     let mut days = row().w_full().wrap().gap(4.0);
-    for day in app_base::schedule_time::day_choices(Local::now().date_naive()) {
+    let selected = s.schedule.dates.as_ref().map(|dates| dates.selected);
+    let choices = s.schedule.dates.as_ref().map(|dates| dates.days());
+    for day in choices.into_iter().flatten() {
         days = days.child(crate::controls::button::<A>(
             &format!("schedule-day-{}", day.date),
             &day.label,
-            if s.schedule.day == Some(day.date) {
+            if selected == Some(day.date) {
                 crate::controls::Variant::Primary
             } else {
                 crate::controls::Variant::Secondary
             },
             crate::controls::Size::Sm,
-            move |s: &mut UiState<A>, _| s.schedule.day = Some(day.date),
+            move |s: &mut UiState<A>, _| {
+                if let Some(dates) = &mut s.schedule.dates {
+                    dates.selected = day.date;
+                }
+            },
         ));
     }
     Some(
@@ -160,8 +165,11 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
                     crate::controls::Variant::Primary,
                     crate::controls::Size::Md,
                     |s: &mut UiState<A>, _| {
-                        let at = s.schedule.day.and_then(|day| {
-                            app_base::schedule_time::custom_time(day, &s.schedule.time.text)
+                        let at = s.schedule.dates.as_ref().and_then(|dates| {
+                            app_base::schedule_time::custom_time(
+                                dates.selected,
+                                &s.schedule.time.text,
+                            )
                         });
                         match at {
                             Some(at) => submit(s, at),

@@ -11,6 +11,8 @@ pub mod google_calendar_sync;
 pub mod google_oauth_client;
 pub mod launcher;
 pub mod live_backoff;
+#[cfg(locales_from_disk)]
+mod locale_catalogs;
 pub mod notify;
 mod omarchy;
 pub mod org_watch;
@@ -27,4 +29,11 @@ pub mod user_activity;
 pub mod version;
 pub mod watch;
 
+#[cfg(not(locales_from_disk))]
 rust_i18n::i18n!("locales", fallback = "en");
+#[cfg(locales_from_disk)]
+rust_i18n::i18n!(
+    "no-embedded-locales",
+    fallback = "en",
+    backend = locale_catalogs::from_disk()
+);

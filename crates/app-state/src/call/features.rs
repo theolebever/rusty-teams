@@ -152,6 +152,18 @@ impl AppState {
         self.set_call_effects(effects, cx);
     }
 
+    pub fn open_call_content_share(&mut self, cx: &mut dyn Host) {
+        let Some(url) = self
+            .call
+            .as_ref()
+            .filter(|call| call.model.is_live() && !call.model.lobby)
+            .and_then(|call| call.model.content_share_url())
+        else {
+            return;
+        };
+        crate::external_browser::open_system(cx, url);
+    }
+
     pub fn open_call_whiteboard(&mut self, cx: &mut dyn Host) {
         let Some(call) = self
             .call

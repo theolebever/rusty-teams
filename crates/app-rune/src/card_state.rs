@@ -13,6 +13,8 @@ use teams_core::{
 pub struct Scope {
     pub conversation: String,
     pub message: String,
+    /// The card's place among the message's cards.
+    pub index: usize,
     pub key: String,
     pub task: bool,
 }
@@ -309,6 +311,7 @@ mod tests {
         Scope {
             conversation: "chat".into(),
             message: "message".into(),
+            index: 0,
             key: "card".into(),
             task: false,
         }
@@ -420,7 +423,7 @@ mod tests {
     fn rendered_card_fields_submit_the_value_entered_in_rune() {
         fn view(s: &UiState<Fake>, _: &mut Cx<UiState<Fake>>) -> El {
             let card = AdaptiveCard::parse(r#"{"type":"AdaptiveCard","body":[{"type":"Input.Text","id":"name","label":"Name","isRequired":true}],"actions":[{"type":"Action.Submit","title":"Send"}]}"#).expect("card");
-            crate::cards::view(s, &card, "form", "message")
+            crate::cards::view(s, &card, "form", "message", 0)
         }
         let mut state = UiState::new(Fake::default());
         state.selected = Some("chat".into());
@@ -459,7 +462,7 @@ mod tests {
     fn card_inputs_use_widget_states_instead_of_checkbox_glyphs() {
         fn view(s: &UiState<Fake>, _: &mut Cx<UiState<Fake>>) -> El {
             let card = AdaptiveCard::parse(r#"{"type":"AdaptiveCard","body":[{"type":"Input.ChoiceSet","id":"pick","choices":[{"title":"Ada","value":"ada"},{"title":"Bo","value":"bo"}]},{"type":"Input.Toggle","id":"ok","title":"Remember"}]}"#).expect("card");
-            crate::cards::view(s, &card, "card-glyphs", "message")
+            crate::cards::view(s, &card, "card-glyphs", "message", 0)
         }
         let mut rt = Runtime::new(
             UiState::new(Fake::default()),

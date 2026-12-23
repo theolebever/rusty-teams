@@ -429,6 +429,7 @@ dependencies = [
  "notify",
  "resvg 0.46.0",
  "rust-i18n",
+ "rust-i18n-support",
  "serde",
  "serde_json",
  "session",
@@ -500,6 +501,7 @@ version = "0.11.0"
 dependencies = [
  "agents",
  "app-backend",
+ "app-base",
  "calling",
  "chatsvc",
  "chrono",
@@ -592,6 +594,7 @@ dependencies = [
  "anyhow",
  "app-base",
  "gpui-kit",
+ "gpui-pre-wgpu",
  "store",
  "teams-core",
  "unicode-bidi",
@@ -4200,8 +4203,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-macos"
 version = "0.3.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d756813ff1cd741a502af60fd18869e0677795936d7349642b41c49f43120c0"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos 0.26.3",
@@ -11951,7 +11952,6 @@ dependencies = [
 name = "webview"
 version = "0.11.0"
 dependencies = [
- "app-base",
  "serde_json",
  "session",
  "tokio",

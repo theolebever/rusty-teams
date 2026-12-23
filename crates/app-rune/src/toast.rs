@@ -255,7 +255,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
             .child(crate::controls::icon_button::<A>(
                 "toast-close",
                 "close",
-                &tr("common.dismiss"),
+                &tr("calls.model.dismiss"),
                 false,
                 |s: &mut UiState<A>, _| s.toast.notice = None,
             )),

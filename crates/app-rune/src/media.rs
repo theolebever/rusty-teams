@@ -839,6 +839,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, content: &Content, message_id:
             card,
             &format!("card-{message_id}-{index}"),
             message_id,
+            index,
         ));
     }
     if let Some(preview) = &rich.preview {
