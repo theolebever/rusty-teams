@@ -102,4 +102,6 @@ pub use app_base::{
     read_state, recap, regional, remote_image, runtime, schedule_time, single_instance, stickers,
     support, translation, updater, user_activity,
 };
+#[cfg(feature = "gpui")]
+pub use app_base::{frame_log, image_clipboard, theme, zoom};
 pub use host::{Host, StateHandle};

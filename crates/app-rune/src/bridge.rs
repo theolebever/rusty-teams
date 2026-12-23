@@ -2939,7 +2939,7 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                         .unwrap_or_else(PoisonError::into_inner) = Some(retry.clone());
                     shared.publish(Update::LiveRetryReady);
                 }
-                BackendEvent::Synced(at) => shared.publish(Update::Synced(*at)),
+                BackendEvent::Synced { at, .. } => shared.publish(Update::Synced(*at)),
                 BackendEvent::Calendar(events) => {
                     shared.publish(Update::Agenda(events.clone()));
                     shared.publish(Update::CalendarRefresh);

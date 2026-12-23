@@ -323,6 +323,11 @@ pub fn display_keys(keys: &str) -> String {
     format_keys(keys, true)
 }
 
+/// Keep English key names searchable when a different UI language is selected.
+pub fn english_display_keys(keys: &str) -> String {
+    format_keys(keys, false)
+}
+
 fn format_keys(keys: &str, localized: bool) -> String {
     let (modifiers, key) = match keys.strip_suffix("--") {
         Some(modifiers) => (modifiers, "-"),
