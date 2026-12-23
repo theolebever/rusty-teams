@@ -55,7 +55,7 @@ const ALLOWED_PATHS: &[(&str, &str)] = &[
         "View account web link",
     ),
     ("app-rune/src/status_menu.rs", "View account web link"),
-    ("app-state/src/call/week.rs", "demo join link"),
+    ("app-calendar-state/src/week.rs", "demo join link"),
 ];
 
 #[test]

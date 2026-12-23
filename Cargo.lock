@@ -379,6 +379,7 @@ dependencies = [
  "app-agents",
  "app-base",
  "app-calendar",
+ "app-calendar-state",
  "app-call",
  "app-call-model",
  "app-cards",
@@ -516,6 +517,7 @@ name = "app-calendar"
 version = "0.11.0"
 dependencies = [
  "app-base",
+ "app-calendar-state",
  "app-people",
  "app-state",
  "app-ui-kit",
@@ -528,6 +530,27 @@ dependencies = [
  "store",
  "teams-core",
  "url",
+]
+
+[[package]]
+name = "app-calendar-state"
+version = "0.11.0"
+dependencies = [
+ "app-base",
+ "app-state",
+ "chatsvc",
+ "chrono",
+ "gpui-kit",
+ "graph",
+ "log",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "store",
+ "teams-core",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -722,6 +745,7 @@ version = "0.11.0"
 dependencies = [
  "app-agents",
  "app-base",
+ "app-calendar-state",
  "app-notify",
  "app-people",
  "app-state",

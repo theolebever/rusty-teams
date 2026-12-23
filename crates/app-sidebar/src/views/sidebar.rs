@@ -580,7 +580,7 @@ impl SidebarView {
         self.tab = tab;
         if changed {
             if tab != SidebarTab::Calendar {
-                self.state.update(cx, |state, _| state.close_calendar());
+                self.state.update(cx, |state, cx| state.close_calendar(cx));
             }
             self.restore_last_view(tab, cx);
             cx.emit(SidebarEvent::TabChanged);

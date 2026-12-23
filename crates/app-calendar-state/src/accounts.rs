@@ -1,8 +1,8 @@
-use crate::Host;
 use app_base::ui_locale::{tr, tr_args};
 
 use crate::notice::errors::describe_store;
 use chrono::Utc;
+use gpui_kit::Context;
 use store::{
     CalendarAccounts, CalendarRef, GoogleAccount, GoogleCalendarInfo, GoogleTokenSet,
     load_calendar_accounts, save_calendar_accounts,
@@ -14,10 +14,10 @@ use chatsvc::{
     wait_for_code,
 };
 
-use crate::app_state::AppState;
+use crate::CalendarState;
 use crate::runtime;
 
-impl AppState {
+impl CalendarState {
     pub fn calendar_accounts(&self) -> CalendarAccounts {
         load_calendar_accounts(&self.store)
     }
@@ -26,17 +26,17 @@ impl AppState {
         self.google_connect_pending.as_deref()
     }
 
-    pub fn disconnect_google_account(&mut self, account_id: &str, cx: &mut dyn Host) {
+    pub fn disconnect_google_account(&mut self, account_id: &str, cx: &mut Context<Self>) {
         let mut accounts = load_calendar_accounts(&self.store);
         accounts.disconnect_google(account_id);
         if let Err(error) = save_calendar_accounts(&self.store, &accounts) {
-            self.raise_notice(describe_store(&error), None, cx);
+            self.raise_notice(describe_store(&error), cx);
             return;
         }
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     pub fn connect_caldav_account(
@@ -44,7 +44,7 @@ impl AppState {
         url: String,
         username: String,
         password: String,
-        cx: &mut dyn Host,
+        cx: &mut Context<Self>,
     ) {
         let store = self.store.clone();
         let connecting = runtime::spawn(async move {
@@ -54,57 +54,51 @@ impl AppState {
             save_calendar_accounts(&store, &accounts).map_err(|error| describe_store(&error))?;
             Ok::<_, String>(id)
         });
-        let this = cx.handle();
-        cx.spawn(Box::pin(async move {
-            match connecting.await {
-                Ok(Ok(_)) => {
-                    this.update(move |state, cx| {
-                        state.raise_notice(tr("settings.calendar.caldav_connected"), None, cx);
-                        state.refresh_calendar(cx);
-                        state.forget_calendar_cache();
-                        state.load_calendar_week(cx);
-                        state.changed(cx);
-                    })
-                    .await;
-                }
-                Ok(Err(error)) => {
-                    this.update(move |state, cx| {
-                        state.raise_notice(
-                            crate::caldav_credentials::redact_secret_text(&error),
-                            None,
-                            cx,
-                        );
-                    })
-                    .await;
-                }
-                Err(_) => {
-                    this.update(move |state, cx| {
-                        state.raise_notice(tr("settings.calendar.caldav_connect_failed"), None, cx);
-                    })
-                    .await;
-                }
+        cx.spawn(async move |this, cx| match connecting.await {
+            Ok(Ok(_)) => {
+                this.update(cx, |state, cx| {
+                    state.raise_notice(tr("settings.calendar.caldav_connected"), cx);
+                    state.refresh_calendar(cx);
+                    state.forget_calendar_cache();
+                    state.load_calendar_week(cx);
+                    cx.notify();
+                })
+                .ok();
             }
-        }));
+            Ok(Err(error)) => {
+                this.update(cx, |state, cx| {
+                    state.raise_notice(crate::caldav_credentials::redact_secret_text(&error), cx);
+                })
+                .ok();
+            }
+            Err(_) => {
+                this.update(cx, |state, cx| {
+                    state.raise_notice(tr("settings.calendar.caldav_connect_failed"), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
-    pub fn disconnect_caldav_account(&mut self, account_id: &str, cx: &mut dyn Host) {
+    pub fn disconnect_caldav_account(&mut self, account_id: &str, cx: &mut Context<Self>) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Err(error) = crate::caldav_sync::disconnect_caldav(&mut accounts, account_id) {
-            self.raise_notice(error, None, cx);
+            self.raise_notice(error, cx);
             return;
         }
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     pub fn toggle_caldav_calendar_selected(
         &mut self,
         account_id: &str,
         calendar_id: &str,
-        cx: &mut dyn Host,
+        cx: &mut Context<Self>,
     ) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Some(calendar) = accounts.caldav_account_mut(account_id).and_then(|account| {
@@ -119,10 +113,15 @@ impl AppState {
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
-    pub fn connect_ics_subscription(&mut self, url: String, summary: String, cx: &mut dyn Host) {
+    pub fn connect_ics_subscription(
+        &mut self,
+        url: String,
+        summary: String,
+        cx: &mut Context<Self>,
+    ) {
         let store = self.store.clone();
         let connecting = runtime::spawn(async move {
             let mut accounts = load_calendar_accounts(&store);
@@ -130,44 +129,46 @@ impl AppState {
             save_calendar_accounts(&store, &accounts).map_err(|error| describe_store(&error))?;
             Ok::<_, String>(id)
         });
-        let this = cx.handle();
-        cx.spawn(Box::pin(async move {
-            match connecting.await {
-                Ok(Ok(_)) => {
-                    this.update(move |state, cx| {
-                        state.raise_notice(tr("settings.calendar.ics_connected"), None, cx);
-                        state.refresh_calendar(cx);
-                        state.forget_calendar_cache();
-                        state.load_calendar_week(cx);
-                        state.changed(cx);
-                    })
-                    .await;
-                }
-                Ok(Err(error)) => {
-                    this.update(move |state, cx| state.raise_notice(error, None, cx))
-                        .await;
-                }
-                Err(_) => {
-                    this.update(move |state, cx| {
-                        state.raise_notice(tr("settings.calendar.ics_connect_failed"), None, cx);
-                    })
-                    .await;
-                }
+        cx.spawn(async move |this, cx| match connecting.await {
+            Ok(Ok(_)) => {
+                this.update(cx, |state, cx| {
+                    state.raise_notice(tr("settings.calendar.ics_connected"), cx);
+                    state.refresh_calendar(cx);
+                    state.forget_calendar_cache();
+                    state.load_calendar_week(cx);
+                    cx.notify();
+                })
+                .ok();
             }
-        }));
+            Ok(Err(error)) => {
+                this.update(cx, |state, cx| state.raise_notice(error, cx))
+                    .ok();
+            }
+            Err(_) => {
+                this.update(cx, |state, cx| {
+                    state.raise_notice(tr("settings.calendar.ics_connect_failed"), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
-    pub fn disconnect_ics_subscription(&mut self, subscription_id: &str, cx: &mut dyn Host) {
+    pub fn disconnect_ics_subscription(&mut self, subscription_id: &str, cx: &mut Context<Self>) {
         let mut accounts = load_calendar_accounts(&self.store);
         accounts.disconnect_ics(subscription_id);
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
-    pub fn toggle_ics_subscription_selected(&mut self, subscription_id: &str, cx: &mut dyn Host) {
+    pub fn toggle_ics_subscription_selected(
+        &mut self,
+        subscription_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Some(subscription) = accounts
             .ics_subscriptions
@@ -180,17 +181,17 @@ impl AppState {
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
-    pub fn set_home_calendar(&mut self, home: CalendarRef, cx: &mut dyn Host) {
+    pub fn set_home_calendar(&mut self, home: CalendarRef, cx: &mut Context<Self>) {
         let mut accounts = load_calendar_accounts(&self.store);
         accounts.home = home;
         let _ = save_calendar_accounts(&self.store, &accounts);
-        self.changed(cx);
+        cx.notify();
     }
 
-    pub fn toggle_write_target(&mut self, target: CalendarRef, cx: &mut dyn Host) {
+    pub fn toggle_write_target(&mut self, target: CalendarRef, cx: &mut Context<Self>) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Some(index) = accounts
             .write_targets
@@ -202,14 +203,14 @@ impl AppState {
             accounts.write_targets.push(target);
         }
         let _ = save_calendar_accounts(&self.store, &accounts);
-        self.changed(cx);
+        cx.notify();
     }
 
     pub fn toggle_google_calendar_selected(
         &mut self,
         account_id: &str,
         calendar_id: &str,
-        cx: &mut dyn Host,
+        cx: &mut Context<Self>,
     ) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Some(calendar) = accounts.google_account_mut(account_id).and_then(|account| {
@@ -224,11 +225,16 @@ impl AppState {
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     /// Group check box: turn every calendar of one Google account on or off.
-    pub fn set_google_account_selected(&mut self, account_id: &str, on: bool, cx: &mut dyn Host) {
+    pub fn set_google_account_selected(
+        &mut self,
+        account_id: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Some(account) = accounts.google_account_mut(account_id) {
             for calendar in &mut account.calendars {
@@ -238,17 +244,17 @@ impl AppState {
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
-    pub fn toggle_outlook_calendar_selected(&mut self, cx: &mut dyn Host) {
+    pub fn toggle_outlook_calendar_selected(&mut self, cx: &mut Context<Self>) {
         let mut accounts = load_calendar_accounts(&self.store);
         accounts.outlook_selected = !accounts.outlook_selected;
         let _ = save_calendar_accounts(&self.store, &accounts);
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     /// One of the mailbox's other calendars, or a group calendar.
@@ -256,7 +262,7 @@ impl AppState {
         &mut self,
         calendar_id: &str,
         group: bool,
-        cx: &mut dyn Host,
+        cx: &mut Context<Self>,
     ) {
         let mut accounts = load_calendar_accounts(&self.store);
         if let Some(calendar) = accounts
@@ -275,7 +281,7 @@ impl AppState {
         &mut self,
         group: bool,
         selected: bool,
-        cx: &mut dyn Host,
+        cx: &mut Context<Self>,
     ) {
         let mut accounts = load_calendar_accounts(&self.store);
         if !group {
@@ -289,28 +295,30 @@ impl AppState {
         self.save_outlook_selection(&accounts, cx);
     }
 
-    fn save_outlook_selection(&mut self, accounts: &CalendarAccounts, cx: &mut dyn Host) {
+    fn save_outlook_selection(&mut self, accounts: &CalendarAccounts, cx: &mut Context<Self>) {
         let _ = save_calendar_accounts(&self.store, accounts);
         self.refresh_calendar(cx);
         self.forget_calendar_cache();
         self.load_calendar_week(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
-    pub fn reopen_google_connect(&mut self, cx: &mut dyn Host) {
+    pub fn reopen_google_connect(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.google_connect_pending.clone() {
-            crate::external_browser::open_url(cx, &self.store, &url);
+            self.update_app(cx, |app, cx| {
+                crate::external_browser::open_url(cx, &app.store, &url)
+            });
         }
     }
 
-    pub fn cancel_google_connect(&mut self, cx: &mut dyn Host) {
+    pub fn cancel_google_connect(&mut self, cx: &mut Context<Self>) {
         self.google_connect_generation = self.google_connect_generation.wrapping_add(1);
         self.google_connect_pending = None;
-        self.raise_notice(tr("settings.calendar.sign_in_cancelled"), None, cx);
-        self.changed(cx);
+        self.raise_notice(tr("settings.calendar.sign_in_cancelled"), cx);
+        cx.notify();
     }
 
-    pub fn connect_google_calendar(&mut self, cx: &mut dyn Host) {
+    pub fn connect_google_calendar(&mut self, cx: &mut Context<Self>) {
         if self.google_connect_pending.is_some() {
             self.reopen_google_connect(cx);
             return;
@@ -319,8 +327,7 @@ impl AppState {
         let store = self.store.clone();
         self.google_connect_generation = self.google_connect_generation.wrapping_add(1);
         let generation = self.google_connect_generation;
-        let this = cx.handle();
-        cx.spawn(Box::pin(async move {
+        cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn({
                 let store = store.clone();
                 let teams_account = teams_account.clone();
@@ -339,33 +346,34 @@ impl AppState {
             let (authorize_url, pending, listener, oauth) = match prepared.await {
                 Ok(Ok(value)) => value,
                 Ok(Err(error)) => {
-                    this.update(move |state, cx| {
+                    this.update(cx, |state, cx| {
                         clear_google_connect_if(state, generation);
-                        state.raise_notice(error, None, cx);
+                        state.raise_notice(error, cx);
                     })
-                    .await;
+                    .ok();
                     return;
                 }
                 Err(_) => {
-                    this.update(move |state, cx| {
+                    this.update(cx, |state, cx| {
                         clear_google_connect_if(state, generation);
-                        state.raise_notice(tr("settings.calendar.sign_in_start_failed"), None, cx);
+                        state.raise_notice(tr("settings.calendar.sign_in_start_failed"), cx);
                     })
-                    .await;
+                    .ok();
                     return;
                 }
             };
             let still_current = this
-                .update(move |state, cx| {
+                .update(cx, |state, cx| {
                     if state.google_connect_generation != generation {
                         return false;
                     }
                     state.google_connect_pending = Some(authorize_url.clone());
-                    crate::external_browser::open_url(cx, &state.store, &authorize_url);
-                    state.changed(cx);
+                    state.update_app(cx, |app, cx| {
+                        crate::external_browser::open_url(cx, &app.store, &authorize_url)
+                    });
+                    cx.notify();
                     true
                 })
-                .await
                 .unwrap_or(false);
             if !still_current {
                 return;
@@ -375,47 +383,48 @@ impl AppState {
             });
             match finished.await {
                 Ok(Ok(email)) => {
-                    this.update(move |state, cx| {
+                    this.update(cx, |state, cx| {
                         if state.google_connect_generation != generation {
                             return;
                         }
                         state.google_connect_pending = None;
                         let mut args = std::collections::HashMap::new();
                         args.insert("email".to_owned(), email);
-                        state.raise_notice(tr_args("settings.calendar.connected", &args), None, cx);
+                        state.raise_notice(tr_args("settings.calendar.connected", &args), cx);
                         state.refresh_calendar(cx);
-                        state.changed(cx);
+                        cx.notify();
                     })
-                    .await;
+                    .ok();
                 }
                 Ok(Err(error)) => {
-                    this.update(move |state, cx| {
+                    this.update(cx, |state, cx| {
                         if state.google_connect_generation != generation {
                             return;
                         }
                         state.google_connect_pending = None;
-                        state.raise_notice(error, None, cx);
-                        state.changed(cx);
+                        state.raise_notice(error, cx);
+                        cx.notify();
                     })
-                    .await;
+                    .ok();
                 }
                 Err(_) => {
-                    this.update(move |state, cx| {
+                    this.update(cx, |state, cx| {
                         if state.google_connect_generation != generation {
                             return;
                         }
                         state.google_connect_pending = None;
-                        state.raise_notice(tr("settings.calendar.sign_in_cancelled"), None, cx);
-                        state.changed(cx);
+                        state.raise_notice(tr("settings.calendar.sign_in_cancelled"), cx);
+                        cx.notify();
                     })
-                    .await;
+                    .ok();
                 }
             }
-        }));
+        })
+        .detach();
     }
 }
 
-fn clear_google_connect_if(state: &mut AppState, generation: u64) {
+fn clear_google_connect_if(state: &mut CalendarState, generation: u64) {
     if state.google_connect_generation == generation {
         state.google_connect_pending = None;
     }

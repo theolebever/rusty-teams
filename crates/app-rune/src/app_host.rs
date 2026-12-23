@@ -14,7 +14,7 @@ use std::time::Duration;
 use app_backend::backend::BackendEvent;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use state::app_state::{AppEvent, AppState, Mode};
+use state::app_state::{AppEvent, AppState, CalendarRequest, Mode};
 use state::host::{Host, Job, LocalTask, StateHandle, TaskHost};
 use store::Store;
 
@@ -156,11 +156,17 @@ pub fn frame<A: crate::types::Actions>(s: &mut crate::ui::UiState<A>, tx: &mut r
         app_backend::diagnostics::record_if_slow(&kind, started.elapsed());
     }
     let changed = app.pump();
-    // ponytail: only the outbox list reads the state's events yet; each migrated screen takes its own.
-    let outbox_changed = app
-        .take_events()
-        .iter()
-        .any(|event| matches!(event, AppEvent::Outbox(_)));
+    // ponytail: few events are read yet; each migrated screen takes its own.
+    let mut outbox_changed = false;
+    for event in app.take_events() {
+        match event {
+            AppEvent::Outbox(_) => outbox_changed = true,
+            AppEvent::Calendar(CalendarRequest::Session) => {
+                app.update(|state, cx| state.load_mailbox_locale(cx));
+            }
+            _ => {}
+        }
+    }
     for effect in app.take_effects() {
         match effect {
             Effect::OpenUrl(url) => {

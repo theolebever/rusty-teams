@@ -4,8 +4,10 @@ use app_base::regional::{self, FormatSources, RegionalPrefs, SystemFormat};
 use store::Store;
 
 use crate::Host;
-use crate::app_state::AppState;
-use crate::call::calendar_prefs::{CALENDAR_PREFS_KEY, CalendarPrefs};
+use crate::app_state::{AppEvent, AppState, CalendarRequest};
+use crate::call::calendar_prefs::{
+    CALENDAR_PREFS_KEY, CalendarPrefs, load_calendar_prefs, save_calendar_prefs,
+};
 use crate::format::{self, DateStyle};
 
 /// The saved choice. Before the first save, a first day set in the calendar settings carries over.
@@ -42,7 +44,7 @@ impl AppState {
             FormatSources {
                 system,
                 display_locale,
-                mailbox_locale: self.calendar_prefs.mailbox_locale.as_deref(),
+                mailbox_locale: self.mailbox_locale.as_deref(),
             },
         )
     }
@@ -53,6 +55,47 @@ impl AppState {
         format::set_date_style(Some(style));
     }
 
+    /// Read the mailbox language and keep it for the next start. For a host without the
+    /// calendar state, which reads it together with the work hours.
+    pub fn load_mailbox_locale(&mut self, cx: &mut dyn Host) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let read = crate::runtime::spawn(async move { engine.remote().working_hours().await });
+        let this = cx.handle();
+        cx.spawn(Box::pin(async move {
+            let Ok(result) = read.await else {
+                return;
+            };
+            this.update(move |state, cx| match result {
+                Ok(mailbox) => state.keep_mailbox_locale(mailbox.locale, cx),
+                Err(error) => {
+                    crate::diagnostics::record(format!("mailbox language not read: {error}"));
+                }
+            })
+            .await;
+        }));
+    }
+
+    fn keep_mailbox_locale(&mut self, locale: Option<String>, cx: &mut dyn Host) {
+        let mut prefs = load_calendar_prefs(&self.store);
+        if prefs.mailbox_locale != locale {
+            prefs.mailbox_locale.clone_from(&locale);
+            save_calendar_prefs(&self.store, &prefs);
+        }
+        self.set_mailbox_locale(locale, cx);
+    }
+
+    /// The mailbox language can move the first day of week and the date labels.
+    pub fn set_mailbox_locale(&mut self, locale: Option<String>, cx: &mut dyn Host) {
+        if self.mailbox_locale == locale {
+            return;
+        }
+        self.mailbox_locale = locale;
+        self.apply_regional_format();
+        self.changed(cx);
+    }
+
     pub fn set_regional_prefs(&mut self, prefs: RegionalPrefs, cx: &mut dyn Host) {
         if prefs == self.regional_prefs {
             return;
@@ -60,7 +103,7 @@ impl AppState {
         self.regional_prefs = prefs;
         regional::save(&self.store, &prefs);
         self.apply_regional_format();
-        self.reanchor_calendar(cx);
+        cx.emit(AppEvent::Calendar(CalendarRequest::WeekStart));
         self.changed(cx);
     }
 }
