@@ -67,7 +67,7 @@ fn deliver_claimed(shared: Arc<Shared>, engine: Arc<app_backend::backend::Engine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        for record in records
+        for mut record in records
             .into_iter()
             .filter(|record| claimed.contains(&record.id))
         {
@@ -78,7 +78,7 @@ fn deliver_claimed(shared: Arc<Shared>, engine: Arc<app_backend::backend::Engine
                 .remove(&record.id);
             let result = match state::outbox::outgoing_of(&record) {
                 Some(outgoing) if fresh => state::outbox::send(&engine, &record, &outgoing).await,
-                Some(outgoing) => state::outbox::resend(&engine, &record, &outgoing).await,
+                Some(outgoing) => state::outbox::resend(&engine, &mut record, &outgoing).await,
                 None => Err("The saved message could not be read".into()),
             };
             let saved = match result {

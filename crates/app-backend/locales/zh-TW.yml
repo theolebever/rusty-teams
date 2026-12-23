@@ -87,6 +87,7 @@ settings:
     preview_truncated: 僅顯示前 256 KB
     preview_binary: 這不是純文字檔案，無法在此預覽。
     preview_error: 無法讀取這個檔案。
+    open_folder_failed: 無法開啟這個資料夾。
     version: 版本
     platform: 平台
     locale: 語言與時區
@@ -333,6 +334,11 @@ settings:
       detail: "行事曆的週、月檢視與日期選擇器的起始星期"
       auto: "自動 (%{day})"
   chats:
+    customize_view: "自訂檢視"
+    viewing_chats_channels: "檢視聊天和頻道"
+    viewing_chats_channels_detail: "選擇聊天、團隊和頻道在側邊欄中的顯示方式。"
+    combined: "合併"
+    separate: "分開"
     channel_newest_first: "最新活動優先"
     channel_oldest_first: "最舊優先"
     channel_posts: "頻道貼文"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name}（來賓）"
   org_sign_in: 這個組織發生問題，請切換過去以深入了解。
+  org_live_blocked: 沒有來自此組織的通知。您組織的網路封鎖了這些通知。切換以查看新訊息。
   view_account: 檢視帳戶
   sign_out: "登出"
   switch_account: 切換帳戶
@@ -2798,8 +2805,6 @@ rune:
   session_expired: "您的 Teams 工作階段已過期。"
   sign_in_again: "重新登入"
   customize_view: 自訂檢視
-  combined: 合併
-  separate: 分開
   activity_search: 在活動中尋找
   calls_meetings: 通話和會議
   meeting_chats: 會議聊天

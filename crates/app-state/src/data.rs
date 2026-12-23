@@ -144,6 +144,7 @@ pub struct Directory {
     pub presence: HashMap<String, (PresenceKind, Instant)>,
     pub activity: HashMap<String, Activity>,
     pub off_work: HashSet<String>,
+    pub hide_offline_badge: HashSet<String>,
     pub last_active: HashMap<String, String>,
     pub presence_cached: HashMap<String, PresenceKind>,
     pub presence_requested: HashMap<String, Instant>,
@@ -268,6 +269,20 @@ impl Directory {
         wanted
     }
 
+    pub fn needs_image(&self, key: &str) -> bool {
+        !self.images.contains_key(key)
+            && !self.image_in_cooldown(key)
+            && !self.images_requested.contains(key)
+    }
+
+    pub fn needs_avatar(&self, user_id: &str) -> bool {
+        let failed_recently = self
+            .avatars_failed
+            .get(user_id)
+            .is_some_and(|failed| failed.elapsed() < IMAGE_RETRY_AFTER);
+        !self.avatars.contains_key(user_id) && !failed_recently
+    }
+
     pub fn images_to_request(&mut self, keys: impl IntoIterator<Item = String>) -> Vec<String> {
         keys.into_iter()
             .filter(|key| {
@@ -283,15 +298,7 @@ impl Directory {
         let mut seen = HashSet::new();
         user_ids
             .into_iter()
-            .filter(|user_id| {
-                let failed_recently = self
-                    .avatars_failed
-                    .get(user_id)
-                    .is_some_and(|failed| failed.elapsed() < IMAGE_RETRY_AFTER);
-                !self.avatars.contains_key(user_id)
-                    && !failed_recently
-                    && seen.insert(user_id.clone())
-            })
+            .filter(|user_id| self.needs_avatar(user_id) && seen.insert(user_id.clone()))
             .collect()
     }
 
@@ -383,6 +390,19 @@ impl Directory {
         }
     }
 
+    pub fn badge_presence_of(&self, user_id: &str) -> Presence {
+        let presence = self.presence_of(user_id);
+        self.mask_offline_badge(user_id, presence)
+    }
+
+    pub fn mask_offline_badge(&self, user_id: &str, presence: Presence) -> Presence {
+        if presence.kind() == PresenceKind::Offline && self.hide_offline_badge.contains(user_id) {
+            Presence::Live(PresenceKind::Unknown)
+        } else {
+            presence
+        }
+    }
+
     pub fn set_activity(&mut self, user_id: &str, activity: Option<Activity>) -> bool {
         match activity {
             Some(activity) => self.activity.insert(user_id.to_owned(), activity) != Some(activity),
@@ -411,6 +431,14 @@ impl Directory {
             None => self.last_active.remove(user_id).is_some(),
         };
         off_changed || last_changed
+    }
+
+    pub fn set_hide_offline_badge(&mut self, user_id: &str, hide: bool) -> bool {
+        if hide {
+            self.hide_offline_badge.insert(user_id.to_owned())
+        } else {
+            self.hide_offline_badge.remove(user_id)
+        }
     }
 
     pub fn status_label(&self, user_id: &str, presence: Presence) -> String {
@@ -486,25 +514,33 @@ impl Directory {
             .is_none_or(|(previous, _)| previous != kind)
     }
 
+    pub fn needs_presence(&self, user_id: &str, now: Instant, pushed: bool) -> bool {
+        let max_age = if pushed {
+            PUSHED_PRESENCE_MAX_AGE
+        } else {
+            PRESENCE_MAX_AGE
+        };
+        let fresh = |at: &Instant| now.duration_since(*at) < max_age;
+        let known_fresh = self.presence.get(user_id).is_some_and(|(_, at)| fresh(at));
+        let asked_fresh = self.presence_requested.get(user_id).is_some_and(fresh);
+        !known_fresh && !asked_fresh
+    }
+
+    pub fn presence_pending(&self, user_id: &str) -> bool {
+        self.presence_pending.contains(user_id)
+    }
+
     pub fn stale_presence(
         &self,
         user_ids: impl IntoIterator<Item = String>,
         now: Instant,
         pushed: bool,
     ) -> Vec<String> {
-        let max_age = if pushed {
-            PUSHED_PRESENCE_MAX_AGE
-        } else {
-            PRESENCE_MAX_AGE
-        };
         let mut seen = HashSet::new();
         user_ids
             .into_iter()
             .filter(|user_id| {
-                let fresh = |at: &Instant| now.duration_since(*at) < max_age;
-                let known_fresh = self.presence.get(user_id).is_some_and(|(_, at)| fresh(at));
-                let asked_fresh = self.presence_requested.get(user_id).is_some_and(fresh);
-                !known_fresh && !asked_fresh && seen.insert(user_id.clone())
+                self.needs_presence(user_id, now, pushed) && seen.insert(user_id.clone())
             })
             .collect()
     }
@@ -702,17 +738,26 @@ pub fn is_one_on_one(chat: &ChatRecord) -> bool {
     chat.kind.eq_ignore_ascii_case("oneOnOne")
 }
 
-pub fn others(chat: &ChatRecord, me: Option<&Person>) -> Vec<(Option<String>, String)> {
+fn other_members<'a>(
+    chat: &'a ChatRecord,
+    me: Option<&'a Person>,
+) -> impl Iterator<Item = &'a store::MemberRecord> {
     let notes = is_notes_chat(&chat.id);
-    chat.members
-        .iter()
-        .filter(|member| {
-            notes
-                || match (&member.user_id, me) {
-                    (Some(user_id), Some(me)) => *user_id != me.user_id,
-                    _ => true,
-                }
-        })
+    chat.members.iter().filter(move |member| {
+        notes
+            || match (&member.user_id, me) {
+                (Some(user_id), Some(me)) => *user_id != me.user_id,
+                _ => true,
+            }
+    })
+}
+
+pub fn first_other_user_id<'a>(chat: &'a ChatRecord, me: Option<&'a Person>) -> Option<&'a str> {
+    other_members(chat, me).find_map(|member| member.user_id.as_deref())
+}
+
+pub fn others(chat: &ChatRecord, me: Option<&Person>) -> Vec<(Option<String>, String)> {
+    other_members(chat, me)
         .map(|member| (member.user_id.clone(), member.display_name.clone()))
         .collect()
 }
@@ -721,12 +766,13 @@ pub fn one_on_one_bot(chat: &ChatRecord, me: Option<&Person>) -> Option<(Option<
     if !is_one_on_one(chat) {
         return None;
     }
-    match others(chat, me).as_slice() {
-        [(Some(user_id), name)] if is_bot_id(user_id) => {
-            Some((Some(user_id.clone()), name.clone()))
-        }
-        _ => None,
+    let mut iter = other_members(chat, me);
+    let first = iter.next()?;
+    if iter.next().is_some() {
+        return None;
     }
+    let user_id = first.user_id.as_deref().filter(|id| is_bot_id(id))?;
+    Some((Some(user_id.to_owned()), first.display_name.clone()))
 }
 
 pub fn existing_one_on_one<'chats>(
@@ -736,16 +782,14 @@ pub fn existing_one_on_one<'chats>(
 ) -> Option<&'chats ChatRecord> {
     chats.iter().find(|chat| {
         is_one_on_one(chat)
-            && others(chat, me)
-                .iter()
-                .any(|(member_id, _)| member_id.as_deref() == Some(user_id))
+            && other_members(chat, me).any(|member| member.user_id.as_deref() == Some(user_id))
     })
 }
 
 pub fn face_members(chat: &ChatRecord, me: Option<&Person>) -> Vec<(Option<String>, String)> {
-    others(chat, me)
-        .into_iter()
+    other_members(chat, me)
         .take(MEMBER_FACE_LIMIT)
+        .map(|member| (member.user_id.clone(), member.display_name.clone()))
         .collect()
 }
 
@@ -1022,7 +1066,17 @@ pub fn fetch_avatars(engine: &Arc<Engine>, user_ids: Vec<String>) -> Done {
 
 pub fn refresh_presence(engine: &Arc<Engine>, user_ids: Vec<String>) -> Done {
     let engine = engine.clone();
-    run(async move { engine.refresh_presence(&user_ids).await })
+    run(async move {
+        let outcome = engine.refresh_presence(&user_ids).await;
+        // without this line a failed read just leaves the old status standing, nobody sees it
+        if let Err(error) = &outcome {
+            crate::diagnostics::record(format!(
+                "presence: read of {} people failed: {error}",
+                user_ids.len()
+            ));
+        }
+        outcome
+    })
 }
 
 pub fn watch_presence(engine: &Arc<Engine>, user_ids: Vec<String>) -> Done {
@@ -1596,6 +1650,33 @@ mod tests {
         assert_eq!(
             restarted.presence_of("missing"),
             Presence::Live(PresenceKind::Unknown)
+        );
+    }
+
+    #[test]
+    fn offline_badge_is_hidden_only_when_marked() {
+        let mut directory = Directory::default();
+        directory.set_presence("no-device", PresenceKind::Offline);
+        directory.set_hide_offline_badge("no-device", true);
+        directory.set_presence("with-device", PresenceKind::Offline);
+        directory.set_presence("online", PresenceKind::Available);
+        directory.set_hide_offline_badge("online", true);
+
+        assert_eq!(
+            directory.presence_of("no-device"),
+            Presence::Live(PresenceKind::Offline)
+        );
+        assert_eq!(
+            directory.badge_presence_of("no-device"),
+            Presence::Live(PresenceKind::Unknown)
+        );
+        assert_eq!(
+            directory.badge_presence_of("with-device"),
+            Presence::Live(PresenceKind::Offline)
+        );
+        assert_eq!(
+            directory.badge_presence_of("online"),
+            Presence::Live(PresenceKind::Available)
         );
     }
 

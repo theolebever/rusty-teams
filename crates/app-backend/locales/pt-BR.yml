@@ -68,6 +68,7 @@ settings:
     preview_truncated: Mostrando os primeiros 256 KB
     preview_binary: Este arquivo não é texto simples e não pode ser visualizado aqui.
     preview_error: Não foi possível ler este arquivo.
+    open_folder_failed: Não foi possível abrir esta pasta.
     version: Versão
     platform: Plataforma
     locale: Idioma e fuso horário
@@ -280,6 +281,11 @@ settings:
       detail: "Semanas, meses e seletores de data do calendário começam neste dia"
       auto: "Automático (%{day})"
   chats:
+    customize_view: "Personalizar exibição"
+    viewing_chats_channels: "Exibição de chats e canais"
+    viewing_chats_channels_detail: "Escolha como chats, equipes e canais aparecem na barra lateral."
+    combined: "Combinada"
+    separate: "Separada"
     density: Densidade das mensagens
     read_receipts: Confirmações de leitura
     message_actions: Mostrar ações da mensagem ao clicar com o botão direito

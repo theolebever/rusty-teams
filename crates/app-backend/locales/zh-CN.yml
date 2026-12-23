@@ -87,6 +87,7 @@ settings:
     preview_truncated: 仅显示前 256 KB
     preview_binary: 此文件不是纯文本文件，无法在此预览。
     preview_error: 无法读取此文件。
+    open_folder_failed: 无法打开此文件夹。
     version: 版本
     platform: 平台
     locale: 语言和时区
@@ -333,6 +334,11 @@ settings:
       detail: "日历的周视图、月视图和日期选取器均以这一天为每周的第一天"
       auto: "自动（%{day}）"
   chats:
+    customize_view: "自定义视图"
+    viewing_chats_channels: "查看聊天和频道"
+    viewing_chats_channels_detail: "选择聊天、团队和频道在侧栏中的显示方式。"
+    combined: "合并"
+    separate: "分开"
     channel_newest_first: "最新活动在前"
     channel_oldest_first: "最早的在前"
     channel_posts: "频道帖子"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name}（来宾）"
   org_sign_in: 此组织出现问题。切换到该组织以了解详情。
+  org_live_blocked: 没有来自此组织的通知。你的组织网络阻止了它们。切换以查看新消息。
   view_account: 查看帐户
   sign_out: "注销"
   switch_account: 切换帐户
@@ -2798,8 +2805,6 @@ rune:
   session_expired: "你的 Teams 会话已过期。"
   sign_in_again: "重新登录"
   customize_view: 自定义视图
-  combined: 合并
-  separate: 分开
   activity_search: 在活动中查找
   calls_meetings: 通话和会议
   meeting_chats: 会议聊天

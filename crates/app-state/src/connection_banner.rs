@@ -340,6 +340,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             guest,
+            member: false,
         };
         let mut orgs = Orgs {
             active: Some("bbbb-02".into()),

@@ -87,6 +87,7 @@ settings:
     preview_truncated: Es werden die ersten 256 KB angezeigt
     preview_binary: Diese Datei ist kein Klartext und kann hier nicht angezeigt werden.
     preview_error: Diese Datei konnte nicht gelesen werden.
+    open_folder_failed: Dieser Ordner konnte nicht geöffnet werden.
     version: Version
     platform: Plattform
     locale: Sprache und Zeitzone
@@ -333,6 +334,11 @@ settings:
       detail: "Wochen, Monate und Datumsauswahl im Kalender beginnen an diesem Tag"
       auto: "Automatisch (%{day})"
   chats:
+    customize_view: "Ansicht anpassen"
+    viewing_chats_channels: "Anzeige von Chats und Kanälen"
+    viewing_chats_channels_detail: "Wählen Sie, wie Chats, Teams und Kanäle in der Seitenleiste angezeigt werden."
+    combined: "Kombiniert"
+    separate: "Getrennt"
     channel_newest_first: "Neueste Aktivität zuerst"
     channel_oldest_first: "Älteste zuerst"
     channel_posts: "Kanalbeiträge"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (Gast)"
   org_sign_in: Bei dieser Organisation ist ein Problem aufgetreten. Wechseln Sie zu dieser Organisation, um weitere Informationen zu erhalten.
+  org_live_blocked: Keine Benachrichtigungen von dieser Organisation. Das Netzwerk Ihrer Organisation blockiert sie. Wechseln Sie, um neue Nachrichten zu sehen.
   view_account: Konto anzeigen
   sign_out: "Abmelden"
   switch_account: Konto wechseln
@@ -2799,8 +2806,6 @@ rune:
   session_expired: "Ihre Teams-Sitzung ist abgelaufen."
   sign_in_again: "Erneut anmelden"
   customize_view: Ansicht anpassen
-  combined: Kombiniert
-  separate: Getrennt
   activity_search: In Aktivitäten suchen
   calls_meetings: Anrufe und Besprechungen
   meeting_chats: Besprechungschats

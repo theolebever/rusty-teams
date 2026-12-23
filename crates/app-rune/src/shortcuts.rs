@@ -216,7 +216,7 @@ pub fn on_key<A: Actions + 'static>(s: &mut UiState<A>, ev: &KeyEvent, tx: &mut 
         return true;
     }
     let physical = tx.physical_key();
-    let Some((_, _, action)) = bindings(s.chatlist.combined).find(|(_, key, _)| {
+    let Some((_, _, action)) = bindings(crate::view_chatlist::combined(s)).find(|(_, key, _)| {
         Chord::parse(&chord(key)).is_ok_and(|chord| chord.matches_tx(ev, tx))
             || physical_match(key, ev.mods, physical)
     }) else {
@@ -362,7 +362,7 @@ fn step_conversation<A: Actions>(
     tx: &mut Tx,
 ) -> bool {
     let current = s.selected.clone();
-    let target = if s.screens.screen == Screen::Teams && !s.chatlist.combined {
+    let target = if s.screens.screen == Screen::Teams && !crate::view_chatlist::combined(s) {
         let Some(app) = crate::view_chatlist::app(s) else {
             return false;
         };
@@ -441,10 +441,10 @@ fn dialog<A: Actions + 'static>(s: &UiState<A>) -> El {
     let mut list = col().w_full().px(16.0).pb(12.0).gap(2.0);
     for group in Group::ALL {
         let mut rows: Vec<(String, String)> = Vec::new();
-        for (shortcut, key, _) in bindings(s.chatlist.combined) {
+        for (shortcut, key, _) in bindings(crate::view_chatlist::combined(s)) {
             // The table's own key is the one listed; alternates are bound, not shown.
             let own = rail_key(
-                s.chatlist.combined,
+                crate::view_chatlist::combined(s),
                 shortcut.command,
                 shortcut.keys_for_platform(),
             );
@@ -670,9 +670,13 @@ mod tests {
 
     #[test]
     fn calendar_follows_its_rail_position() {
-        let mut rt = rt();
+        let mut rt = demo();
         for (combined, key) in [(false, '4'), (true, '3')] {
-            rt.update(|s, _| s.chatlist.combined = combined);
+            rt.update(|s, _| {
+                crate::view_chatlist::update(s, |state, cx| {
+                    state.set_chat_section(teams_core::ChatSection::CombinedView, combined, cx)
+                })
+            });
             press(&mut rt, Key::Command(key), ctrl());
             assert_eq!(rt.state.screens.screen, Screen::Calendar);
             press(&mut rt, Key::Command('2'), ctrl());

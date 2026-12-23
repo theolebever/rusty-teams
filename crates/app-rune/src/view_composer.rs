@@ -49,7 +49,7 @@ pub struct Compose {
     /// The delivery options, opened from the "+" menu.
     pub delivery_menu: bool,
     /// Conversation and text last handed to `Actions::save_draft`.
-    saved: Option<(
+    pub(crate) saved: Option<(
         String,
         crate::types::Composed,
         Vec<teams_core::FileReference>,

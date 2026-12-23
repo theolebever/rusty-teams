@@ -271,6 +271,8 @@ pub struct MediaState {
     pub viewer_state: crate::image_viewer::State,
     pub clipboard_image: Option<Vec<u8>>,
     attachments: HashMap<SendTarget, Vec<Attachment>>,
+    /// Chats that got another id, old to new, for uploads that end after the change.
+    rekeyed: HashMap<String, String>,
 }
 
 impl Default for MediaState {
@@ -299,6 +301,7 @@ impl Default for MediaState {
             viewer_state: Default::default(),
             clipboard_image: None,
             attachments: HashMap::new(),
+            rekeyed: HashMap::new(),
         }
     }
 }
@@ -463,6 +466,37 @@ impl MediaState {
         self.attachments.remove(target);
     }
 
+    /// Moves the attachments of a chat, uploading ones too, to its new id.
+    pub fn rekey_chat(&mut self, old: &str, new: &str) {
+        self.rekeyed.insert(old.to_owned(), new.to_owned());
+        let targets: Vec<SendTarget> = self
+            .attachments
+            .keys()
+            .filter(|target| target.conversation_id == old)
+            .cloned()
+            .collect();
+        for target in targets {
+            let files = self.attachments.remove(&target).unwrap_or_default();
+            self.attachments
+                .entry(self.current(&target))
+                .or_default()
+                .extend(files);
+        }
+    }
+
+    /// `target` under the id its chat has now.
+    fn current(&self, target: &SendTarget) -> SendTarget {
+        let mut target = target.clone();
+        // An id can change again; the length bounds a loop between two ids.
+        for _ in 0..self.rekeyed.len() {
+            let Some(new) = self.rekeyed.get(&target.conversation_id) else {
+                break;
+            };
+            target.conversation_id.clone_from(new);
+        }
+        target
+    }
+
     pub fn restore_files(&mut self, target: SendTarget, files: Vec<FileReference>) {
         let pending = self.attachments.entry(target).or_default();
         for reference in files {
@@ -505,7 +539,8 @@ impl MediaState {
         name: &str,
         result: Result<FileReference, String>,
     ) {
-        let pending = self.attachments.get_mut(target).and_then(|files| {
+        let target = self.current(target);
+        let pending = self.attachments.get_mut(&target).and_then(|files| {
             files.iter_mut().find(|file| {
                 file.path.is_none()
                     && file.reference.is_none()
@@ -528,6 +563,7 @@ impl MediaState {
         path: PathBuf,
         result: Result<UploadedFile, String>,
     ) -> Option<UploadedFile> {
+        let target = self.current(&target);
         let pending = self.attachments.get_mut(&target).and_then(|files| {
             files
                 .iter_mut()
@@ -566,6 +602,7 @@ pub fn open_picker<A: Actions + 'static>(
                 }
                 match result {
                     Ok(Some(path)) => {
+                        let target = s.media.current(&target);
                         let pending = s.media.attachments.entry(target.clone()).or_default();
                         if pending.iter().any(|file| file.path.as_ref() == Some(&path)) {
                             return;

@@ -358,6 +358,7 @@ pub fn layer<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
         for contact in contacts {
             let label = match contact.kind {
                 ContactKind::Email => "Email",
+                ContactKind::Chat => "Chat",
                 ContactKind::WorkPhone | ContactKind::MobilePhone => "Phone",
                 ContactKind::Office => "Office",
             };
@@ -461,6 +462,7 @@ mod tests {
             company: None,
             office_location: None,
             email: None,
+            user_principal_name: None,
             work_phones: vec![],
             mobile_phone: None,
             manager: None,

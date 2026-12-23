@@ -85,6 +85,7 @@ settings:
     preview_truncated: 最初の 256 KB を表示しています
     preview_binary: このファイルはプレーン テキストではないため、ここではプレビューできません。
     preview_error: このファイルを読み込めませんでした。
+    open_folder_failed: このフォルダーを開けませんでした。
     version: バージョン
     platform: プラットフォーム
     locale: 言語とタイム ゾーン
@@ -307,6 +308,11 @@ settings:
       detail: "予定表の週・月と日付の選択はこの曜日から始まります"
       auto: "自動 (%{day})"
   chats:
+    customize_view: "ビューのカスタマイズ"
+    viewing_chats_channels: "チャットとチャネルの表示"
+    viewing_chats_channels_detail: "チャット、チーム、チャネルをサイドバーに表示する方法を選択します。"
+    combined: "結合"
+    separate: "個別"
     channel_newest_first: "新しいアクティビティ順"
     channel_oldest_first: "古い順"
     channel_posts: "チャネルの投稿"
@@ -1255,6 +1261,7 @@ status:
 status_menu:
   guest_org: "%{name} (ゲスト)"
   org_sign_in: この組織で問題が発生しました。詳細を確認するには切り替えてください。
+  org_live_blocked: この組織からの通知は届きません。所属組織のネットワークがブロックしています。新しいメッセージを確認するには切り替えてください。
   view_account: アカウントを表示
   sign_out: "サインアウト"
   switch_account: アカウントを切り替える

@@ -5,6 +5,7 @@
 //! A host without an entity system (Rune) implements it on a plain struct.
 
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,6 +24,10 @@ pub trait Host {
     /// A handle that spawned tasks use to get back to the state.
     fn handle(&mut self) -> StateHandle;
     fn open_url(&mut self, url: &str);
+    /// Opens a folder in the file manager. A host without its own way shows it in its parent.
+    fn open_folder(&mut self, folder: &Path) {
+        crate::downloads::reveal_in_file_manager(folder);
+    }
     fn write_clipboard(&mut self, text: String);
     /// Ends the app, e.g. after a restart into another org was started.
     fn quit(&mut self);
@@ -157,6 +162,10 @@ mod gpui_host {
 
         fn open_url(&mut self, url: &str) {
             App::open_url(self, url);
+        }
+
+        fn open_folder(&mut self, folder: &std::path::Path) {
+            App::open_with_system(self, folder);
         }
 
         fn write_clipboard(&mut self, text: String) {

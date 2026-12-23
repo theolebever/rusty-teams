@@ -48,7 +48,7 @@ pub struct State {
 
 /// The combined view filters channels with the chat filter; the Teams screen has its own.
 fn channel_filter<A: Actions>(s: &UiState<A>) -> ChannelFilter {
-    if s.chatlist.combined {
+    if crate::view_chatlist::combined(s) {
         ChannelFilter {
             text: s.chatlist.filter.text.clone(),
             unread_only: s.chatlist.filters.contains(&Pill::Unread),
@@ -420,7 +420,7 @@ pub(crate) fn teams<A: Actions + 'static>(s: &UiState<A>) -> El {
         .iter()
         .flat_map(|entry| &entry.channels)
         .any(|channel| app.running_meeting(&channel.id).is_some());
-    if s.chatlist.combined {
+    if crate::view_chatlist::combined(s) {
         list = list.child(section_header(
             s,
             TEAMS,
@@ -456,7 +456,7 @@ pub(crate) fn teams<A: Actions + 'static>(s: &UiState<A>) -> El {
             }
         }
     }
-    if !s.chatlist.combined {
+    if !crate::view_chatlist::combined(s) {
         list = list.child(plain_header(
             tr("settings.notifications.teams_channels"),
             live_any,

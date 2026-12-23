@@ -65,7 +65,6 @@ pub struct ChatListState {
     pub copy_link: Option<String>,
     pub folders: Vec<teams_core::ChatFolder>,
     pub more: bool,
-    pub combined: bool,
     customize: bool,
     pub filter_open: bool,
     pub filter: TextEdit,
@@ -91,22 +90,31 @@ fn pill_key(pill: Pill) -> &'static str {
     match pill {
         Pill::Unread => "unread",
         Pill::Chats => "chats",
+        Pill::Channels => "channels",
         Pill::Meetings => "meetings",
         Pill::Mentions => "mentions",
         Pill::Muted => "muted",
     }
 }
 
-fn current_filter(state: &ChatListState) -> ChatFilter {
+/// The Channels chip exists only in the combined view, so it filters nothing elsewhere.
+fn current_filter<A: Actions>(s: &UiState<A>) -> ChatFilter {
+    let combined = combined(s);
     ChatFilter {
-        text: state.filter.text.clone(),
-        pills: state.filters.clone(),
+        text: s.chatlist.filter.text.clone(),
+        pills: s
+            .chatlist
+            .filters
+            .iter()
+            .copied()
+            .filter(|pill| combined || *pill != Pill::Channels)
+            .collect(),
     }
 }
 
 /// Turns a filter chip on or off; a chip whose opposite is on stays off.
 pub(crate) fn toggle_filter<A: Actions>(s: &mut UiState<A>, pill: Pill) {
-    let mut filter = current_filter(&s.chatlist);
+    let mut filter = current_filter(s);
     filter.toggle(pill);
     s.chatlist.filters = filter.pills;
 }
@@ -125,6 +133,11 @@ pub(crate) fn update<A: Actions>(s: &mut UiState<A>, f: impl FnOnce(&mut AppStat
 
 pub(crate) fn app<A: Actions>(s: &UiState<A>) -> Option<&AppState> {
     s.app.as_ref().map(|app| &app.state)
+}
+
+/// The account's "show chats and channels together" setting.
+pub(crate) fn combined<A: Actions>(s: &UiState<A>) -> bool {
+    app(s).is_some_and(AppState::combined_chat_view)
 }
 
 fn previews_on(app: &AppState) -> bool {
@@ -148,7 +161,7 @@ pub(crate) fn sections<A: Actions>(s: &UiState<A>) -> Vec<Section> {
         now: chrono::Utc::now(),
         offset: app_base::format::Zone::Local,
     };
-    let filter = current_filter(&s.chatlist);
+    let filter = current_filter(s);
     if !filter.is_active() {
         return build_sections(&input);
     }
@@ -213,19 +226,20 @@ pub fn pane<A: Actions + 'static>(s: &UiState<A>, width: f32) -> El {
     if searching {
         list = list.child(crate::search::results_list(s));
     } else {
-        if !current_filter(&s.chatlist).is_active() {
+        if !current_filter(s).is_active() {
             list = list.child(quick_views(s));
         }
-        if s.chatlist.combined
-            && !s
-                .chatlist
-                .filters
+        let filters = current_filter(s).pills;
+        if combined(s)
+            && filters
                 .iter()
-                .any(|pill| matches!(pill, Pill::Chats | Pill::Meetings))
+                .all(|pill| matches!(pill, Pill::Unread | Pill::Channels))
         {
             list = list.child(crate::view_channels::teams(s));
         }
-        list = list.child(chat_sections(s));
+        if !filters.contains(&Pill::Channels) {
+            list = list.child(chat_sections(s));
+        }
     }
     col()
         .key("chats")
@@ -344,15 +358,19 @@ fn filter_chips<A: Actions + 'static>(s: &UiState<A>) -> El {
         .into_iter()
         .filter(|pill| s.chatlist.filters.contains(pill))
         .collect();
+    let primary: Vec<Pill> = Pill::PRIMARY
+        .into_iter()
+        .chain(combined(s).then_some(Pill::Channels))
+        .collect();
     col()
         .w_full()
-        .child(chips(s, &Pill::PRIMARY))
+        .child(chips(s, &primary))
         .children((!overflow.is_empty()).then(|| chips(s, &overflow)))
 }
 
 fn chips<A: Actions + 'static>(s: &UiState<A>, pills: &[Pill]) -> El {
     let mut bar = row().w_full().flex_wrap().px(16.0).pb(8.0).gap(6.0);
-    let filter = current_filter(&s.chatlist);
+    let filter = current_filter(s);
     for &pill in pills {
         let on = s.chatlist.filters.contains(&pill);
         bar = bar.child(
@@ -532,14 +550,20 @@ pub fn more_menu<A: Actions + 'static>(s: &UiState<A>) -> Option<El> {
             s.chatlist.customize = false;
         });
     if s.chatlist.customize {
-        for (key, combined) in [("rune.combined", true), ("rune.separate", false)] {
+        let current = combined(s);
+        for (key, combined) in [
+            ("settings.chats.combined", true),
+            ("settings.chats.separate", false),
+        ] {
             menu = menu.child(crate::controls::menu_item::<A>(
                 key,
                 &tr(key),
                 None,
-                s.chatlist.combined == combined,
+                current == combined,
                 move |s| {
-                    s.chatlist.combined = combined;
+                    update(s, |state, cx| {
+                        state.set_chat_section(ChatSection::CombinedView, combined, cx)
+                    });
                     s.chatlist.more = false;
                     s.chatlist.customize = false;
                     if !combined {
@@ -837,7 +861,7 @@ fn chat_sections<A: Actions + 'static>(s: &UiState<A>) -> El {
         return el();
     };
     let sections = sections(s);
-    let filter = current_filter(&s.chatlist);
+    let filter = current_filter(s);
     let menus = section_menu_targets(&sections, &app.directory, s.read_only);
     let mut rows = Vec::new();
     if filter.is_active() && chat_filter::has_no_matches(&sections, s.selected.as_deref()) {
@@ -1664,6 +1688,23 @@ pub(crate) mod tests {
         for section in sections_of(&rt) {
             assert!(section.items.iter().all(|item| item.unread.is_unread()
                 || Some(item.id.as_str()) == rt.state.selected.as_deref()));
+        }
+    }
+
+    #[test]
+    fn the_channels_chip_filters_only_in_the_combined_view() {
+        let mut rt = demo();
+        rt.update(|s, _| s.chatlist.filters.push(Pill::Channels));
+        for combined in [true, false] {
+            rt.update(|s, _| {
+                update(s, |state, cx| {
+                    state.set_chat_section(ChatSection::CombinedView, combined, cx)
+                })
+            });
+            frame(&mut rt);
+            assert_eq!(rt.find("filter-channels").is_some(), combined);
+            let pills = current_filter(&rt.state).pills;
+            assert_eq!(pills.contains(&Pill::Channels), combined);
         }
     }
 

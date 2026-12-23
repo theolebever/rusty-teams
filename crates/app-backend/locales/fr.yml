@@ -87,6 +87,7 @@ settings:
     preview_truncated: Affichage des 256 premiers Ko
     preview_binary: "Ce fichier n'est pas du texte brut et ne peut pas être prévisualisé ici."
     preview_error: Impossible de lire ce fichier.
+    open_folder_failed: Impossible d'ouvrir ce dossier.
     version: Version
     platform: Plateforme
     locale: Langue et fuseau horaire
@@ -333,6 +334,11 @@ settings:
       detail: Les semaines, les mois et les sélecteurs de date du calendrier commencent ce jour-là
       auto: "Automatique (%{day})"
   chats:
+    customize_view: "Personnaliser l’affichage"
+    viewing_chats_channels: "Affichage des conversations et des canaux"
+    viewing_chats_channels_detail: "Choisissez comment afficher les conversations, équipes et canaux dans la barre latérale."
+    combined: "Combiné"
+    separate: "Séparé"
     channel_newest_first: "Activité la plus récente d'abord"
     channel_oldest_first: "Plus anciens d'abord"
     channel_posts: "Publications des canaux"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (Invité)"
   org_sign_in: Un problème est survenu avec cette organisation. Changez de compte pour en savoir plus.
+  org_live_blocked: Aucune notification de cette organisation. Le réseau de votre organisation les bloque. Changez de compte pour voir les nouveaux messages.
   view_account: Afficher le compte
   sign_out: "Se déconnecter"
   switch_account: "Changer de compte"
@@ -2799,8 +2806,6 @@ rune:
   session_expired: Votre session Teams a expiré.
   sign_in_again: Se reconnecter
   customize_view: Personnaliser la vue
-  combined: Combinée
-  separate: Séparée
   activity_search: Rechercher dans l’activité
   calls_meetings: Appels et réunions
   meeting_chats: Conversations de réunion

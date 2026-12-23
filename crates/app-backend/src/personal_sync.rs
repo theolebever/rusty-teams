@@ -7,15 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chatsvc::personal::{
-    PersonalCookieTransport, conversations_page_url, fetch_conversations_page, fetch_messages,
-    fetch_thread, fetch_updates, sync_token_from_updates,
+    PersonalCookieTransport, conversations_page_url, fetch_conversations_page, fetch_folders,
+    fetch_messages, fetch_thread, fetch_updates, sync_token_from_updates,
 };
+use chatsvc::{Folder, FolderKind, Folders};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::{PersonalAccountCheck, Session, SessionConfig, Transport};
-use store::{MemberRecord, Store, UNKNOWN_USER_NAME};
+use store::{FolderRecord, MemberRecord, Store, UNKNOWN_USER_NAME};
 use teams_core::native::{
     NativeMember, aggregator_members, chat_type, graph_chat, graph_chat_from_aggregator,
     graph_member, graph_message,
@@ -26,6 +27,7 @@ use crate::backend::{BackendEvent, ConnectionState, EventSender};
 
 const CONNECT_RETRY: Duration = Duration::from_secs(8);
 const SYNC_INTERVAL: Duration = Duration::from_secs(8);
+const FOLDERS_SYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// Same budget as the Linux/macOS browser start: a page that is not ready yet is not a logout.
 const PERSONAL_UNVERIFIED_WAIT: Duration = Duration::from_secs(20);
 const UNVERIFIED_POLL: Duration = Duration::from_millis(250);
@@ -46,7 +48,9 @@ pub const PERSONAL_CACHE_USER: &str = "personal.user";
 /// Teams user id the current personal session reported.
 pub const PERSONAL_CACHE_USER_LIVE: &str = "personal.user.live";
 const META_DISPLAY_NAME: &str = "me_display_name";
-const META_TENANT_ID: &str = "me_tenant_id";
+// "me_tenant_id" could hold another member tenant than the home one, before the home tenant
+// was told apart from them.
+const META_TENANT_ID: &str = "me_home_tenant_id";
 /// Chats whose newest messages still have to be read. Kept over a restart: the chat row already
 /// names the new message, so nothing else would tell that reading it failed.
 const META_TO_READ: &str = "personal.chats_to_read";
@@ -171,6 +175,7 @@ struct SyncCache {
     read_failures: HashMap<String, ReadFailure>,
     rosters: Rosters,
     full_conversations_synced: bool,
+    last_folders_sync: Option<Instant>,
 }
 
 /// The signed-in display name recorded by [`remember_me`], for the outbox's personal send
@@ -390,8 +395,24 @@ async fn sync_once(
             Err(error) => Err(error),
         }
     };
-    let (csa_result, conversations_result) =
-        tokio::join!(csa, fetch_all_conversations(&lanes[1], max_pages));
+    let should_sync_folders = cache
+        .last_folders_sync
+        .is_none_or(|at| at.elapsed() >= FOLDERS_SYNC_INTERVAL);
+    let folders_fut = async {
+        if should_sync_folders {
+            Some(fetch_folders(&lanes[2]).await)
+        } else {
+            None
+        }
+    };
+    let (csa_result, conversations_result, folders_result) = tokio::join!(
+        csa,
+        fetch_all_conversations(&lanes[1], max_pages),
+        folders_fut
+    );
+    if folders_result.is_some() {
+        cache.last_folders_sync = Some(Instant::now());
+    }
     let mut name_hints = HashMap::new();
     let updates = match csa_result {
         Ok(updates) => {
@@ -423,6 +444,17 @@ async fn sync_once(
         (Err(csa_error), Err(_)) => return Err(csa_error),
     };
     let (updates, conversations) = conversations;
+    let mut folders_changed = false;
+    if let Some(result) = folders_result {
+        match result {
+            Ok(folders) => {
+                folders_changed = store_personal_folders(store, &folders);
+            }
+            Err(error) => {
+                crate::diagnostics::record(format!("personal folders: not refreshed: {error}"));
+            }
+        }
+    }
     collect_name_hints_from_conversations(&conversations, &mut name_hints);
 
     let my_user_id = store.meta(META_USER_ID).ok().flatten().unwrap_or_default();
@@ -452,7 +484,26 @@ async fn sync_once(
     )
     .await;
 
-    let chats = merge_chats(csa_chats, chatsvc_chats);
+    let mut chats = merge_chats(csa_chats, chatsvc_chats);
+    let hidden_until = collect_hidden_until(updates.as_ref(), &conversations);
+    let mut hidden_ids = Vec::new();
+    chats.retain(|chat| {
+        let is_hidden = hidden_until.get(&chat.id).is_some_and(|&until_ms| {
+            chat.last_message_at
+                .is_none_or(|last| last.timestamp_millis() <= until_ms)
+        });
+        if is_hidden {
+            hidden_ids.push(chat.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let removed_hidden = if hidden_ids.is_empty() {
+        0
+    } else {
+        store.remove_chats(&hidden_ids).unwrap_or(0)
+    };
     if cache
         .read_up_to_since
         .is_none_or(|since| since.elapsed() >= REREAD_INTERVAL)
@@ -486,6 +537,8 @@ async fn sync_once(
         .collect();
     if !changed_chats.is_empty() {
         let _ = store.upsert_chats(&changed_chats);
+    }
+    if !changed_chats.is_empty() || folders_changed || removed_hidden > 0 {
         let _ = events.send(BackendEvent::Core(CoreEvent::SidebarChanged));
     }
 
@@ -517,8 +570,11 @@ async fn sync_once(
             .filter(|chat| read.contains(&chat.id))
             .map(|chat| (chat.id.clone(), last_message_of(chat))),
     );
-    // Names only arrive with messages, so a pass that fetched nothing has nothing to retitle.
-    if fetched > 0 && enrich_titles_from_messages(store, &my_user_id) {
+    // Names and previews come from stored messages. Run preview backfill on every pass where
+    // messages were fetched or when a chat still has a blank preview / deleted latest message.
+    let titles_changed = fetched > 0 && enrich_titles_from_messages(store, &my_user_id);
+    let previews_changed = backfill_missing_previews(store, &to_read);
+    if titles_changed || previews_changed {
         let _ = events.send(BackendEvent::Core(CoreEvent::SidebarChanged));
     }
     Ok(())
@@ -542,6 +598,51 @@ async fn fetch_all_conversations(
         next_url = page.next_url;
     }
     Ok(all)
+}
+
+fn timestamp_ms_field(value: &Value, key: &str) -> Option<i64> {
+    let field = value.get(key)?;
+    let ms = field
+        .as_i64()
+        .or_else(|| field.as_str().and_then(|text| text.trim().parse().ok()))?;
+    (ms > 0).then_some(ms)
+}
+
+fn hidden_until_from_chat(chat: &Value) -> Option<i64> {
+    let props = chat.get("properties");
+    [
+        timestamp_ms_field(chat, "historyHiddenTime"),
+        timestamp_ms_field(chat, "clearHistoryTime"),
+        props.and_then(|p| timestamp_ms_field(p, "historyHiddenTime")),
+        props.and_then(|p| timestamp_ms_field(p, "clearHistoryTime")),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
+/// Collects `historyHiddenTime` / `clearHistoryTime` (epoch ms) from CSA updates and chatsvc
+/// conversations so hidden/cleared personal chats stay out of the list until a newer message
+/// arrives (matching `hidden_chats.rs` for work accounts).
+fn collect_hidden_until(updates: Option<&Value>, conversations: &[Value]) -> HashMap<String, i64> {
+    let mut hidden: HashMap<String, i64> = HashMap::new();
+    let csa_chats = updates
+        .and_then(|u| u.get("chats"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for chat in csa_chats.chain(conversations.iter()) {
+        let Some(id) = chat.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(until_ms) = hidden_until_from_chat(chat) {
+            hidden
+                .entry(id.to_owned())
+                .and_modify(|existing| *existing = (*existing).max(until_ms))
+                .or_insert(until_ms);
+        }
+    }
+    hidden
 }
 
 /// Turns the CSA `chats` array into store rows.
@@ -569,6 +670,7 @@ fn map_csa_chats(
                 .collect();
             let graph = graph_chat_from_aggregator(chat, members)?;
             let mut record = chat_record(&graph, my_user_id);
+            record.read_from_server = false;
             keep_local_read(stored.get(store, &record.id).as_ref(), &mut record);
             Some(record)
         })
@@ -884,6 +986,7 @@ fn chat_record_from_conversation(
         .collect();
     let graph = graph_chat(&normalized, graph_members)?;
     let mut record = chat_record(&graph, my_user_id);
+    record.read_from_server = false;
     if thread_properties.is_none() && record.picture_url.is_none() {
         if let Some(existing) = stored {
             record.picture_url = existing.picture_url.clone();
@@ -1206,6 +1309,83 @@ async fn fetch_changed_messages(
         read.insert(chat_id);
     }
     read
+}
+
+/// Backfills `last_message_preview` / `last_message_deleted` from the newest stored message
+/// for personal chats whose list row arrived with no preview (such as voice notes or deleted
+/// messages). Returns `true` when any chat row changed.
+fn backfill_missing_previews(store: &Store, pending: &HashSet<String>) -> bool {
+    let Ok(chats) = store.recent_chats(TRACKED_CHATS) else {
+        return false;
+    };
+    let mut updated = Vec::new();
+    for mut chat in chats.into_iter().filter(|chat| !pending.contains(&chat.id)) {
+        let Ok(messages) = store.messages(&chat.id, None, 1) else {
+            continue;
+        };
+        let Some(latest) = messages.first() else {
+            continue;
+        };
+        if let Some(chat_at) = chat.last_message_at
+            && latest.created_at < chat_at
+        {
+            continue;
+        }
+        if latest.deleted {
+            if !chat.last_message_deleted {
+                chat.last_message_deleted = true;
+                chat.last_message_preview = None;
+                chat.preview_at = Some(latest.created_at);
+                updated.push(chat);
+            }
+            continue;
+        }
+        if !chat.last_message_deleted
+            && chat
+                .last_message_preview
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            continue;
+        }
+        if chat.last_message_deleted
+            && chat
+                .last_message_at
+                .is_some_and(|chat_at| latest.created_at <= chat_at)
+        {
+            continue;
+        }
+        chat.last_message_deleted = false;
+        let preview = teams_core::preview_text(&latest.body_html)
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                let files = teams_core::files(latest);
+                if files
+                    .iter()
+                    .any(|file| file.kind == teams_core::FileKind::Image)
+                {
+                    Some(teams_core::IMAGE_PREVIEW.to_owned())
+                } else if !files.is_empty() {
+                    Some(teams_core::FILE_PREVIEW.to_owned())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                latest
+                    .attachments_json
+                    .contains("application/vnd.microsoft.card.audio")
+                    .then(|| teams_core::AUDIO_PREVIEW.to_owned())
+            });
+        if let Some(preview) = preview {
+            chat.last_message_preview = Some(preview);
+            chat.last_message_sender_id = latest.sender_id.clone();
+            chat.last_message_sender_name = latest.sender_name.clone();
+            chat.preview_at = Some(latest.created_at);
+            updated.push(chat);
+        }
+    }
+    !updated.is_empty() && store.upsert_chats(&updated).is_ok()
 }
 
 /// Keeps the delta token returned by CSA so the next pass asks only for changes.
@@ -1697,6 +1877,51 @@ fn needs_member_title(title: &str, kind: &str) -> bool {
         || title == UNKNOWN_USER_NAME
         || title == "(only you)"
         || title.split(", ").any(|part| part == UNKNOWN_USER_NAME)
+}
+
+fn folder_records_from_folders(folders: &Folders) -> Vec<FolderRecord> {
+    folders.folders.iter().map(folder_record).collect()
+}
+
+fn folder_record(folder: &Folder) -> FolderRecord {
+    let kind = match folder.kind {
+        FolderKind::Favorites => "Favorites",
+        FolderKind::UserCreated => "UserCreated",
+        FolderKind::Recent => "RecentChats",
+        FolderKind::Meeting => "MeetingChats",
+        FolderKind::Muted => "MutedChats",
+    };
+    FolderRecord {
+        id: folder.id.clone(),
+        name: folder.name.clone(),
+        kind: kind.to_owned(),
+        expanded: folder.expanded,
+        conversation_ids: folder.conversation_ids.clone(),
+    }
+}
+
+fn store_personal_folders(store: &Store, folders: &Folders) -> bool {
+    let previous = store.folders().ok();
+    let expanded_by_id: HashMap<&str, bool> = previous
+        .iter()
+        .flatten()
+        .map(|folder| (folder.id.as_str(), folder.expanded))
+        .collect();
+    let mut records = folder_records_from_folders(folders);
+    // Match existing local toggles before comparing so unchanged folders skip the write.
+    for record in &mut records {
+        if let Some(&expanded) = expanded_by_id.get(record.id.as_str()) {
+            record.expanded = expanded;
+        }
+    }
+    if previous.as_ref() == Some(&records) {
+        return false;
+    }
+    if let Err(error) = store.replace_folders_preserving_expanded(&records) {
+        log::warn!("personal folders: store update failed: {error}");
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -2250,6 +2475,53 @@ mod tests {
     }
 
     #[test]
+    fn store_personal_folders_persists_favorites_and_custom_sections() {
+        let store = Store::open_in_memory().unwrap();
+        let folders = Folders {
+            hierarchy_version: 3,
+            order: vec!["fav".into(), "custom".into(), "recent".into()],
+            folders: vec![
+                Folder {
+                    id: "fav".into(),
+                    name: "Favorites".into(),
+                    kind: FolderKind::Favorites,
+                    expanded: true,
+                    conversation_ids: vec!["19:fav-a@thread.v2".into(), "48:notes".into()],
+                },
+                Folder {
+                    id: "custom".into(),
+                    name: "Projects".into(),
+                    kind: FolderKind::UserCreated,
+                    expanded: false,
+                    conversation_ids: vec!["19:proj-a@thread.v2".into()],
+                },
+                Folder {
+                    id: "recent".into(),
+                    name: "Recent".into(),
+                    kind: FolderKind::Recent,
+                    expanded: true,
+                    conversation_ids: Vec::new(),
+                },
+            ],
+        };
+        assert!(store_personal_folders(&store, &folders));
+        assert!(!store_personal_folders(&store, &folders));
+        store.set_folder_expanded("fav", false).unwrap();
+        assert!(!store_personal_folders(&store, &folders));
+        let stored = store.folders().unwrap();
+        assert_eq!(stored.len(), 3);
+        assert_eq!(stored[0].kind, "Favorites");
+        assert!(!stored[0].expanded);
+        assert_eq!(
+            stored[0].conversation_ids,
+            vec!["19:fav-a@thread.v2".to_owned(), "48:notes".to_owned()]
+        );
+        assert_eq!(stored[1].kind, "UserCreated");
+        assert!(!stored[1].expanded);
+        assert_eq!(stored[2].kind, "RecentChats");
+    }
+
+    #[test]
     fn connect_waits_on_unverified_and_stops_on_mismatch() {
         assert_eq!(
             connect_personal_check(PersonalAccountCheck::Match, None),
@@ -2341,5 +2613,39 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(updated.title, "Ada Example (You)");
+    }
+
+    #[test]
+    fn collect_hidden_until_reads_history_hidden_and_clear_history_times() {
+        let updates = json!({
+            "chats": [
+                {
+                    "id": "19:hidden@thread.v2",
+                    "historyHiddenTime": "1700000005000"
+                },
+                {
+                    "id": "19:visible@thread.v2"
+                }
+            ]
+        });
+        let conversations = vec![
+            json!({
+                "id": "19:cleared@thread.v2",
+                "properties": {
+                    "clearHistoryTime": "1700000009000"
+                }
+            }),
+            json!({
+                "id": "19:hidden@thread.v2",
+                "properties": {
+                    "historyHiddenTime": 1_700_000_004_000_i64,
+                    "clearHistoryTime": 0
+                }
+            }),
+        ];
+        let hidden = collect_hidden_until(Some(&updates), &conversations);
+        assert_eq!(hidden.get("19:hidden@thread.v2"), Some(&1_700_000_005_000));
+        assert_eq!(hidden.get("19:cleared@thread.v2"), Some(&1_700_000_009_000));
+        assert!(!hidden.contains_key("19:visible@thread.v2"));
     }
 }

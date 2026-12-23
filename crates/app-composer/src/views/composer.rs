@@ -10,7 +10,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     input::{
         InlineToken, InputContent, InputEvent, InputState, RangeDecorationCollection,
-        TextDecorationCollection, TextareaMode, TextareaState,
+        TextDecoration, TextDecorationCollection, TextareaMode, TextareaState,
     },
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -266,6 +266,8 @@ pub struct Composer {
     uploads: HashMap<u64, UploadHandle>,
     demo_failed: HashSet<u64>,
     carry_images_into: Option<String>,
+    preserve_stored_draft: Option<String>,
+    kept_target_draft: Option<String>,
     draft_save: Option<Task<()>>,
     draft_writes: drafts::DraftWrites,
     saved_images: Option<drafts::ImageFingerprint>,
@@ -418,6 +420,8 @@ impl Composer {
             uploads: HashMap::new(),
             demo_failed: HashSet::new(),
             carry_images_into: None,
+            preserve_stored_draft: None,
+            kept_target_draft: None,
             draft_save: None,
             draft_writes: drafts::DraftWrites::default(),
             saved_images: None,
@@ -721,7 +725,24 @@ impl Composer {
     /// Ctrl+Z / Ctrl+Y move through the composer's own history; the input's is never used.
 
     fn refresh_style(&mut self, cx: &mut Context<Self>) {
-        let style = draft_style(&self.draft, cx.theme().mono_font_family.clone());
+        let mut style = draft_style(&self.draft, cx.theme().mono_font_family.clone());
+        style.text.extend(
+            self.input
+                .read(cx)
+                .tokens()
+                .iter()
+                .filter(|span| span.token().is_displayed_as_text())
+                .map(|span| {
+                    TextDecoration::new(
+                        span.range(),
+                        HighlightStyle {
+                            color: Some(theme::mention_text()),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..Default::default()
+                        },
+                    )
+                }),
+        );
         let (text, ranges) = &self.decorations;
         text.set(style.text, cx);
         ranges.set(style.ranges, cx);
@@ -1165,6 +1186,7 @@ impl Composer {
         self.set_placeholder(&tr("composer.placeholder"), window, cx);
         if self.conversation_id.as_deref() != Some(conversation_id) {
             self.save_draft_now(cx);
+            self.preserve_stored_draft = None;
             self.draft_save = None;
             self.saved_images = None;
             self.draft_before_edit = None;
@@ -1193,10 +1215,15 @@ impl Composer {
             self.format_popup = None;
             self.format_overflow = false;
             self.reset_importance();
+            let kept_draft = self.kept_target_draft.take().as_deref() == Some(conversation_id);
             if !carry {
                 self.load_stored_draft(window, cx);
+            } else if kept_draft {
+                self.preserve_stored_draft = Some(conversation_id.to_owned());
             }
             cx.notify();
+        } else {
+            self.carry_images_into = None;
         }
     }
 
@@ -1279,25 +1306,6 @@ impl Composer {
     fn compose(&self, cx: &App) -> Outgoing {
         let state = self.input.read(cx);
         let mut draft = self.current_draft(cx);
-        let mentions: Vec<MentionInput> = state
-            .tokens()
-            .iter()
-            .filter_map(|span| {
-                let input = self.mention_inputs.get(span.token().id().as_ref())?.clone();
-                // Shortening a name can make it match an earlier literal @name.
-                let offset = span.range().start;
-                if self.editing.is_some()
-                    || draft
-                        .text()
-                        .get(..offset)
-                        .is_some_and(|prefix| prefix.contains(&format!("@{}", input.text)))
-                {
-                    input.at_offset(&draft, offset)
-                } else {
-                    Some(input)
-                }
-            })
-            .collect();
         let image_spans: Vec<(Range<usize>, u64)> = state
             .tokens()
             .iter()
@@ -1308,14 +1316,24 @@ impl Composer {
             .filter(|(_, id)| self.tray.image(*id).is_some())
             .map(|(_, id)| *id)
             .collect();
-        for (range, _) in image_spans
+        let removed_images: Vec<Edit> = image_spans
             .iter()
-            .rev()
             .filter(|(_, id)| self.tray.image(*id).is_none())
-        {
+            .map(|(range, _)| (range.clone(), String::new()))
+            .collect();
+        for (range, _) in removed_images.iter().rev() {
             draft.replace(range.clone(), "");
         }
         draft.take_edits();
+        let mentions: Vec<MentionInput> = state
+            .tokens()
+            .iter()
+            .filter_map(|span| {
+                let mut input = self.mention_inputs.get(span.token().id().as_ref())?.clone();
+                input.text = span.token().text().strip_prefix('@')?.to_owned();
+                input.at_offset(&draft, map_offset(&removed_images, span.range().start))
+            })
+            .collect();
         let mut draft = draft.trimmed();
         let attachments_apply = self.editing.is_none();
         if self.undone_value.as_deref() != Some(state.value().as_ref())
@@ -1360,8 +1378,17 @@ impl Composer {
         }
     }
 
+    fn is_draft_blank(&self, cx: &App) -> bool {
+        let value = self.input.read(cx).value();
+        if self.draft.text() == value.as_ref() {
+            self.draft.is_blank()
+        } else {
+            Draft::plain(&value).is_blank()
+        }
+    }
+
     fn can_send(&self, cx: &App) -> bool {
-        let has_text = !self.current_draft(cx).is_blank();
+        let has_text = !self.is_draft_blank(cx);
         if self.editing.is_some() {
             return has_text;
         }
@@ -1436,6 +1463,8 @@ impl Composer {
         self.close_announcement(window, cx);
         if was_editing {
             self.restore_draft_before_edit(window, cx);
+        } else if self.preserve_stored_draft.is_some() {
+            self.load_stored_draft(window, cx);
         }
         cx.emit(ComposerEvent::Submit(Box::new(outgoing)));
         cx.notify();
@@ -1455,7 +1484,10 @@ impl Composer {
             };
             self.mention_counter += 1;
             let token_id = format!("mention-{}", self.mention_counter);
-            let token = InlineToken::new(token_id.clone(), text[range.clone()].to_owned());
+            let mut token = InlineToken::new(token_id.clone(), text[range.clone()].to_owned());
+            if matches!(mention.target, teams_core::MentionTarget::User { .. }) {
+                token = token.display_as_text();
+            }
             if let Ok(next) = content.clone().with_token(range.clone(), token) {
                 content = next;
                 self.mention_inputs

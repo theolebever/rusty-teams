@@ -324,10 +324,8 @@ fn main() {
             directory.join(app_backend::diagnostics::DIAGNOSTICS_FILE),
         );
         // After a sign-out, before the store opens: the account's files and its WebView2 go.
-        if let Some(key) = state::sign_out::finish_pending(&directory, || {
-            Ok(state::sign_out::WEBVIEW_FOLDERS
-                .map(|name| directory.join(name))
-                .to_vec())
+        if let Some(key) = state::sign_out::finish_pending(&directory, |retry| {
+            Ok(state::sign_out::webview_profiles(&directory, retry))
         }) {
             let _ = SIGN_OUT_NOTICE.set(key);
         }

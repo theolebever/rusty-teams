@@ -55,6 +55,7 @@ pub struct CallWindowView {
     last_stage_mode: Option<StageMode>,
     last_stage_size: Option<(f32, f32)>,
     last_maximized: Option<bool>,
+    last_window_title: Option<String>,
     _app_subscription: Subscription,
     _media_subscription: Subscription,
     _activation_subscription: Subscription,
@@ -103,6 +104,7 @@ impl CallWindowView {
             last_stage_mode: None,
             last_stage_size: None,
             last_maximized: None,
+            last_window_title: None,
             _app_subscription: app_subscription,
             _media_subscription: media_subscription,
             _activation_subscription: activation_subscription,
@@ -110,8 +112,12 @@ impl CallWindowView {
     }
 
     fn sync_call_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (CallChat::from_state(self.app.read(cx)), &self.call_chat) {
-            (Some(wanted), Some((open, _))) if &wanted == open => {}
+        match (CallChat::from_state(self.app.read(cx)), &mut self.call_chat) {
+            (Some(wanted), Some((open, view)))
+                if *open == wanted || wanted.matches_view(view.read(cx)) =>
+            {
+                *open = wanted;
+            }
             (Some(wanted), _) => {
                 let app = self.app.clone();
                 let view = cx.new(|cx| ConversationView::for_call(app, &wanted, window, cx));
@@ -354,7 +360,10 @@ impl Render for CallWindowView {
         .filter(|open| *open)
         .count();
         let title = call_window_title(state);
-        window.set_window_title(&title);
+        if self.last_window_title.as_deref() != Some(title.as_str()) {
+            window.set_window_title(&title);
+            self.last_window_title = Some(title.clone());
+        }
         let window_width = f32::from(window.viewport_size().width);
         // The row is inset by ISLAND_GAP on both sides except in fullscreen.
         let call_width = if fullscreen {

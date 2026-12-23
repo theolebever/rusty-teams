@@ -280,7 +280,7 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
         .items_center()
         .gap(2.0);
     let activity_unread = crate::screens::bell_count(s);
-    let combined = s.chatlist.combined;
+    let combined = crate::view_chatlist::combined(s);
     // GPUI's rail: items the account context or the tenant has no use for stay off it.
     let shown = |screen: Screen| {
         let Some(app) = &s.app else {
@@ -295,7 +295,7 @@ pub fn rail<A: Actions + 'static>(s: &UiState<A>) -> El {
             _ => true,
         }
     };
-    // The combined view (Rune-only) lists channels with the chats, so it counts them there.
+    // The combined view lists channels with the chats, so it counts them there.
     let combined_channels = if combined {
         s.visible_channels()
             .filter(|(_, channel)| channel.unread)

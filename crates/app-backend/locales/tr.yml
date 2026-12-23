@@ -87,6 +87,7 @@ settings:
     preview_truncated: İlk 256 KB gösteriliyor
     preview_binary: Bu dosya düz metin değil, burada önizlenemez.
     preview_error: Bu dosya okunamadı.
+    open_folder_failed: Bu klasör açılamadı.
     version: Sürüm
     platform: Platform
     locale: Dil ve saat dilimi
@@ -333,6 +334,11 @@ settings:
       detail: Takvim haftaları, aylar ve tarih seçiciler bu günle başlar
       auto: Otomatik (%{day})
   chats:
+    customize_view: "Görünümü özelleştir"
+    viewing_chats_channels: "Sohbetleri ve kanalları görüntüleme"
+    viewing_chats_channels_detail: "Sohbetlerin, ekiplerin ve kanalların kenar çubuğunda nasıl görüneceğini seçin."
+    combined: "Birleşik"
+    separate: "Ayrı"
     channel_newest_first: Önce en yeni etkinlik
     channel_oldest_first: Önce en eski
     channel_posts: Kanal gönderileri
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (Konuk)"
   org_sign_in: "Bu kuruluşla ilgili bir sorun oluştu. Ayrıntılar için bu kuruluşa geçin."
+  org_live_blocked: Bu kuruluştan bildirim yok. Kuruluşunuzun ağı bunları engelliyor. Yeni iletileri görmek için geçiş yapın.
   view_account: Hesabı görüntüle
   sign_out: Oturumu kapat
   switch_account: Hesap değiştir
@@ -2799,8 +2806,6 @@ rune:
   session_expired: "Teams oturumunuzun süresi doldu."
   sign_in_again: "Yeniden oturum aç"
   customize_view: Görünümü özelleştir
-  combined: Birleşik
-  separate: Ayrı
   activity_search: Etkinlikte bul
   calls_meetings: Aramalar ve toplantılar
   meeting_chats: Toplantı sohbetleri

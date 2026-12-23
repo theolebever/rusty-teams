@@ -316,9 +316,9 @@ impl Shared {
                 self.publish(Update::Details(details));
                 self.publish(Update::Chats(chat_rows(sidebar.chats, Local::now())));
                 self.publish(Update::Teams(team_rows(sidebar.teams)));
-                self.publish(Update::SectionSettings(
-                    teams_core::stored_section_settings(engine.store()),
-                ));
+                if let Ok(settings) = teams_core::stored_section_settings(engine.store()) {
+                    self.publish(Update::SectionSettings(settings));
+                }
                 match engine.chat_folders() {
                     Ok(folders) => self.publish(Update::Folders(folders)),
                     Err(error) => {
@@ -1842,7 +1842,7 @@ impl Actions for Bridge {
                     .map_err(|error| error.to_string())?
                     .remove(&message_id)
                     .ok_or_else(|| "Original message is not cached".to_owned())?;
-                let mentions = teams_core::user_mention_inputs(&record);
+                let mentions = teams_core::editable_mention_inputs(&record);
                 engine
                     .edit_message_html(&conversation_id, &message_id, &html, &mentions)
                     .await
@@ -3055,6 +3055,18 @@ async fn forward(shared: Arc<Shared>, mut events: tokio_mpsc::UnboundedReceiver<
                             {
                                 shared.publish(Update::Activity(activity));
                             }
+                        }
+                        CoreEvent::ChatRekeyed {
+                            old_id,
+                            new_id,
+                            kept_target_draft,
+                        } => {
+                            refresh_sidebar(&engine, live, &mut directory);
+                            shared.publish(Update::ChatRekeyed {
+                                old_id: old_id.clone(),
+                                new_id: new_id.clone(),
+                                kept_target_draft: *kept_target_draft,
+                            });
                         }
                         CoreEvent::SidebarChanged | CoreEvent::FoldersChanged => {
                             refresh_sidebar(&engine, live, &mut directory);

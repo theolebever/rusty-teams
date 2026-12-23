@@ -87,6 +87,7 @@ settings:
     preview_truncated: Vengono mostrati i primi 256 KB
     preview_binary: Questo file non è testo semplice e non può essere visualizzato in anteprima qui.
     preview_error: Impossibile leggere questo file.
+    open_folder_failed: Impossibile aprire questa cartella.
     version: Versione
     platform: Piattaforma
     locale: Lingua e fuso orario
@@ -333,6 +334,11 @@ settings:
       detail: "Settimane del calendario, mesi e selettori di data iniziano da questo giorno"
       auto: "Automatico (%{day})"
   chats:
+    customize_view: "Personalizza visualizzazione"
+    viewing_chats_channels: "Visualizzazione di chat e canali"
+    viewing_chats_channels_detail: "Scegli come visualizzare chat, team e canali nella barra laterale."
+    combined: "Combinata"
+    separate: "Separata"
     channel_newest_first: Prima le attività più recenti
     channel_oldest_first: Prima i meno recenti
     channel_posts: Post del canale
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (Ospite)"
   org_sign_in: Si è verificato un problema con questa organizzazione. Passa a questo account per saperne di più.
+  org_live_blocked: Nessuna notifica da questa organizzazione. La rete della tua organizzazione le blocca. Passa a questa organizzazione per vedere i nuovi messaggi.
   view_account: Visualizza account
   sign_out: Disconnetti
   switch_account: Cambia account
@@ -2799,8 +2806,6 @@ rune:
   session_expired: "La sessione di Teams è scaduta."
   sign_in_again: "Accedi di nuovo"
   customize_view: Personalizza visualizzazione
-  combined: Combinata
-  separate: Separata
   activity_search: Cerca nelle attività
   calls_meetings: Chiamate e riunioni
   meeting_chats: Chat delle riunioni

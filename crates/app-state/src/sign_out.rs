@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Left in the data folder by a sign-out; the next start removes the account and then this file.
+/// Count-only, so an older build that parses the whole file as an integer still retries a full
+/// wipe instead of treating leftover profile paths as attempt zero.
 const MARKER_FILE: &str = "sign-out-pending";
+/// Leftover Flatpak/snap profile paths still to stop and erase. Older builds ignore this file.
+const LEFTOVER_FILE: &str = "sign-out-pending-profiles";
 /// Account files and folders in the data folder, besides the cache databases. Both contexts are
 /// covered: a personal sign-in keeps its images and its `account-context.json` too.
 const ACCOUNT_ENTRIES: [&str; 9] = [
@@ -103,70 +107,275 @@ pub fn relaunch(data_dir: &Path, arguments: Vec<OsString>) -> std::io::Result<()
     spawned.map(|_| ())
 }
 
+/// What the window's browser step adds to a wipe: the profiles to erase, and the ones a browser
+/// still holds, which stay for the next start.
+#[derive(Default)]
+pub struct Profiles {
+    pub erase: Vec<PathBuf>,
+    pub held: Vec<(PathBuf, String)>,
+}
+
+/// The [`Profiles`] of a Windows app: its WebView2 folders, which no browser holds at start.
+pub fn webview_profiles(data_dir: &Path, retry: Option<&[PathBuf]>) -> Profiles {
+    Profiles {
+        erase: retry.map_or_else(
+            || WEBVIEW_FOLDERS.map(|name| data_dir.join(name)).to_vec(),
+            <[PathBuf]>::to_vec,
+        ),
+        held: Vec::new(),
+    }
+}
+
 /// Runs at start, before the store opens: after a sign-out, removes the account's files in
-/// `data_dir`, and what `prepare` adds (the window's sign-in browser profiles). `prepare` runs
-/// first; its errors leave everything for the next start, as a running browser would sign the
-/// app back in.
+/// `data_dir`, and what `prepare` adds (the window's sign-in browser profiles). `prepare` gets
+/// `None` for a full wipe, or the leftover profiles of an earlier start to retry alone. Its
+/// errors leave everything for the next start, as a running browser would sign the app back in.
 ///
-/// When something cannot be removed the marker stays, so the next start tries again (up to
-/// [`MAX_ATTEMPTS`] starts). Returns the text key of the notice the window shows then.
+/// Account-file retries stay in the count-only marker. Leftover profiles stay in a sidecar, so
+/// an older build cannot replay them as a full wipe. Returns the text key of the notice the
+/// window shows then.
 pub fn finish_pending(
     data_dir: &Path,
-    prepare: impl FnOnce() -> Result<Vec<PathBuf>, Vec<String>>,
+    prepare: impl FnOnce(Option<&[PathBuf]>) -> Result<Profiles, Vec<String>>,
 ) -> Option<&'static str> {
-    let marker = data_dir.join(MARKER_FILE);
-    if !marker.exists() {
+    let marker = Some(data_dir.join(MARKER_FILE)).filter(|path| path.exists());
+    let leftover_file = Some(data_dir.join(LEFTOVER_FILE)).filter(|path| path.exists());
+    if marker.is_none() && leftover_file.is_none() {
         return None;
     }
-    let attempt = attempts(&std::fs::read_to_string(&marker).unwrap_or_default()) + 1;
+    let marker_text = marker
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let (leftover_text, leftover_read_error) =
+        match leftover_file.as_ref().map(std::fs::read_to_string) {
+            Some(Ok(text)) => (text, None),
+            Some(Err(error)) => (String::new(), Some(error.to_string())),
+            None => (String::new(), None),
+        };
+    let parsed = parse_marker(&marker_text);
+    let leftover = leftover_profiles(&leftover_text, &parsed.remaining, data_dir);
+    let attempt = parsed.attempts.max(parse_marker(&leftover_text).attempts) + 1;
     app_base::diagnostics::record(format!("sign-out: finishing, attempt {attempt}"));
-    let mut failed = remove_account(data_dir, prepare);
-    let context = data_dir.join(app_base::account_context::CONTEXT_FILE);
-    if context.exists() {
-        failed.push(format!("{}: still present", context.display()));
+    let successor = later_sign_in(marker.is_some(), data_dir);
+
+    if leftover_file.is_some() && leftover.is_empty() && marker.is_none() {
+        let failed =
+            leftover_read_error.unwrap_or_else(|| "leftover profile list unreadable".to_owned());
+        app_base::diagnostics::record(format!("sign-out: {failed}"));
+        if attempt < MAX_ATTEMPTS {
+            return Some("sign_out.incomplete");
+        }
+        let _ = std::fs::remove_file(data_dir.join(LEFTOVER_FILE));
+        return Some("sign_out.given_up");
     }
-    if failed.is_empty() {
-        let _ = std::fs::remove_file(&marker);
-        // Same prompt as a first start: leftover Work profiles must not adopt Work silently.
-        app_base::account_context::clear_and_skip_profile_detection_in(&context);
-        app_base::diagnostics::record("sign-out: account removed from this device");
+
+    let mut errors = Vec::new();
+    let mut remaining = Vec::new();
+    let mut aborted = false;
+    if successor {
+        app_base::diagnostics::record(
+            "sign-out: leftover profiles skipped, a later sign-in is using this account",
+        );
+    } else {
+        let retry = marker.is_none().then_some(leftover.as_slice());
+        match prepare(retry) {
+            Ok(profiles) => (errors, remaining) = wipe(data_dir, marker.is_some(), profiles),
+            Err(stopped) => {
+                errors = stopped;
+                aborted = true;
+            }
+        }
+    }
+    let context = data_dir.join(app_base::account_context::CONTEXT_FILE);
+    if !aborted
+        && !successor
+        && parsed.remaining.is_empty()
+        && leftover.is_empty()
+        && context.exists()
+    {
+        errors.push(format!("{}: still present", context.display()));
+        if !remaining.contains(&context) {
+            remaining.push(context.clone());
+        }
+    }
+
+    let (account_remaining, mut leftover_remaining) = split_outside_data_dir(remaining, data_dir);
+    if aborted {
+        leftover_remaining.extend(leftover);
+        leftover_remaining.sort();
+        leftover_remaining.dedup();
+    }
+    let needs_account_retry = !successor && (aborted || !account_remaining.is_empty());
+    let needs_leftover_retry = !successor && !leftover_remaining.is_empty();
+
+    if !needs_account_retry && !needs_leftover_retry {
+        let _ = std::fs::remove_file(data_dir.join(LEFTOVER_FILE));
+        if let Some(path) = &marker {
+            let _ = std::fs::remove_file(path);
+        }
+        if !successor {
+            app_base::account_context::clear_and_skip_profile_detection_in(&context);
+            app_base::diagnostics::record("sign-out: account removed from this device");
+        }
         return None;
     }
-    let failed = failed.join("; ");
-    if attempt < MAX_ATTEMPTS && std::fs::write(&marker, attempt.to_string()).is_ok() {
-        app_base::diagnostics::record(format!("sign-out: tries again on the next start: {failed}"));
-        return Some("sign_out.incomplete");
+
+    let failed = errors.join("; ");
+    if attempt < MAX_ATTEMPTS {
+        if !write_leftover(data_dir, attempt, &leftover_remaining) {
+            app_base::diagnostics::record(format!(
+                "sign-out: leftover list not saved, marker kept: {failed}"
+            ));
+            return Some("sign_out.incomplete");
+        }
+        let marker_ok = match &marker {
+            Some(path) if needs_account_retry => std::fs::write(path, attempt.to_string()).is_ok(),
+            Some(path) => {
+                let _ = std::fs::remove_file(path);
+                true
+            }
+            None => true,
+        };
+        if marker_ok {
+            app_base::diagnostics::record(format!(
+                "sign-out: tries again on the next start: {failed}"
+            ));
+            return Some("sign_out.incomplete");
+        }
     }
-    let _ = std::fs::remove_file(&marker);
+    let _ = std::fs::remove_file(data_dir.join(LEFTOVER_FILE));
+    if let Some(path) = &marker {
+        let _ = std::fs::remove_file(path);
+    }
     app_base::diagnostics::record(format!("sign-out: given up: {failed}"));
     Some("sign_out.given_up")
 }
 
-/// Removes the account's files and the prepared extras. Returns what could not be removed.
-fn remove_account(
-    data_dir: &Path,
-    prepare: impl FnOnce() -> Result<Vec<PathBuf>, Vec<String>>,
-) -> Vec<String> {
-    let extra = match prepare() {
-        Ok(extra) => extra,
-        Err(errors) => return errors,
-    };
-    remove_calendar_credentials(&account_paths(data_dir));
-    // Listed after the caches were read: opening one may have left its journal files.
-    let mut targets = account_paths(data_dir);
-    let context = data_dir.join(app_base::account_context::CONTEXT_FILE);
-    if !targets.contains(&context) {
-        targets.push(context);
+/// Removes the account's files (when `full`) and the profiles to erase, except the ones a
+/// browser holds. Returns the errors and the paths the next start must retry.
+fn wipe(data_dir: &Path, full: bool, profiles: Profiles) -> (Vec<String>, Vec<PathBuf>) {
+    let Profiles { mut erase, held } = profiles;
+    erase.retain(|path| !held.iter().any(|(held, _)| held == path));
+    let mut targets = Vec::new();
+    if full {
+        remove_calendar_credentials(&account_paths(data_dir));
+        // Listed after the caches were read: opening one may have left its journal files.
+        targets = account_paths(data_dir);
+        let context = data_dir.join(app_base::account_context::CONTEXT_FILE);
+        if !targets.contains(&context) {
+            targets.push(context);
+        }
+    } else {
+        remove_calendar_credentials(&erase);
     }
-    targets.extend(extra);
-    remove_all(&targets, Instant::now() + REMOVE_WAIT)
-        .into_iter()
-        .map(|(path, error)| format!("{}: {error}", path.display()))
-        .collect()
+    targets.extend(erase);
+    let mut errors = Vec::new();
+    let mut remaining = Vec::new();
+    for (path, error) in held {
+        errors.push(format!(
+            "leftover profile browser still running ({}): {error}",
+            path.display()
+        ));
+        if path.exists() {
+            remaining.push(path);
+        }
+    }
+    for (path, error) in remove_all(&targets, Instant::now() + REMOVE_WAIT) {
+        errors.push(format!("{}: {error}", path.display()));
+        remaining.push(path);
+    }
+    (errors, remaining)
 }
 
+/// First line is the attempt count; further lines are absolute paths still to remove (older
+/// builds wrote them into the marker).
+struct ParsedMarker {
+    attempts: u32,
+    remaining: Vec<PathBuf>,
+}
+
+fn parse_marker(marker_text: &str) -> ParsedMarker {
+    let mut lines = marker_text.lines();
+    let first = lines.next().unwrap_or("").trim();
+    let attempts = if first.is_empty() {
+        0
+    } else {
+        first.parse().unwrap_or(0)
+    };
+    let remaining = if first.is_empty() || first.parse::<u32>().is_ok() {
+        lines
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ParsedMarker {
+        attempts,
+        remaining,
+    }
+}
+
+fn format_marker(attempts: u32, remaining: &[PathBuf]) -> String {
+    let mut text = attempts.to_string();
+    for path in remaining {
+        text.push('\n');
+        text.push_str(&path.to_string_lossy());
+    }
+    text
+}
+
+fn leftover_profiles(
+    leftover_text: &str,
+    marker_remaining: &[PathBuf],
+    data_dir: &Path,
+) -> Vec<PathBuf> {
+    let mut paths = parse_marker(leftover_text).remaining;
+    paths.extend(
+        marker_remaining
+            .iter()
+            .filter(|path| !path.starts_with(data_dir))
+            .cloned(),
+    );
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn split_outside_data_dir(
+    remaining: Vec<PathBuf>,
+    data_dir: &Path,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    remaining
+        .into_iter()
+        .partition(|path| path.starts_with(data_dir))
+}
+
+/// With the marker still there the saved context is the one of the account to remove.
+fn later_sign_in(account_pending: bool, data_dir: &Path) -> bool {
+    !account_pending && successor_session_present(data_dir)
+}
+
+fn successor_session_present(data_dir: &Path) -> bool {
+    data_dir
+        .join(app_base::account_context::CONTEXT_FILE)
+        .exists()
+}
+
+fn write_leftover(data_dir: &Path, attempts: u32, remaining: &[PathBuf]) -> bool {
+    let path = data_dir.join(LEFTOVER_FILE);
+    if remaining.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return true;
+    }
+    std::fs::write(&path, format_marker(attempts, remaining)).is_ok()
+}
+
+#[cfg(test)]
 fn attempts(marker_text: &str) -> u32 {
-    marker_text.trim().parse().unwrap_or(0)
+    parse_marker(marker_text).attempts
 }
 
 /// The account's files and folders in the data folder. Logs, crash reports and caches that
@@ -276,14 +485,52 @@ mod tests {
     #[cfg(unix)]
     use super::remove_all;
     use super::{
-        account_paths, attempts, custom_session, finish_pending, is_account_entry, remove,
+        Profiles, account_paths, attempts, custom_session, finish_pending, is_account_entry,
+        leftover_profiles, parse_marker, remove, split_outside_data_dir, successor_session_present,
     };
+    use std::path::PathBuf;
 
     #[test]
     fn counts_the_starts_that_tried() {
         assert_eq!(attempts(""), 0);
         assert_eq!(attempts("2\n"), 2);
         assert_eq!(attempts("junk"), 0);
+    }
+
+    #[test]
+    fn an_empty_or_count_only_marker_means_a_full_wipe() {
+        let empty = parse_marker("");
+        assert_eq!(empty.attempts, 0);
+        assert!(empty.remaining.is_empty());
+        let count = parse_marker("2\n");
+        assert_eq!(count.attempts, 2);
+        assert!(count.remaining.is_empty());
+    }
+
+    #[test]
+    fn leftover_profiles_stay_out_of_the_count_only_marker() {
+        let data_dir = PathBuf::from("/home/joe/.local/share/RustyTeams");
+        let profile = PathBuf::from("/home/joe/snap/firefox/common/rusty-teams-firefox");
+        let cache = data_dir.join("cache.sqlite3");
+        let (account, leftover) =
+            split_outside_data_dir(vec![cache.clone(), profile.clone()], &data_dir);
+        assert_eq!(account, [cache]);
+        assert_eq!(leftover, [profile.clone()]);
+        let from_sidecar =
+            leftover_profiles(&format!("1\n{}\n", profile.display()), &[], &data_dir);
+        assert_eq!(from_sidecar, [profile.clone()]);
+        let from_old_marker = leftover_profiles("", &[profile.clone()], &data_dir);
+        assert_eq!(from_old_marker, [profile]);
+    }
+
+    #[test]
+    fn a_saved_account_context_counts_as_a_successor_session() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!successor_session_present(root.path()));
+        std::fs::write(root.path().join("cache.sqlite3"), b"x").unwrap();
+        assert!(!successor_session_present(root.path()));
+        std::fs::write(root.path().join("account-context.json"), b"{}").unwrap();
+        assert!(successor_session_present(root.path()));
     }
 
     #[test]
@@ -322,6 +569,7 @@ mod tests {
             "cachex.sqlite3",
             "cache.sqlite3.bak",
             "sign-out-pending",
+            "sign-out-pending-profiles",
             "cache.opened-pictures",
         ] {
             assert!(!is_account_entry(name), "{name}");
@@ -393,16 +641,28 @@ mod tests {
     fn a_pending_sign_out_removes_the_account_and_the_extras_then_the_marker() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path();
-        assert_eq!(finish_pending(data, || unreachable!("no marker")), None);
-        for file in ["cache.sqlite3", "diagnostics.log", "sign-out-pending"] {
+        assert_eq!(finish_pending(data, |_| unreachable!("no marker")), None);
+        for file in [
+            "cache.sqlite3",
+            "account-context.json",
+            "diagnostics.log",
+            "sign-out-pending",
+        ] {
             std::fs::write(data.join(file), b"").unwrap();
         }
         let profiles = super::WEBVIEW_FOLDERS.map(|name| data.join(name));
         for profile in &profiles {
             std::fs::create_dir(profile).unwrap();
         }
-        assert_eq!(finish_pending(data, || Ok(profiles.to_vec())), None);
+        assert_eq!(
+            finish_pending(data, |_| Ok(Profiles {
+                erase: profiles.to_vec(),
+                held: Vec::new()
+            })),
+            None
+        );
         assert!(!data.join("cache.sqlite3").exists());
+        assert!(!data.join("account-context.json").exists());
         assert!(profiles.iter().all(|profile| !profile.exists()));
         assert!(!data.join("sign-out-pending").exists());
         assert!(data.join("diagnostics.log").exists(), "logs stay");
@@ -414,7 +674,7 @@ mod tests {
         let data = root.path();
         std::fs::write(data.join("cache.sqlite3"), b"").unwrap();
         std::fs::write(data.join("sign-out-pending"), b"").unwrap();
-        let notice = finish_pending(data, || Err(vec!["still running".into()]));
+        let notice = finish_pending(data, |_| Err(vec!["still running".into()]));
         assert_eq!(notice, Some("sign_out.incomplete"));
         assert!(data.join("cache.sqlite3").exists());
         assert_eq!(

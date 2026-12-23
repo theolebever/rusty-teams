@@ -81,7 +81,7 @@ const REFRESH_SETTLE: Duration = Duration::from_secs(2);
 const REQUEST_COUNT_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const CALENDAR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CALENDAR_MIN_GAP: Duration = Duration::from_secs(30);
-const ORG_LIST_ATTEMPTS: usize = 5;
+const ORG_LIST_MAX_RETRY: Duration = Duration::from_secs(300);
 const REALTIME_RETRY: Duration = Duration::from_secs(15);
 /// Failed starts in a row double the wait up to this; each start looks up a token in the tab.
 const REALTIME_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -164,6 +164,12 @@ pub enum BackendEvent {
         org_id: String,
         needed: bool,
     },
+    /// The proxy in front of the browser blocks the live updates of another org (`blocked`), or
+    /// they work again.
+    OrgLiveBlocked {
+        org_id: String,
+        blocked: bool,
+    },
     /// Work path refused a personal MSA; the UI should persist the personal context and
     /// relaunch into the personal profile. `account` is the consumer account name when the
     /// work sign-in window resolved it.
@@ -205,6 +211,7 @@ impl BackendEvent {
             BackendEvent::GuestOrgRefused(_) => "GuestOrgRefused".into(),
             BackendEvent::OrgMessage(_) => "OrgMessage".into(),
             BackendEvent::OrgSignIn { .. } => "OrgSignIn".into(),
+            BackendEvent::OrgLiveBlocked { .. } => "OrgLiveBlocked".into(),
             BackendEvent::OrgGone(_) => "OrgGone".into(),
             BackendEvent::SwitchToPersonal { .. } => "SwitchToPersonal".into(),
             BackendEvent::RetryWithoutOsSso => "RetryWithoutOsSso".into(),
@@ -249,7 +256,7 @@ pub fn classify_core_error(error: &teams_core::Error) -> ConnectionState {
 /// A real refusal by Microsoft (e.g. MFA, `invalid_grant`) aborts any pending wait right away.
 fn session_error_state(error: &session::Error, renewal: &RenewalWait) -> ConnectionState {
     if error.teams_session_expired() {
-        renewal.expired()
+        renewal.expired_by(&error.to_string())
     } else {
         if error.refresh_refused() || matches!(error, session::Error::LoginRequired(_)) {
             renewal.abort();
@@ -367,8 +374,50 @@ fn retry_after(state: &ConnectionState) -> Duration {
     }
 }
 
+/// How many live starts in a row find the browser on the sign-in page before the app asks for
+/// it. One can be Teams that signs in by itself and only passes there.
+const SIGN_IN_PENDING_STARTS: u32 = 2;
+
+fn live_start_waits_for_sign_in(error: &chatsvc::Error) -> bool {
+    matches!(error, chatsvc::Error::Session(inner) if inner.sign_in_pending())
+}
+
+/// Time between two removals of a dead login. Teams needs some time to sign in again, and when
+/// that does not work a page that reloads every few seconds helps nobody.
+const FORGET_SIGN_IN_GAP: Duration = Duration::from_secs(120);
+
+fn may_forget_sign_in(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= FORGET_SIGN_IN_GAP)
+}
+
+/// Windows has no sign-in window that the app opens: the hidden WebView shows itself once Teams
+/// goes to the Microsoft page. With a dead login Teams stays on its cached chats and never goes.
+async fn send_teams_to_sign_in(session: &Session, last: &mut Option<Instant>) {
+    if !cfg!(windows) || !may_forget_sign_in(*last, Instant::now()) {
+        return;
+    }
+    match session.forget_dead_sign_in().await {
+        Ok(true) => {
+            *last = Some(Instant::now());
+            crate::diagnostics::record("live: Teams asked to sign in again, removed its old login");
+        }
+        Ok(false) => {}
+        Err(error) => {
+            crate::diagnostics::record(format!("live: old login not removed: {error}"));
+        }
+    }
+}
+
 pub(crate) fn live_start_refused(error: &chatsvc::Error) -> bool {
     matches!(error, chatsvc::Error::Session(inner) if inner.refresh_refused())
+}
+
+fn live_session_expired(error: &chatsvc::Error) -> bool {
+    matches!(error, chatsvc::Error::Session(inner) if inner.teams_session_expired())
+}
+
+pub(crate) fn live_start_blocked_by_proxy(error: &chatsvc::Error) -> bool {
+    matches!(error, chatsvc::Error::Session(inner) if inner.proxy_blocks_tokens())
 }
 
 /// What a sync that worked says about the connection: online, unless live updates are refused.
@@ -538,15 +587,11 @@ pub struct OrgOpener {
 }
 
 impl OrgOpener {
-    pub fn open(&self, tenant: &str, store: Arc<Store>) -> OpenOrg {
-        self.watches.opened(tenant);
+    pub fn open(&self, org: &crate::orgs::Org, store: Arc<Store>) -> OpenOrg {
+        self.watches.opened(&org.id);
         let (events, receiver) = mpsc::unbounded_channel();
-        let org = OrgBackend::open(
-            &self.home,
-            Some((tenant, &self.home_engine)),
-            store,
-            &events,
-        );
+        let owner = (!org.member).then_some(&self.home_engine);
+        let org = OrgBackend::open(&self.home, Some((org.id.as_str(), owner)), store, &events);
         let _ = events.send(BackendEvent::Calls(
             self.launcher.clone(),
             Arc::new(org.session.clone()),
@@ -675,7 +720,7 @@ impl OrgBackend {
     /// Builds the org's engine and hands it to the window.
     fn open(
         home: &Home,
-        guest: Option<(&str, &Arc<Engine>)>,
+        guest: Option<(&str, Option<&Arc<Engine>>)>,
         store: Arc<Store>,
         events: &EventSender,
     ) -> OrgBackend {
@@ -687,11 +732,11 @@ impl OrgBackend {
         let build = || {
             let graph = Graph::new(session.clone());
             let engine = match guest {
-                Some((_, owner)) => {
+                Some((_, Some(owner))) => {
                     SyncEngine::new(graph.with_home_drive(home.session.clone()), store.clone())
                         .with_home_engine(owner.clone())
                 }
-                None => SyncEngine::new(graph, store.clone()),
+                _ => SyncEngine::new(graph, store.clone()),
             };
             engine.with_folder_source(Arc::new(ChatsvcFolderSource::new(&session)))
         };
@@ -850,43 +895,54 @@ async fn msal_key_loop(session: Session) {
     }
 }
 
-/// Fetches the account's organizations once per start, retried a few times while sign-in settles,
-/// and keeps every guest org that has not been open live for notifications. An org left because
-/// its sign-in failed gets no watch either: its token searches would reload the shared Teams tab
-/// on every retry.
+/// Lists organizations after sign-in and keeps watches for the other organizations.
 async fn org_list(home: Session, watches: OrgWatches, events: EventSender) {
-    for _ in 0..ORG_LIST_ATTEMPTS {
+    let mut retry = CONNECT_RETRY;
+    loop {
         match chatsvc::list_tenants(&home).await {
             Ok(tenants) => {
-                let own_ids = crate::org_watch::own_ids(&home, &tenants).await;
-                let mut orgs = Vec::with_capacity(tenants.len());
-                for tenant in tenants {
-                    let org = crate::orgs::Org {
-                        id: tenant.id,
-                        name: tenant.name,
-                        guest: tenant.guest,
-                    };
-                    if org.guest {
-                        watches.start(
-                            &org.id,
-                            crate::org_watch::watch(
-                                home.in_tenant(&org.id),
-                                org.clone(),
-                                tenant.user_id,
-                                own_ids.clone(),
-                                events.clone(),
-                            ),
-                        );
+                let ambiguous = chatsvc::home_is_ambiguous(&tenants);
+                let home_user_id = if ambiguous {
+                    crate::org_watch::own_object_id(&home).await
+                } else {
+                    None
+                };
+                let tenants = chatsvc::settle_home(tenants, home_user_id.as_deref());
+                if !ambiguous || tenants.iter().any(|tenant| tenant.home) {
+                    let own_ids = crate::org_watch::own_ids(&home, &tenants).await;
+                    let mut orgs = Vec::with_capacity(tenants.len());
+                    for tenant in tenants {
+                        let org = crate::orgs::Org {
+                            id: tenant.id,
+                            name: tenant.name,
+                            guest: !tenant.home,
+                            member: !tenant.home && !tenant.guest,
+                        };
+                        if org.guest {
+                            watches.start(
+                                &org.id,
+                                crate::org_watch::watch(
+                                    home.in_tenant(&org.id),
+                                    org.clone(),
+                                    tenant.user_id,
+                                    own_ids.clone(),
+                                    events.clone(),
+                                ),
+                            );
+                        }
+                        orgs.push(org);
                     }
-                    orgs.push(org);
+                    let _ = events.send(BackendEvent::Orgs(orgs));
+                    return;
                 }
-                let _ = events.send(BackendEvent::Orgs(orgs));
-                return;
             }
             Err(error) => {
                 crate::diagnostics::record(format!("orgs: tenant list not loaded: {error}"));
-                tokio::time::sleep(CONNECT_RETRY).await;
             }
+        }
+        tokio::select! {
+            _ = events.closed() => return,
+            _ = tokio::time::sleep(retry) => retry = (retry * 2).min(ORG_LIST_MAX_RETRY),
         }
     }
 }
@@ -1035,7 +1091,19 @@ async fn refresh_loop(
                     continue;
                 }
                 let folders = engine.refresh_folders().await;
-                clock.record(resync, started, true, folders.is_ok());
+                let folder_chats = engine.fill_folder_chats().await;
+                if let Err(error) = &folder_chats {
+                    crate::diagnostics::record(format!("sync: folder chats unavailable: {error}"));
+                }
+                // A transient folder-chat failure must shorten the next full read the same
+                // way a failed folder list does. Recording success here would wait out the
+                // live interval (ten minutes) before trying the missing chats again.
+                clock.record(
+                    resync,
+                    started,
+                    true,
+                    folders.is_ok() && matches!(folder_chats, Ok(true)),
+                );
                 match folders {
                     Ok(_) if resync == Resync::Full => {
                         let _ = events.send(BackendEvent::Synced {
@@ -1122,6 +1190,9 @@ async fn realtime_loop(
 ) {
     let mut gap = LiveGap::default();
     let mut failed_starts = 0u32;
+    let mut pending_starts = 0;
+    let mut last_failure = None;
+    let mut last_forget = None;
     loop {
         let _ = events.send(BackendEvent::Live(LiveState::Connecting));
         let config = RealtimeConfig {
@@ -1138,6 +1209,8 @@ async fn realtime_loop(
             Ok(mut realtime) => {
                 // A live connection needs a fresh chat token: the session works.
                 renewal.renewed();
+                pending_starts = 0;
+                last_failure = None;
                 let started = tokio::time::Instant::now();
                 let mut proven = false;
                 // Signed in again: sync now, so the app shows itself online without waiting.
@@ -1198,10 +1271,19 @@ async fn realtime_loop(
                                     status.kind, status.detail
                                 ));
                             }
-                            live.store(
-                                live_after(status.kind, live.load(Ordering::SeqCst)),
-                                Ordering::SeqCst,
-                            );
+                            let was_live = live.load(Ordering::SeqCst);
+                            live.store(live_after(status.kind, was_live), Ordering::SeqCst);
+                            if status.kind == StatusKind::Connected && !was_live {
+                                // statuses pushed while we where down are gone, read them again
+                                let engine = engine.clone();
+                                tokio::spawn(async move {
+                                    if let Err(error) = engine.presence_reconnected().await {
+                                        crate::diagnostics::record(format!(
+                                            "presence: refresh after reconnect failed: {error}"
+                                        ));
+                                    }
+                                });
+                            }
                             let read_started = first_read_started.load(Ordering::SeqCst);
                             if let Some(resync) = gap.resync_after(status.kind, read_started) {
                                 let _ = nudge.send(resync);
@@ -1249,12 +1331,25 @@ async fn realtime_loop(
             Err(error) => {
                 live.store(false, Ordering::SeqCst);
                 gap.lost();
-                let refused = session.tenant().is_none() && live_start_refused(&error);
+                pending_starts = if live_start_waits_for_sign_in(&error) {
+                    pending_starts + 1
+                } else {
+                    0
+                };
+                let refused = session.tenant().is_none()
+                    && (live_start_refused(&error)
+                        || live_session_expired(&error)
+                        || pending_starts >= SIGN_IN_PENDING_STARTS);
                 failed_starts = failures_after_error(failed_starts, awaits_sign_in(&error));
-                crate::diagnostics::record(format!(
-                    "live: start failed (try {failed_starts}, next in {} s): {error}",
-                    realtime_retry(failed_starts).as_secs()
-                ));
+                // waiting on a sign-in gives the same line every few seconds, once is enough
+                let failure = error.to_string();
+                if !awaits_sign_in(&error) || last_failure.as_ref() != Some(&failure) {
+                    crate::diagnostics::record(format!(
+                        "live: start failed (try {failed_starts}, next in {} s): {failure}",
+                        realtime_retry(failed_starts).as_secs()
+                    ));
+                }
+                last_failure = Some(failure);
                 // Microsoft refused the session's renewal: retrying every few seconds cannot heal
                 // it, a sign-in can, so the app asks for one (#297). An expired Teams session
                 // first waits for Teams to renew it. A guest org's refusal has its own path in
@@ -1265,7 +1360,11 @@ async fn realtime_loop(
                         chatsvc::Error::Session(inner) => session_error_state(inner, &renewal),
                         _ => ConnectionState::LoginRequired,
                     };
+                    let asks = matches!(state, ConnectionState::LoginRequired);
                     let _ = events.send(BackendEvent::Connection(state));
+                    if asks {
+                        send_teams_to_sign_in(&session, &mut last_forget).await;
+                    }
                 }
                 if session::is_consumer_token_refused(&error.to_string()) {
                     let _ = events.send(BackendEvent::Connection(
@@ -1358,6 +1457,7 @@ fn start_worked(proven: bool, up_for: Duration) -> bool {
 /// The session was refused, or its tab shows the sign-in page after that.
 fn awaits_sign_in(error: &chatsvc::Error) -> bool {
     live_start_refused(error)
+        || live_session_expired(error)
         || matches!(
             error,
             chatsvc::Error::Session(session::Error::LoginRequired(_))
@@ -1574,6 +1674,7 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
             &mut fetched_accounts,
             start,
             end,
+            &mut Vec::new(),
         )
         .await
         {
@@ -1742,6 +1843,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_folder_chat_fill_retries_the_full_read_after_two_minutes_while_live() {
+        let start = Instant::now();
+        let mut clock = SyncClock::default();
+        clock.record(Resync::Full, start, true, true);
+        // The chat list and folders succeeded; filling a folder chat did not.
+        clock.record(Resync::Full, after(start, 600), true, false);
+        assert_eq!(clock.due(true, after(start, 660)), None);
+        assert_eq!(
+            clock.due(true, after(start, 719)),
+            Some(Resync::Full),
+            "ten minutes would leave the missing chat out until the live interval"
+        );
+    }
+
+    #[test]
     fn a_failed_full_read_is_tried_again_on_the_two_minute_cadence_while_live() {
         let start = Instant::now();
         let mut clock = SyncClock::default();
@@ -1847,6 +1963,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_login_is_not_removed_again_right_after() {
+        let now = Instant::now();
+        assert!(may_forget_sign_in(None, now));
+        assert!(!may_forget_sign_in(
+            Some(now),
+            now + Duration::from_secs(15)
+        ));
+        assert!(may_forget_sign_in(Some(now), now + FORGET_SIGN_IN_GAP));
+    }
+
+    #[test]
+    fn only_the_open_sign_in_page_counts_as_waiting() {
+        let login = |detail: &str| {
+            chatsvc::Error::Session(session::Error::LoginRequired(detail.to_owned()))
+        };
+        assert!(live_start_waits_for_sign_in(&login(
+            "sign in in the browser window"
+        )));
+        assert!(!live_start_waits_for_sign_in(&login(
+            "the Teams web app is not granted x"
+        )));
+    }
+
+    #[test]
     fn a_refused_live_start_asks_for_sign_in_until_live_works_again() {
         let refused = chatsvc::Error::Session(session::Error::NoFreshToken {
             scope: "s".into(),
@@ -1863,6 +2003,13 @@ mod tests {
         assert!(!live_start_refused(&chatsvc::Error::UnexpectedAnswer(
             "x".into()
         )));
+        let renewing = chatsvc::Error::Session(session::Error::NoFreshToken {
+            scope: "s".into(),
+            detail: " (token refresh failed in teams: Teams web renews its tokens itself)".into(),
+        });
+        assert!(live_session_expired(&renewing));
+        assert!(awaits_sign_in(&renewing));
+        assert!(!live_session_expired(&waiting));
         let renewal = RenewalWait::default();
         assert_eq!(
             connection_after_sync(true, &renewal),
@@ -2099,7 +2246,10 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn diagnose(&self) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
             Box::pin(async { Ok(session::Diagnosis::default()) })
         }
 
@@ -2154,7 +2304,10 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn diagnose(&self) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
             Box::pin(async { Ok(session::Diagnosis::default()) })
         }
 

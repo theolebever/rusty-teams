@@ -87,6 +87,7 @@ settings:
     preview_truncated: Показано перші 256 КБ
     preview_binary: Цей файл не є звичайним текстом, тож його не можна тут переглянути.
     preview_error: Не вдалося прочитати цей файл.
+    open_folder_failed: Не вдалося відкрити цю папку.
     version: Версія
     platform: Платформа
     locale: Мова та часовий пояс
@@ -333,6 +334,11 @@ settings:
       detail: "Тижні й місяці календаря та вибір дати починаються з цього дня"
       auto: "Автоматично (%{day})"
   chats:
+    customize_view: "Налаштувати подання"
+    viewing_chats_channels: "Перегляд чатів і каналів"
+    viewing_chats_channels_detail: "Виберіть, як чати, команди та канали відображатимуться на бічній панелі."
+    combined: "Об’єднане"
+    separate: "Окреме"
     channel_newest_first: "Спершу нещодавно активні"
     channel_oldest_first: "Спершу давні"
     channel_posts: "Дописи каналу"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (гість)"
   org_sign_in: З цією організацією виникла проблема. Перейдіть до неї, щоб дізнатися більше.
+  org_live_blocked: Немає сповіщень від цієї організації. Мережа вашої організації їх блокує. Перейдіть, щоб побачити нові повідомлення.
   view_account: Переглянути обліковий запис
   sign_out: "Вийти"
   switch_account: Змінити обліковий запис
@@ -2799,8 +2806,6 @@ rune:
   session_expired: "Сеанс Teams завершився."
   sign_in_again: "Увійти знову"
   customize_view: Налаштувати вигляд
-  combined: Разом
-  separate: Окремо
   activity_search: Пошук у діях
   calls_meetings: Виклики й наради
   meeting_chats: Чати нарад

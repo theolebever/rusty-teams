@@ -87,6 +87,7 @@ settings:
     preview_truncated: "처음 256 KB만 표시합니다"
     preview_binary: "이 파일은 일반 텍스트가 아니므로 여기에서 미리 볼 수 없습니다."
     preview_error: "이 파일을 읽을 수 없습니다."
+    open_folder_failed: "이 폴더를 열 수 없습니다."
     version: "버전"
     platform: "플랫폼"
     locale: "언어 및 표준 시간대"
@@ -333,6 +334,11 @@ settings:
       detail: "일정의 주·월 보기와 날짜 선택기가 이 요일부터 시작합니다"
       auto: "자동(%{day})"
   chats:
+    customize_view: "보기 사용자 지정"
+    viewing_chats_channels: "채팅 및 채널 보기"
+    viewing_chats_channels_detail: "사이드바에 채팅, 팀 및 채널을 표시하는 방법을 선택합니다."
+    combined: "통합"
+    separate: "분리"
     channel_newest_first: "최근 활동 순"
     channel_oldest_first: "오래된 순"
     channel_posts: "채널 게시물"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name}(게스트)"
   org_sign_in: "이 조직에 문제가 있습니다. 자세한 내용을 보려면 이 조직으로 전환하세요."
+  org_live_blocked: 이 조직의 알림이 없습니다. 조직의 네트워크에서 알림을 차단합니다. 새 메시지를 보려면 이 조직으로 전환하세요.
   view_account: "계정 보기"
   sign_out: "로그아웃"
   switch_account: "계정 전환"
@@ -2799,8 +2806,6 @@ rune:
   session_expired: "Teams 세션이 만료되었습니다."
   sign_in_again: "다시 로그인"
   customize_view: "보기 사용자 지정"
-  combined: "결합"
-  separate: "분리"
   activity_search: "활동에서 찾기"
   calls_meetings: "통화 및 모임"
   meeting_chats: "모임 채팅"

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use calling::camera::{CameraBinding, CameraSelection, list_cameras, preview_camera_key};
-use calling::devices::{AudioDevice, DeviceLists, list_devices, shared_factory};
+use calling::devices::{DeviceLists, list_devices, shared_factory};
 use calling::{DeviceChoice, DeviceEntry, VideoKey, VideoQuality, camera_entries};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
@@ -12,8 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::avatar::person_avatar;
-use super::call_extras::{CameraMenu, background_items, quality_items};
+use super::call_extras::quality_items;
 use super::call_view::{device_items, round_control};
+use super::camera_menu::{CameraMenu, background_items, demo_devices};
 use crate::app_state::{AppEvent, AppState};
 use crate::call::{
     AudioChoice, BackgroundPick, CallModel, CameraPreview, JoinOptions, PendingJoin,
@@ -33,8 +34,6 @@ const PANE_PADDING: f32 = 12.;
 const PREVIEW_MIN_HEIGHT: f32 = 60.;
 const FRAME_TICK: Duration = Duration::from_millis(100);
 const FPS_TICK: Duration = Duration::from_millis(500);
-const DEMO_MICROPHONES: [&str; 2] = ["Headset microphone", "Laptop microphone"];
-const DEMO_SPEAKERS: [&str; 2] = ["Headset earphones", "Laptop speakers"];
 
 #[derive(Debug, PartialEq)]
 enum PreviewSource {
@@ -115,26 +114,6 @@ struct DeviceSelect {
     entries: Vec<DeviceEntry>,
     current: DeviceChoice,
     enabled: bool,
-}
-
-pub fn demo_devices() -> DeviceLists {
-    let device = |index: u16, name: &str| AudioDevice {
-        index,
-        guid: format!("demo-{name}"),
-        name: name.to_owned(),
-    };
-    DeviceLists {
-        inputs: DEMO_MICROPHONES
-            .iter()
-            .enumerate()
-            .map(|(index, name)| device(index as u16, name))
-            .collect(),
-        outputs: DEMO_SPEAKERS
-            .iter()
-            .enumerate()
-            .map(|(index, name)| device(index as u16, name))
-            .collect(),
-    }
 }
 
 fn label_of(entries: &[DeviceEntry], choice: &DeviceChoice) -> String {
@@ -800,6 +779,7 @@ mod tests {
             .map(|key| CameraDevice {
                 key: key.into(),
                 name: key.into(),
+                dshow_alias: None,
             })
             .to_vec();
         let ids = [Some("preferred".to_owned())];
@@ -836,6 +816,7 @@ mod tests {
         let device = |key: &str| CameraDevice {
             key: key.into(),
             name: key.into(),
+            dshow_alias: None,
         };
         model.cameras = vec![device("default"), device("live")];
         let picker = calling::camera_entries(&[device("default"), device("new")]);
@@ -860,6 +841,7 @@ mod tests {
             .map(|key| CameraDevice {
                 key: key.into(),
                 name: key.into(),
+                dshow_alias: None,
             })
             .to_vec();
         let source = |camera: &DeviceChoice, background| {
@@ -889,6 +871,7 @@ mod tests {
             .map(|key| CameraDevice {
                 key: key.into(),
                 name: key.into(),
+                dshow_alias: None,
             })
             .to_vec();
         let preferred = std::cell::Cell::new("b");

@@ -147,9 +147,9 @@ pub fn save(shared: &Arc<Shared>, change: Change) {
                 {
                     shared.publish(Update::Status(format!("Setting not saved: {error}")));
                 }
-                shared.publish(Update::SectionSettings(
-                    teams_core::stored_section_settings(&shared.store),
-                ));
+                if let Ok(settings) = teams_core::stored_section_settings(&shared.store) {
+                    shared.publish(Update::SectionSettings(settings));
+                }
             });
         }
         Change::SkinTone(tone) => account(

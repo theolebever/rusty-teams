@@ -711,6 +711,11 @@ impl<A: Actions> UiState<A> {
                     self.account_picker = None;
                 }
             }
+            Update::ChatRekeyed {
+                old_id,
+                new_id,
+                kept_target_draft,
+            } => rekey_chat(self, &old_id, &new_id, kept_target_draft),
             Update::SessionExpired => {
                 if self.online_once {
                     self.toast.session_expired = true
@@ -1042,6 +1047,34 @@ pub(crate) fn restore_chat<A: Actions>(s: &mut UiState<A>, id: &str, tx: &mut Tx
     }
 }
 
+/// Follows a 1:1 chat to its new id without touching what is being typed.
+fn rekey_chat<A: Actions>(s: &mut UiState<A>, old: &str, new: &str, kept_target_draft: bool) {
+    // The store moved the saved draft; a copy here would hide it.
+    let stale = |target: &SendTarget| {
+        target.conversation_id == old || (!kept_target_draft && target.conversation_id == new)
+    };
+    s.drafts.retain(|target, _| !stale(target));
+    s.compose_drafts.retain(|target, _| !stale(target));
+    s.reply_drafts.retain(|target, _| !stale(target));
+    s.media.rekey_chat(old, new);
+    if s.selected.as_deref() != Some(old) {
+        return;
+    }
+    s.selected = Some(new.to_owned());
+    if let Some(target) = active_target(s) {
+        let composed = s.compose.snapshot(s.composer.text.clone());
+        let files = s.media.files(&target);
+        if composed == Default::default() && files.is_empty() && !s.media.is_uploading(&target) {
+            restore_draft(s);
+        } else {
+            // The new chat's own draft stays saved until the next edit here.
+            let key = crate::composed::target_draft_key(&target);
+            s.compose.saved = kept_target_draft.then_some((key, composed, files));
+        }
+    }
+    s.actions.open_at(new, None);
+}
+
 pub(crate) fn active_target<A: Actions>(s: &UiState<A>) -> Option<SendTarget> {
     let conversation_id = s.selected.clone()?;
     let channel = s.channel(&conversation_id).is_some();
@@ -1288,7 +1321,7 @@ pub fn view<A: Actions + 'static>(s: &UiState<A>, cx: &mut Cx<UiState<A>>) -> El
                             el().size(0.0, 0.0)
                         } else if s.screens.screen == crate::screens::Screen::Activity
                             || (s.screens.screen == crate::screens::Screen::Teams
-                                && !s.chatlist.combined)
+                                && !crate::view_chatlist::combined(s))
                         {
                             crate::screens::view(s, width)
                         } else {
@@ -1759,6 +1792,41 @@ mod tests {
         assert_eq!(rt.state.composer.text, "Keep this draft");
         open(&mut rt, "a");
         assert_eq!(rt.state.composer.text, "Keep this draft");
+    }
+
+    #[test]
+    fn a_rekeyed_chat_stays_open_with_the_text_being_typed() {
+        let rekey = |kept_target_draft| Update::ChatRekeyed {
+            old_id: "old".into(),
+            new_id: "new".into(),
+            kept_target_draft,
+        };
+        let mut state = UiState::new(Fake::default());
+        state.selected = Some("old".into());
+        state.composer = TextEdit::new("follow up");
+        let target = active_target(&state).unwrap();
+        state.media.attach_cloud(target.clone(), "plan.docx".into());
+        state.apply(rekey(false));
+        state
+            .media
+            .cloud_attached(&target, "plan.docx", Err("offline".into()));
+        let moved = active_target(&state).unwrap();
+        assert!(
+            state.media.is_uploading(&moved),
+            "the attachment came along"
+        );
+        assert!(!state.media.is_uploading(&target));
+        assert_eq!(state.selected.as_deref(), Some("new"));
+        assert_eq!(state.composer.text, "follow up");
+        assert!(state.compose.saved.is_none(), "saved under the new id next");
+
+        state.selected = Some("old".into());
+        state.apply(rekey(true));
+        assert!(state.compose.saved.is_some(), "the target's draft is kept");
+
+        state.selected = Some("other".into());
+        state.apply(rekey(false));
+        assert_eq!(state.selected.as_deref(), Some("other"));
     }
 
     #[test]

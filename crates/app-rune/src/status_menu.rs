@@ -1096,6 +1096,7 @@ mod runtime_tests {
             company: None,
             office_location: None,
             email: Some("ada@x.com".into()),
+            user_principal_name: None,
             work_phones: vec![],
             mobile_phone: None,
             manager: None,

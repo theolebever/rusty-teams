@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::Mutex;
+
 use chrono::{DateTime, Duration, Utc};
 use futures_util::stream::{self, StreamExt};
 use graph::Photo;
@@ -188,10 +191,8 @@ impl<R: Remote> SyncEngine<R> {
                 wanted.push(id.clone());
             }
         }
-        let claimed = self.claim_avatar_ids(wanted);
-        let outcome = self.fetch_claimed_avatars(&claimed).await;
-        self.release_avatar_ids(&claimed);
-        outcome
+        let claim = self.claim_avatar_ids(wanted);
+        self.fetch_claimed_avatars(&claim.ids).await
     }
 
     async fn fetch_claimed_avatars(&self, claimed: &[String]) -> Result<()> {
@@ -386,23 +387,37 @@ impl<R: Remote> SyncEngine<R> {
         Ok(())
     }
 
-    fn claim_avatar_ids(&self, wanted: Vec<String>) -> Vec<String> {
+    fn claim_avatar_ids(&self, wanted: Vec<String>) -> AvatarClaim<'_> {
         let mut in_flight = self
             .avatars_in_flight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        wanted
+        let ids = wanted
             .into_iter()
             .filter(|user_id| in_flight.insert(user_id.clone()))
-            .collect()
+            .collect();
+        AvatarClaim {
+            in_flight: &self.avatars_in_flight,
+            ids,
+        }
     }
+}
 
-    fn release_avatar_ids(&self, claimed: &[String]) {
+struct AvatarClaim<'a> {
+    in_flight: &'a Mutex<HashSet<String>>,
+    ids: Vec<String>,
+}
+
+impl Drop for AvatarClaim<'_> {
+    fn drop(&mut self) {
+        if self.ids.is_empty() {
+            return;
+        }
         let mut in_flight = self
-            .avatars_in_flight
+            .in_flight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for user_id in claimed {
+        for user_id in &self.ids {
             in_flight.remove(user_id);
         }
     }

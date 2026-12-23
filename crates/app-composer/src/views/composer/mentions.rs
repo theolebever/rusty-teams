@@ -13,8 +13,9 @@ use super::POPUP_WIDTH;
 use super::slash::{HEADER_HEIGHT, label};
 
 use super::super::add_people_dialog::open_add_people;
-use super::super::avatar::{person_avatar, square_avatar};
+use super::super::avatar::{bot_avatar, person_avatar, square_avatar};
 use super::super::widgets::symbol;
+use crate::card_state::BotIdentity;
 use crate::data::Directory;
 use crate::i18n::tr;
 use crate::runtime;
@@ -69,6 +70,7 @@ fn candidate_subtitle(candidate: &MentionCandidate) -> String {
         MentionCandidate::Channel { .. } => tr("composer.mention.channel"),
         MentionCandidate::Team { .. } => tr("composer.mention.team"),
         MentionCandidate::Tag { .. } => tr("composer.mention.tag"),
+        MentionCandidate::Bot { description, .. } => description.clone().unwrap_or_default(),
         MentionCandidate::Everyone { .. } => tr("composer.mention.everyone"),
     }
 }
@@ -81,6 +83,22 @@ fn candidate_avatar(candidate: &MentionCandidate, directory: &Directory) -> AnyE
         }
         MentionCandidate::Everyone { .. } => symbol_avatar("group", 28., 14.),
         MentionCandidate::Tag { .. } => symbol_avatar("tag", 28., 7.),
+        // An AMS icon needs the account: the stored bot avatar, fetched with it, shows instead.
+        MentionCandidate::Bot {
+            bot_id, icon_url, ..
+        } => match icon_url
+            .clone()
+            .filter(|url| !chatsvc::is_ams_object_url(url))
+        {
+            Some(url) => bot_avatar(
+                &BotIdentity {
+                    name: name.to_owned(),
+                    icon_url: Some(url),
+                },
+                28.,
+            ),
+            None => person_avatar(directory, Some(&chatsvc::bot_mri(bot_id)), name, 28.),
+        },
         other => square_avatar(name, candidate_key(other), 28., 7.).into_any_element(),
     }
 }
@@ -98,6 +116,18 @@ fn symbol_avatar(symbol_name: &str, size: f32, radius: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// A background refresh of the same query keeps the row the user highlighted.
+fn kept_highlight(previous: Option<&MentionCandidate>, candidates: &[MentionCandidate]) -> usize {
+    previous
+        .and_then(|previous| {
+            candidates.iter().position(|candidate| {
+                std::mem::discriminant(candidate) == std::mem::discriminant(previous)
+                    && candidate_key(candidate) == candidate_key(previous)
+            })
+        })
+        .unwrap_or(0)
+}
+
 fn candidate_key(candidate: &MentionCandidate) -> &str {
     match candidate {
         MentionCandidate::Person(person) => &person.user_id,
@@ -105,10 +135,175 @@ fn candidate_key(candidate: &MentionCandidate) -> &str {
         MentionCandidate::Team { team_id, .. } => team_id,
         MentionCandidate::Everyone { chat_id } => chat_id,
         MentionCandidate::Tag { tag_id, .. } => tag_id,
+        MentionCandidate::Bot { bot_id, .. } => bot_id,
     }
 }
 
 impl Composer {
+    pub(super) fn person_mention_ranges<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.input
+            .read(cx)
+            .tokens()
+            .iter()
+            .filter(|span| span.token().is_displayed_as_text())
+            .map(|span| span.range())
+    }
+
+    pub(super) fn mention_touches(&self, selection: &Range<usize>, cx: &App) -> bool {
+        self.person_mention_ranges(cx)
+            .any(|span| span.start < selection.end && selection.start < span.end)
+    }
+
+    pub(super) fn mention_format_range(
+        &self,
+        mut selection: Range<usize>,
+        cx: &App,
+    ) -> Range<usize> {
+        if !selection.is_empty() {
+            for span in self.person_mention_ranges(cx) {
+                if span.start < selection.end && selection.start < span.end {
+                    selection.start = selection.start.min(span.start);
+                    selection.end = selection.end.max(span.end);
+                }
+            }
+        }
+        selection
+    }
+
+    pub(super) fn shorten_mention(
+        &mut self,
+        backward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.input.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let state = self.input.read(cx);
+        let selection = state.selected_range();
+        let cursor_offset = selection.start;
+        // The picker inserts a separating space after the token.
+        let at_end = cursor_offset == state.text().len();
+        let trailing_space = backward
+            && cursor_offset
+                .checked_sub(1)
+                .and_then(|at| state.text().get_byte(at))
+                == Some(b' ');
+        let tokens = state.tokens();
+        let mut overlapping = tokens.iter().filter(|span| {
+            let range = span.range();
+            range.start < selection.end && selection.start < range.end
+        });
+        let only_token = overlapping.next().is_some() && overlapping.next().is_none();
+        let Some(span) = tokens.iter().find(|span| {
+            let range = span.range();
+            if selection.is_empty() && backward {
+                (range.start < cursor_offset && cursor_offset <= range.end)
+                    || (trailing_space && cursor_offset == range.end + 1)
+            } else if selection.is_empty() {
+                range.contains(&cursor_offset)
+            } else {
+                (range.start <= selection.start && selection.end <= range.end)
+                    || (only_token
+                        && range.start < selection.end
+                        && selection.start < range.end
+                        && (range.start < selection.start || selection.end < range.end))
+            }
+        }) else {
+            return false;
+        };
+        let id = span.token().id();
+        let Some(mention) = self.mention_inputs.get(id.as_ref()) else {
+            return false;
+        };
+        if !matches!(mention.target, teams_core::MentionTarget::User { .. }) {
+            return false;
+        }
+        let Some(name) = span.token().text().strip_prefix('@') else {
+            return false;
+        };
+        let mut range = span.range();
+        let name_start = range.start + 1;
+        let mut rest = name;
+        let words: Vec<_> = name
+            .split_whitespace()
+            .map(|word| {
+                rest = rest.trim_start();
+                let start = name_start + name.len() - rest.len();
+                rest = &rest[word.len()..];
+                (start..start + word.len(), word)
+            })
+            .collect();
+        let (first, end) = if selection.is_empty() {
+            let index = if backward {
+                words
+                    .iter()
+                    .rposition(|(word, _)| word.start < cursor_offset)
+            } else {
+                words.iter().position(|(word, _)| word.end > cursor_offset)
+            };
+            let Some(index) = index else { return false };
+            (index, index + 1)
+        } else {
+            (
+                words.partition_point(|(word, _)| word.end <= selection.start),
+                words.partition_point(|(word, _)| word.start < selection.end),
+            )
+        };
+        let crosses_start = selection.start < range.start;
+        let crosses_end = range.end < selection.end;
+        if first == end && !crosses_start && !crosses_end {
+            // Keep one separator between adjacent name words.
+            self.input.update(cx, |state, cx| {
+                state.set_selected_range(selection.start..selection.start, cx);
+            });
+            return true;
+        }
+        if selection.is_empty() && at_end && trailing_space && cursor_offset == range.end + 1 {
+            range.end = cursor_offset;
+        }
+        // The space after the name stays, as the one before the removed words goes with them.
+        let keeps_space =
+            crosses_end && first > 0 && state.text().get_byte(range.end) == Some(b' ');
+        let beyond = keeps_space.then(|| range.end + 1..selection.end);
+        if !selection.is_empty() {
+            range.start = range.start.min(selection.start);
+            if !keeps_space {
+                range.end = range.end.max(selection.end);
+            }
+        }
+        let before = words[..first].iter().map(|(_, word)| *word);
+        let after = words[end..].iter().map(|(_, word)| *word);
+        let caret = if first > 0 {
+            name_start + before.clone().map(str::len).sum::<usize>() + first - 1
+                + usize::from(end < words.len() || keeps_space)
+        } else {
+            range.start
+        };
+        let shorter = before.chain(after).collect::<Vec<_>>().join(" ");
+        let token = InlineToken::new(id.clone(), format!("@{shorter}")).display_as_text();
+        self.input.update(cx, |state, cx| {
+            if shorter.is_empty() {
+                state.apply_edits(&[(range, String::new())], window, cx);
+                return true;
+            }
+            if let Some(beyond) = beyond.filter(|beyond| !beyond.is_empty()) {
+                state.apply_edits(&[(beyond, String::new())], window, cx);
+            }
+            if state
+                .replace_range_with_token(range, token, window, cx)
+                .is_err()
+            {
+                return false;
+            }
+            state.set_selected_range(caret..caret, cx);
+            true
+        })
+    }
+
     pub(super) fn update_mention(&mut self, cx: &mut Context<Self>) {
         let state = self.input.read(cx);
         let tokens: Vec<Range<usize>> = state.tokens().iter().map(|span| span.range()).collect();
@@ -143,13 +338,18 @@ impl Composer {
             add_someone,
             scroll: ScrollHandle::new(),
         });
-        self.request_candidates(query, cx);
+        self.request_candidates(query, false, cx);
     }
     pub(super) fn close_mention_popup(&mut self) {
         self.popup = None;
         self.lookup = None;
     }
-    pub(super) fn request_candidates(&mut self, query: String, cx: &mut Context<Self>) {
+    pub(super) fn request_candidates(
+        &mut self,
+        query: String,
+        keep_selection: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(conversation_id) = self.conversation_id.clone() else {
             return;
         };
@@ -159,12 +359,36 @@ impl Composer {
         };
         if demo {
             let candidates = crate::demo::mention_candidates(&conversation_id, &query);
-            self.apply_candidates(&query, candidates, cx);
+            self.apply_candidates(&query, candidates, keep_selection, cx);
             return;
         }
         let Some(engine) = engine else {
             return;
         };
+        // The picker shows the known agents now; a changed list asks again for the query open then,
+        // which may have changed while the lookup ran.
+        let refreshed = runtime::spawn({
+            let engine = engine.clone();
+            let conversation_id = conversation_id.clone();
+            async move { engine.refresh_chat_apps(&conversation_id).await }
+        });
+        {
+            let conversation_id = conversation_id.clone();
+            cx.spawn(async move |this, cx| {
+                if let Ok(true) = refreshed.await {
+                    this.update(cx, |this, cx| {
+                        if this.conversation_id.as_deref() != Some(&conversation_id) {
+                            return;
+                        }
+                        if let Some(query) = this.popup.as_ref().map(|popup| popup.query.clone()) {
+                            this.request_candidates(query, true, cx);
+                        }
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
         self.lookup = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MENTION_DEBOUNCE).await;
             let task_query = query.clone();
@@ -174,8 +398,10 @@ impl Composer {
                     .await
             });
             if let Ok(Ok(candidates)) = receiver.await {
-                this.update(cx, |this, cx| this.apply_candidates(&query, candidates, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.apply_candidates(&query, candidates, keep_selection, cx)
+                })
+                .ok();
             }
         }));
     }
@@ -183,22 +409,43 @@ impl Composer {
         &mut self,
         query: &str,
         candidates: Vec<MentionCandidate>,
+        keep_selection: bool,
         cx: &mut Context<Self>,
     ) {
         let add_someone = self.can_add_someone(cx);
         let Some(popup) = self.popup.as_mut().filter(|popup| popup.query == query) else {
             return;
         };
+        let bot_avatars: Vec<String> = candidates
+            .iter()
+            .filter_map(|candidate| match candidate {
+                MentionCandidate::Bot {
+                    bot_id, icon_url, ..
+                } if icon_url.as_deref().is_none_or(chatsvc::is_ams_object_url) => {
+                    Some(chatsvc::bot_mri(bot_id))
+                }
+                _ => None,
+            })
+            .collect();
         // A late answer must not move the highlight off the row the user picked by key.
         let on_add_row = popup.highlighted == Some(popup.candidates.len());
         popup.highlighted = if on_add_row && add_someone {
             Some(candidates.len())
+        } else if candidates.is_empty() {
+            None
+        } else if keep_selection {
+            let previous = popup.highlighted.and_then(|row| popup.candidates.get(row));
+            Some(kept_highlight(previous, &candidates))
         } else {
-            (!candidates.is_empty()).then_some(0)
+            Some(0)
         };
         popup.candidates = candidates;
         popup.add_someone = add_someone;
         popup.scroll_to_highlighted();
+        if !bot_avatars.is_empty() {
+            self.app
+                .update(cx, |state, cx| state.request_avatars(bot_avatars, cx));
+        }
         cx.notify();
     }
     /// Group chats only, for their members, like "Add people" in the member list.
@@ -246,11 +493,14 @@ impl Composer {
         self.mention_inputs
             .insert(token_id.clone(), candidate.to_mention());
         self.input.update(cx, |state, cx| {
-            let token = InlineToken::new(token_id, label);
+            let mut token = InlineToken::new(token_id, label);
+            if matches!(candidate, MentionCandidate::Person(_)) {
+                token = token.display_as_text();
+            }
             // The input refuses a token while an IME still has the typed name marked.
             state.unmark_text(window, cx);
             let mut range = popup.range;
-            // `teams_core` places no mention right after an image, nor after the word before it once the image is dropped.
+            // The separator preserves the mention boundary if this image is later removed.
             if state
                 .value()
                 .get(..range.start)
@@ -268,55 +518,6 @@ impl Composer {
         });
         self.close_popup();
         cx.notify();
-    }
-
-    pub(super) fn shorten_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.input.focus_handle(cx).is_focused(window) {
-            return false;
-        }
-        let state = self.input.read(cx);
-        let selection = state.selected_range();
-        if !selection.is_empty() {
-            return false;
-        }
-        let cursor = selection.start;
-        // Accepting a suggestion inserts one space after the token.
-        let Some(span) = state.tokens().iter().rev().find(|span| {
-            let end = span.range().end;
-            end == cursor || (end + 1 == cursor && state.value().as_bytes()[end] == b' ')
-        }) else {
-            return false;
-        };
-        let Some(mention) = self.mention_inputs.get(span.token().id().as_ref()) else {
-            return false;
-        };
-        let graph::MentionTarget::User { user_id } = &mention.target else {
-            return false;
-        };
-        let Some((remaining, _)) = mention.text.trim().rsplit_once(char::is_whitespace) else {
-            return false;
-        };
-        let remaining = remaining.trim_end();
-
-        // Undo restores the original token, so keep its full-name metadata intact.
-        let shortened = MentionInput::user(user_id, remaining);
-        // Keep the separator if there is more text after the caret.
-        let mut range = span.range();
-        if cursor == state.value().len() {
-            range.end = cursor;
-        }
-        self.mention_counter += 1;
-        let id = format!("mention-{}", self.mention_counter);
-        let token = InlineToken::new(id.clone(), format!("@{remaining}"));
-        let replaced = self.input.update(cx, |state, cx| {
-            state
-                .replace_range_with_token(range, token, window, cx)
-                .is_ok()
-        });
-        if replaced {
-            self.mention_inputs.insert(id, shortened);
-        }
-        replaced
     }
 
     pub(super) fn render_popup(
@@ -463,5 +664,41 @@ impl Composer {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MentionCandidate, kept_highlight};
+
+    fn bot(id: &str) -> MentionCandidate {
+        MentionCandidate::Bot {
+            bot_id: id.into(),
+            app_id: format!("app-{id}"),
+            name: id.into(),
+            description: None,
+            icon_url: None,
+        }
+    }
+
+    fn everyone() -> MentionCandidate {
+        MentionCandidate::Everyone {
+            chat_id: "chat".into(),
+        }
+    }
+
+    #[test]
+    fn a_refreshed_list_keeps_the_highlighted_row_where_it_moved() {
+        let before = [bot("wiki"), everyone()];
+        let after = [bot("helper"), bot("wiki"), everyone()];
+        assert_eq!(kept_highlight(before.get(1), &after), 2);
+    }
+
+    #[test]
+    fn a_highlighted_row_gone_from_the_list_falls_back_to_the_first() {
+        let before = [bot("wiki"), bot("helper")];
+        let after = [bot("wiki")];
+        assert_eq!(kept_highlight(before.get(1), &after), 0);
+        assert_eq!(kept_highlight(None, &after), 0);
     }
 }

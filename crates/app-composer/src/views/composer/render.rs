@@ -43,8 +43,9 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant},
     h_flex,
     input::{
-        Backspace, Copy, Cut, Delete, Enter, Escape, IndentInline, MoveDown, MoveEnd, MoveHome,
-        MoveLeft, MovePageDown, MovePageUp, MoveRight, MoveUp, OutdentInline, Redo, Textarea, Undo,
+        Backspace, Copy, Cut, Delete, DeleteToNextWordEnd, DeleteToPreviousWordStart, Enter,
+        Escape, IndentInline, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp,
+        MoveRight, MoveUp, OutdentInline, Redo, Textarea, Undo,
     },
     popover::Popover,
     tooltip::Tooltip,
@@ -102,9 +103,30 @@ impl Composer {
             self.link.reset();
             return;
         }
-        let draft = self.current_draft(cx);
-        let meeting = teams_core::meeting_link_in_html(&draft.to_html());
-        if let Some(url) = self.link.observe(draft_link(&draft), draft.is_blank()) {
+        let value = self.input.read(cx).value();
+        let fallback;
+        let draft: &Draft = if self.draft.text() == value.as_ref() {
+            &self.draft
+        } else {
+            fallback = Draft::plain(&value);
+            &fallback
+        };
+        // Every host in `MEETING_HOSTS` contains "teams.", so this skips HTML parsing
+        // for text that cannot be a Teams join link. Table cells are not part of the text.
+        let has_teams_hint = |text: &str| {
+            text.as_bytes()
+                .windows(6)
+                .any(|window| window.eq_ignore_ascii_case(b"teams."))
+        };
+        let maybe_meeting = draft.text().contains(teams_core::TABLE_MARK)
+            || has_teams_hint(draft.text())
+            || draft.marks().iter().any(
+                |mark| matches!(&mark.kind, teams_core::MarkKind::Link(url) if has_teams_hint(url)),
+            );
+        let meeting = maybe_meeting
+            .then(|| teams_core::meeting_link_in_html(&draft.to_html()))
+            .flatten();
+        if let Some(url) = self.link.observe(draft_link(draft), draft.is_blank()) {
             self.fetch_link_preview(url, cx);
         }
         self.link.meeting = meeting;
@@ -880,8 +902,8 @@ impl Render for Composer {
                 if this.link_editor.is_none()
                     && !this.cell_has_focus(window, cx)
                     && (this.undo_conversion(window, cx)
-                        || this.shorten_mention(window, cx)
                         || this.backspace_at_start(window, cx)
+                        || this.shorten_mention(true, window, cx)
                         || this.enter_table_beside(true, window, cx))
                 {
                     cx.stop_propagation();
@@ -897,8 +919,29 @@ impl Render for Composer {
                 }
                 if this.link_editor.is_none()
                     && !this.cell_has_focus(window, cx)
-                    && (this.enter_table_beside(false, window, cx)
+                    && (this.shorten_mention(false, window, cx)
+                        || this.enter_table_beside(false, window, cx)
                         || this.delete_forward(window, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(
+                cx.listener(|this, _: &DeleteToPreviousWordStart, window, cx| {
+                    if !this.side_input_focused(window, cx)
+                        && this.link_editor.is_none()
+                        && !this.cell_has_focus(window, cx)
+                        && this.shorten_mention(true, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .capture_action(cx.listener(|this, _: &DeleteToNextWordEnd, window, cx| {
+                if !this.side_input_focused(window, cx)
+                    && this.link_editor.is_none()
+                    && !this.cell_has_focus(window, cx)
+                    && this.shorten_mention(false, window, cx)
                 {
                     cx.stop_propagation();
                 }

@@ -8,7 +8,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::call_toolbar::{tool_face, tool_trigger};
-use super::call_view::{DISABLED_OPACITY, MENU_WIDTH};
+use super::call_view::DISABLED_OPACITY;
+use super::camera_menu::MENU_WIDTH;
 use super::shortcuts::{keys_for_label, label_text};
 use crate::app_state::AppState;
 use crate::call::{CallLayout, CallModel};
@@ -169,13 +170,8 @@ pub(super) fn view_items(
         )
 }
 
-pub(super) fn view_button(
-    app: &Entity<AppState>,
-    model: &CallModel,
-    fullscreen: bool,
-) -> AnyElement {
+pub(super) fn view_button(app: &Entity<AppState>, fullscreen: bool) -> AnyElement {
     let app = app.clone();
-    let model = model.clone();
     tool_trigger(
         "call-view",
         tool_face(
@@ -185,8 +181,12 @@ pub(super) fn view_button(
             false,
         ),
     )
-    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-        view_items(popup, &app, &model, fullscreen)
+    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+        let state = app.read(cx);
+        let Some(call) = state.call.as_ref() else {
+            return popup;
+        };
+        view_items(popup, &app, &call.model, fullscreen)
     })
     .into_any_element()
 }

@@ -87,6 +87,7 @@ settings:
     preview_truncated: Zobrazuje sa prvých 256 kB
     preview_binary: Tento súbor nie je obyčajný text a nemožno zobraziť jeho náhľad.
     preview_error: Súbor sa nepodarilo prečítať.
+    open_folder_failed: Priečinok sa nepodarilo otvoriť.
     version: Verzia
     platform: Platforma
     locale: Jazyk a časové pásmo
@@ -333,6 +334,11 @@ settings:
       detail: "Týmto dňom sa začínajú týždne a mesiace v kalendári aj výbery dátumu"
       auto: "Automaticky (%{day})"
   chats:
+    customize_view: "Prispôsobiť zobrazenie"
+    viewing_chats_channels: "Zobrazenie chatov a kanálov"
+    viewing_chats_channels_detail: "Vyberte spôsob zobrazenia chatov, tímov a kanálov na bočnom paneli."
+    combined: "Kombinované"
+    separate: "Samostatné"
     channel_newest_first: "Najnovšia aktivita ako prvá"
     channel_oldest_first: "Najstaršie ako prvé"
     channel_posts: "Príspevky v kanáli"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (hosť)"
   org_sign_in: V tejto organizácii sa vyskytol problém. Prepnite sa do nej a zistite viac.
+  org_live_blocked: Žiadne oznámenia z tejto organizácie. Sieť vašej organizácie ich blokuje. Prepnite sa, ak chcete vidieť nové správy.
   view_account: Zobraziť účet
   sign_out: "Odhlásiť sa"
   switch_account: Prepnúť účet
@@ -2798,8 +2805,6 @@ rune:
   session_expired: "Relácia Teams vypršala."
   sign_in_again: "Prihlásiť sa znova"
   customize_view: Prispôsobiť zobrazenie
-  combined: Spolu
-  separate: Oddelene
   activity_search: Hľadať v aktivite
   calls_meetings: Hovory a schôdze
   meeting_chats: Chaty zo schôdzí

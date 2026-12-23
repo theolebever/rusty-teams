@@ -87,6 +87,7 @@ settings:
     preview_truncated: Pokazano pierwsze 256 KB
     preview_binary: Ten plik nie jest zwykłym tekstem i nie można go tu wyświetlić.
     preview_error: Nie udało się odczytać tego pliku.
+    open_folder_failed: Nie udało się otworzyć tego folderu.
     version: Wersja
     platform: Platforma
     locale: Język i strefa czasowa
@@ -333,6 +334,11 @@ settings:
       detail: "Od tego dnia zaczynają się tygodnie i miesiące w kalendarzu oraz w wyborze daty"
       auto: "Automatycznie (%{day})"
   chats:
+    customize_view: "Dostosuj widok"
+    viewing_chats_channels: "Wyświetlanie czatów i kanałów"
+    viewing_chats_channels_detail: "Wybierz sposób wyświetlania czatów, zespołów i kanałów na pasku bocznym."
+    combined: "Połączone"
+    separate: "Oddzielne"
     channel_newest_first: "Najpierw najnowsze"
     channel_oldest_first: "Najpierw najstarsze"
     channel_posts: "Wpisy w kanale"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (gość)"
   org_sign_in: Wystąpił problem z tą organizacją. Przełącz się, aby dowiedzieć się więcej.
+  org_live_blocked: Brak powiadomień z tej organizacji. Sieć Twojej organizacji je blokuje. Przełącz się, aby zobaczyć nowe wiadomości.
   view_account: Wyświetl konto
   sign_out: "Wyloguj się"
   switch_account: Przełącz konto
@@ -2799,8 +2806,6 @@ rune:
   session_expired: "Sesja aplikacji Teams wygasła."
   sign_in_again: "Zaloguj się ponownie"
   customize_view: Dostosuj widok
-  combined: Połączone
-  separate: Oddzielne
   activity_search: Szukaj w aktywności
   calls_meetings: Połączenia i spotkania
   meeting_chats: Czaty spotkań

@@ -87,6 +87,7 @@ settings:
     preview_truncated: Showing the first 256 KB
     preview_binary: This file is not plain text and cannot be previewed here.
     preview_error: Could not read this file.
+    open_folder_failed: Could not open this folder.
     version: Version
     platform: Platform
     locale: Language and timezone
@@ -333,6 +334,11 @@ settings:
       detail: "Calendar weeks, months and date pickers start on this day"
       auto: "Automatic (%{day})"
   chats:
+    customize_view: "Customize view"
+    viewing_chats_channels: "Viewing chats and channels"
+    viewing_chats_channels_detail: "Choose how chats, teams, and channels appear in the sidebar."
+    combined: "Combined"
+    separate: "Separate"
     channel_newest_first: "Newest activity first"
     channel_oldest_first: "Oldest first"
     channel_posts: "Channel posts"
@@ -1312,6 +1318,7 @@ downloads:
 status_menu:
   guest_org: "%{name} (Guest)"
   org_sign_in: There was a problem with this organization. Switch to learn more.
+  org_live_blocked: No notifications from this organization. Your organization's network blocks them. Switch to see new messages.
   view_account: View account
   sign_out: "Sign out"
   switch_account: Switch account
@@ -2799,8 +2806,6 @@ rune:
   session_expired: Your Teams session expired.
   sign_in_again: Sign in again
   customize_view: Customize view
-  combined: Combined
-  separate: Separate
   activity_search: Find in activity
   calls_meetings: Calls and meetings
   meeting_chats: Meeting chats

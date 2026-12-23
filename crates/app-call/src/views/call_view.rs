@@ -21,8 +21,8 @@ use super::call_control_fold::{
     leave_width,
 };
 use super::call_extras::{
-    CallPanels, CameraMenu, consent_overlay, consult_banner, held_meeting_banner, hold_panel,
-    recording_chip, return_button, room_chip, whiteboard_stage,
+    CallPanels, consent_overlay, consult_banner, held_meeting_banner, hold_panel, recording_chip,
+    return_button, room_chip, whiteboard_stage,
 };
 use super::call_health::{health_banner, health_indicator};
 use super::call_layouts::stage_region;
@@ -40,6 +40,7 @@ use super::call_toolbar::{
     split_chevron, tool_face, tool_trigger,
 };
 use super::call_view_menu::{menu_switch, switch_item, view_button};
+use super::camera_menu::{CameraMenu, MENU_WIDTH};
 use super::shortcuts::{PUSH_TO_TALK_LABEL, keys_for_label};
 use super::title_bar::TITLE_BAR_HEIGHT;
 use super::widgets::{Corner, corner_badge, count_badge, icon};
@@ -61,7 +62,6 @@ const RING_WIDTH: f32 = 3.;
 const RING_GAP: f32 = 4.;
 pub(super) const CONTROL_SIZE: f32 = 44.;
 const CONTROL_ICON: f32 = 20.;
-pub(super) const MENU_WIDTH: f32 = 280.;
 const SHARE_MENU_WIDTH: f32 = 360.;
 const BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
 const BLINK_DIMMED_OPACITY: f32 = 0.45;
@@ -1039,11 +1039,14 @@ fn share_button(
     }
     let app = app.clone();
     let open_app = app.clone();
-    let model = model.clone();
     tool_trigger("call-share", face)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
+            let state = app.read(cx);
+            let Some(call) = state.call.as_ref() else {
+                return popup;
+            };
             let window_height = f32::from(window.viewport_size().height);
-            share_items(popup, &app, &model, window_height, fullscreen)
+            share_items(popup, &app, &call.model, window_height, fullscreen)
         })
         .open(menu_open)
         .on_open_change(move |open, _, cx| {
@@ -1383,20 +1386,22 @@ fn devices_menu(
     popup
 }
 
-fn mic_menu_button(
-    app: &Entity<AppState>,
-    model: &CallModel,
-    fullscreen: bool,
-) -> impl IntoElement {
+fn mic_menu_button(app: &Entity<AppState>, fullscreen: bool) -> impl IntoElement {
     let app = app.clone();
-    let model = model.clone();
     split_chevron("call-mic-menu", "call-mic-menu-face").dropdown_menu_with_anchor(
         Anchor::TopRight,
         move |popup, window, cx| {
+            if app.read(cx).call.is_none() {
+                return popup;
+            }
             let meter = cx.new(|cx| MicLevelMeter::new(app.clone(), cx));
+            let state = app.read(cx);
+            let Some(call) = state.call.as_ref() else {
+                return popup;
+            };
             let max_height =
                 header_menu_max_height(f32::from(window.viewport_size().height), fullscreen);
-            devices_menu(popup, &app, &model, meter, max_height)
+            devices_menu(popup, &app, &call.model, meter, max_height)
         },
     )
 }
@@ -1410,15 +1415,7 @@ pub(super) fn person_tile(
     now: Instant,
 ) -> AnyElement {
     let element = plain_person_tile(state, model, remote, size, now);
-    with_tile_menu(
-        app,
-        model,
-        &remote.mri,
-        &remote.name,
-        false,
-        remote.muted,
-        element,
-    )
+    with_tile_menu(app, &remote.mri, &remote.name, false, remote.muted, element)
 }
 
 pub(super) fn plain_person_tile(
@@ -1513,15 +1510,7 @@ pub(super) fn own_tile(
     if own_mri.is_empty() {
         return element;
     }
-    with_tile_menu(
-        app,
-        model,
-        &own_mri,
-        &tr("common.you"),
-        true,
-        model.muted,
-        element,
-    )
+    with_tile_menu(app, &own_mri, &tr("common.you"), true, model.muted, element)
 }
 
 pub(super) fn plain_own_tile(
@@ -1708,7 +1697,7 @@ pub fn render_call_view(
                 .text_color(status_color)
                 .child(status),
         )
-        .children(health_indicator(model))
+        .children(health_indicator(app, model))
         .children(recording_chip(model))
         .children(lock_chip(model))
         .children(room_chip(model));
@@ -1750,7 +1739,7 @@ pub fn render_call_view(
         .items_center()
         .when(shows_pop_out(call), |row| row.child(pop_out_tool(app)))
         .when(!folded.folds(Foldable::View), |row| {
-            row.child(view_button(app, model, fullscreen))
+            row.child(view_button(app, fullscreen))
         })
         .children(more_button(app, model, &folded));
     let devices = h_flex()
@@ -1761,7 +1750,7 @@ pub fn render_call_view(
                 .debug_selector(|| "shell/islands/main/call-header/controls/mic".into())
                 .items_center()
                 .child(toolbar_mic(app, model))
-                .child(mic_menu_button(app, model, fullscreen)),
+                .child(mic_menu_button(app, fullscreen)),
         )
         .child(
             h_flex()

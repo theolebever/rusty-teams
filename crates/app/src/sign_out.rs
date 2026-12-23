@@ -4,9 +4,7 @@
 //! The session lives in the sign-in browser profile (ADR 0003). During a call the app hangs up
 //! first, like quitting does.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use app_base::ui_locale::tr;
@@ -105,12 +103,22 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
 /// the notice the window shows when something stayed.
 pub fn finish_pending(account: &Account) -> Option<&'static str> {
     let data_dir = account.data_local_dir()?;
-    state::sign_out::finish_pending(&data_dir, || sign_in_profiles(account, &data_dir))
+    state::sign_out::finish_pending(&data_dir, |retry| {
+        sign_in_profiles(account, &data_dir, retry)
+    })
 }
 
-/// The sign-in browser profiles to remove, once their browser stopped.
+/// The sign-in browser profiles to remove, once their browser stopped. `retry` lists the
+/// leftover profiles of an earlier start: only those are stopped and removed then.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn sign_in_profiles(account: &Account, _data_dir: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
+fn sign_in_profiles(
+    account: &Account,
+    _data_dir: &Path,
+    retry: Option<&[PathBuf]>,
+) -> Result<state::sign_out::Profiles, Vec<String>> {
+    if let Some(paths) = retry {
+        return Ok(stop_holders_of(paths));
+    }
     let running = stop_sign_in_browsers(account);
     if !running.is_empty() {
         // A running browser keeps the old session and signs the app back in, so removing
@@ -120,35 +128,112 @@ fn sign_in_profiles(account: &Account, _data_dir: &Path) -> Result<Vec<PathBuf>,
             .map(|error| format!("sign-in browser still running: {error}"))
             .collect());
     }
-    Ok(browser_profiles(account))
+    Ok(state::sign_out::Profiles {
+        erase: browser_profiles(account),
+        held: stop_leftover_profile_browsers(account),
+    })
 }
 
 #[cfg(windows)]
-fn sign_in_profiles(_: &Account, data_dir: &std::path::Path) -> Result<Vec<PathBuf>, Vec<String>> {
-    Ok(state::sign_out::WEBVIEW_FOLDERS
-        .map(|name| data_dir.join(name))
-        .to_vec())
+fn sign_in_profiles(
+    _: &Account,
+    data_dir: &Path,
+    retry: Option<&[PathBuf]>,
+) -> Result<state::sign_out::Profiles, Vec<String>> {
+    Ok(state::sign_out::webview_profiles(data_dir, retry))
+}
+
+/// Stops the browsers still holding the given leftover profiles. Returns the paths to erase,
+/// which keeps the held ones so the caller can report them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stop_holders_of(paths: &[PathBuf]) -> state::sign_out::Profiles {
+    let platform = browser::Platform::detect();
+    let mut held = Vec::new();
+    for path in paths {
+        if !path.is_dir() {
+            continue;
+        }
+        if let Err(error) = browser::stop_browsers_holding(platform, &path.to_string_lossy()) {
+            held.push((path.clone(), error.to_string()));
+        }
+    }
+    state::sign_out::Profiles {
+        erase: paths.to_vec(),
+        held,
+    }
 }
 
 /// The managed sign-in browser profiles of both contexts (Chromium and Firefox), their mode
-/// files and the MCAS marker of the old tenant. A Flatpak browser's profiles are in its own
-/// data folder unless the app runs as a Flatpak too; every known one is cleared, since the user
-/// may have switched browsers.
+/// files and the MCAS marker of the old tenant. A Flatpak or snap browser's profiles are in
+/// its own data folder unless the app runs as a Flatpak too; every known one is cleared, since
+/// the user may have switched browsers.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn browser_profiles(account: &Account) -> Vec<PathBuf> {
-    let Some(config) = crate::linux_browser::account_browser_config(
-        account,
-        app_base::account_context::TeamsContext::Work,
-    ) else {
+    use app_base::account_context::TeamsContext;
+    let Some(config) = crate::linux_browser::account_browser_config(account, TeamsContext::Work)
+    else {
         return Vec::new();
     };
     let Some(parent) = config.mode_file.parent() else {
         return Vec::new();
     };
-    let flatpak_folders = directories::BaseDirs::new()
-        .map(|base| browser::flatpak_profile_folders(base.home_dir()))
+    let mut extra_folders = directories::BaseDirs::new()
+        .map(|base| {
+            let mut folders = browser::flatpak_profile_folders(base.home_dir());
+            folders.extend(browser::snap_profile_folders(base.home_dir()));
+            folders
+        })
         .unwrap_or_default();
-    profile_paths(account, parent, &flatpak_folders)
+    // Always erase the profile folder the current Work/Personal selection would open, even when
+    // `~/snap` cannot be listed and that snap name is outside the fixed inventory.
+    for context in [TeamsContext::Work, TeamsContext::Personal] {
+        let Some(config) = crate::linux_browser::account_browser_config(account, context) else {
+            continue;
+        };
+        let Some(profile_parent) = Path::new(&config.profile).parent() else {
+            continue;
+        };
+        if profile_parent != parent
+            && !extra_folders
+                .iter()
+                .any(|folder| folder.as_path() == profile_parent)
+        {
+            extra_folders.push(profile_parent.to_path_buf());
+        }
+    }
+    profile_paths(account, parent, &extra_folders)
+}
+
+/// Stops a browser still holding a Flatpak or snap profile that the current selection no longer
+/// names. Returns each profile that stayed alive so sign-out can skip deleting it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stop_leftover_profile_browsers(account: &Account) -> Vec<(PathBuf, String)> {
+    use app_base::account_context::TeamsContext;
+    let Some(base) = directories::BaseDirs::new() else {
+        return Vec::new();
+    };
+    let mut folders = browser::flatpak_profile_folders(base.home_dir());
+    folders.extend(browser::snap_profile_folders(base.home_dir()));
+    let platform = browser::Platform::detect();
+    let names = [
+        TeamsContext::Work.firefox_profile_name(),
+        TeamsContext::Personal.firefox_profile_name(),
+        TeamsContext::Work.chrome_profile_name(),
+        TeamsContext::Personal.chrome_profile_name(),
+    ];
+    let mut held = Vec::new();
+    for folder in folders {
+        for name in names {
+            let path = folder.join(account.scoped(name).into_owned());
+            if !path.is_dir() {
+                continue;
+            }
+            if let Err(error) = browser::stop_browsers_holding(platform, &path.to_string_lossy()) {
+                held.push((path, error.to_string()));
+            }
+        }
+    }
+    held
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -230,6 +315,31 @@ mod tests {
             ]);
         }
         assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn snap_browser_profiles_go_too() {
+        let folders = browser::snap_profile_folders(std::path::Path::new("/home/joe"));
+        let paths = super::profile_paths(
+            &store::account::Account::default(),
+            std::path::Path::new("/data"),
+            &folders,
+        );
+        for profile in [
+            "/home/joe/snap/firefox/common/rusty-teams-firefox",
+            "/home/joe/snap/firefox/common/rusty-teams-firefox-personal",
+        ] {
+            assert!(
+                paths.contains(&std::path::PathBuf::from(profile)),
+                "{profile} is not removed"
+            );
+        }
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path.starts_with("/home/joe/snap") && path.extension().is_some()),
+            "mode and MCAS files stay next to the host profiles"
+        );
     }
 
     #[test]

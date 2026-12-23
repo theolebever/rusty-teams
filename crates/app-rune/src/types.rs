@@ -294,6 +294,12 @@ pub enum Update {
     Connection(app_backend::backend::ConnectionState),
     /// A notice for the toast, e.g. "Could not rename chat: offline".
     Status(String),
+    /// Teams answered a 1:1 chat under another id; the store already moved its rows.
+    ChatRekeyed {
+        old_id: String,
+        new_id: String,
+        kept_target_draft: bool,
+    },
     /// The Teams session ended and needs a sign-in again (`account_picker.rs`).
     SessionExpired,
     /// The sign-in window of an account could not open; the picker offers the choice again.
